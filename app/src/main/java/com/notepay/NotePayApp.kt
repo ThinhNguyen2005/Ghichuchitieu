@@ -9,6 +9,7 @@ import com.notepay.worker.ReminderScheduler
 import com.notepay.worker.SharedWalletSyncWorker
 import com.notepay.worker.SubscriptionReminderWorker
 import com.notepay.core.platform.LocaleHelper
+import com.notepay.core.common.AppLogger
 import dagger.hilt.android.HiltAndroidApp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -51,9 +52,7 @@ class NotePayApp : Application(), Configuration.Provider {
                 } catch (cancelled: kotlinx.coroutines.CancellationException) {
                     throw cancelled
                 } catch (e: Throwable) {
-                    if (BuildConfig.DEBUG) {
-                        android.util.Log.e("NotePayApp", "Failed to schedule background workers: ${e.message}", e)
-                    }
+                    AppLogger.e(TAG, "Failed to schedule background workers", e)
                 }
             }
         }
@@ -67,6 +66,10 @@ class NotePayApp : Application(), Configuration.Provider {
                     .build()
             )
         }
+    }
+
+    private companion object {
+        const val TAG = "NotePayApp"
     }
 }
 

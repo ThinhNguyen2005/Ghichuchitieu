@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.notepay.R
+import com.notepay.core.common.suspendRunCatching
 import com.notepay.core.designsystem.feedback.FeedbackType
 import com.notepay.core.designsystem.feedback.UiFeedback
 import com.notepay.data.remote.CurrencyRateRepository
@@ -54,7 +55,7 @@ class QuickTransferViewModel @Inject constructor(
 
     init {
         viewModelScope.launch {
-            _ratesSnapshot.value = runCatching { currencyRateRepository.getVndRates() }.getOrNull()
+            _ratesSnapshot.value = suspendRunCatching { currencyRateRepository.getVndRates() }.getOrNull()
         }
     }
 

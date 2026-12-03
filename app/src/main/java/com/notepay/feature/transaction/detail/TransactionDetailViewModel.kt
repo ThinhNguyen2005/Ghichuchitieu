@@ -8,13 +8,13 @@ import com.notepay.R
 import com.notepay.core.designsystem.feedback.FeedbackDuration
 import com.notepay.core.designsystem.feedback.FeedbackType
 import com.notepay.core.designsystem.feedback.UiFeedback
-import com.notepay.data.sync.SharedWalletSyncCoordinator
 import com.notepay.di.IoDispatcher
 import com.notepay.domain.model.SyncStatus
 import com.notepay.domain.repository.SharedWalletRepository
 import com.notepay.domain.repository.TransactionRepository
 import com.notepay.domain.repository.WalletRepository
 import com.notepay.domain.shared.SharedWalletPermissionGuard
+import com.notepay.domain.shared.SharedTransactionSyncPort
 import com.notepay.core.navigation.Route
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -36,7 +36,7 @@ class TransactionDetailViewModel @Inject constructor(
     private val walletRepository: WalletRepository,
     savedStateHandle: SavedStateHandle,
     @param:ApplicationContext private val context: Context,
-    private val sharedWalletSyncCoordinator: SharedWalletSyncCoordinator,
+    private val sharedWalletSyncCoordinator: SharedTransactionSyncPort,
     @param:IoDispatcher private val ioDispatcher: CoroutineDispatcher,
     private val sharedWalletRepository: SharedWalletRepository? = null,
 ) : ViewModel() {

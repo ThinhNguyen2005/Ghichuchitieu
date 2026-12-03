@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -24,11 +25,20 @@ sealed interface ApiKeyTestState {
     data class Failure(val error: String) : ApiKeyTestState
 }
 
+sealed interface ApiKeySaveState {
+    data object Idle : ApiKeySaveState
+    data object Saving : ApiKeySaveState
+    data object Saved : ApiKeySaveState
+    data object Cleared : ApiKeySaveState
+    data object Failure : ApiKeySaveState
+}
+
 @Immutable
 data class AiSettingsUiState(
     val apiKey: String? = null,
     val cloudAiEnabled: Boolean = true,
     val cloudModelName: String = AiSettingsDataStore.DEFAULT_MODEL,
+    val availableModels: List<String> = AiSettingsDataStore.AVAILABLE_MODELS,
     val smartReceiptAiEnabled: Boolean = true,
     val isGeminiNanoAvailable: Boolean = false,
 )
@@ -42,6 +52,9 @@ class AiSettingsViewModel @Inject constructor(
 
     private val _testState = MutableStateFlow<ApiKeyTestState>(ApiKeyTestState.Idle)
     val testState: StateFlow<ApiKeyTestState> = _testState.asStateFlow()
+    private val _apiKeySaveState = MutableStateFlow<ApiKeySaveState>(ApiKeySaveState.Idle)
+    val apiKeySaveState: StateFlow<ApiKeySaveState> = _apiKeySaveState.asStateFlow()
+    private var apiKeySaveRequest = 0L
 
     private val isGeminiNanoAvailableFlow = flow {
         emit(geminiNanoAdvisor.isGeminiNanoAvailable())
@@ -68,10 +81,28 @@ class AiSettingsViewModel @Inject constructor(
     )
 
     fun setApiKey(key: String?) {
+        val request = ++apiKeySaveRequest
+        _apiKeySaveState.value = ApiKeySaveState.Saving
         viewModelScope.launch {
-            aiSettingsDataStore.setGeminiApiKey(key)
-            _testState.value = ApiKeyTestState.Idle
+            try {
+                aiSettingsDataStore.setGeminiApiKey(key)
+                if (request == apiKeySaveRequest) {
+                    _testState.value = ApiKeyTestState.Idle
+                    _apiKeySaveState.value = if (key.isNullOrBlank()) ApiKeySaveState.Cleared
+                    else ApiKeySaveState.Saved
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (request == apiKeySaveRequest) {
+                    _apiKeySaveState.value = ApiKeySaveState.Failure
+                }
+            }
         }
+    }
+
+    fun resetApiKeySaveState() {
+        _apiKeySaveState.value = ApiKeySaveState.Idle
     }
 
     fun setCloudAiEnabled(enabled: Boolean) {

@@ -368,8 +368,7 @@
     <string name="ai_cloud_api_key_missing">Chưa cấu hình Google Gemini API Key trong Cài đặt.</string>
     <string name="ai_cloud_invalid_response">Không thể phân tích định dạng phản hồi từ Cloud AI.</string>
     <string name="ai_cloud_provider_message">Phân tích bởi %1$s qua API cá nhân</string>
-    <string name="ai_cloud_fallback">Cloud AI gặp lỗi (%1$s); đang dùng phân tích thống kê trên máy.</string>
-    <string name="ai_cloud_network_error">Lỗi kết nối mạng</string>
+    <string name="ai_cloud_fallback">Không thể dùng Cloud AI; đang dùng phân tích thống kê trên máy.</string>
     <string name="ai_statistical_provider_message">Phân tích thống kê toán học ngay trên thiết bị</string>
     <string name="ai_gemini_unavailable">Thiết bị chưa hỗ trợ Gemini Nano qua Android AICore.</string>
     <string name="ai_gemini_downloading">Gemini Nano đang tải về máy; tạm dùng phân tích thống kê trên thiết bị.</string>
@@ -901,6 +900,10 @@ Bạn có muốn thêm vào danh sách hóa đơn định kỳ để NotePay t�
     <string name="ai_test_success">Kết nối thành công! Khóa API hoạt động bình thường.</string>
     <string name="ai_test_failure">Không thể kết nối. Vui lòng kiểm tra lại khóa API và mạng.</string>
     <string name="ai_test_empty_key">Vui lòng nhập API key trước khi kiểm tra.</string>
+    <string name="ai_error_invalid_api_key">Google Gemini API Key không hợp lệ. Vui lòng kiểm tra lại mã API key.</string>
+    <string name="ai_error_model_deprecated_fallback">Mô hình AI cũ không còn khả dụng trên Google Cloud. Hệ thống đã tự động chuyển sang %1$s. Vui lòng thử lại.</string>
+    <string name="ai_connection_test_prompt">Chào bạn, hãy trả lời đúng 2 từ: Sẵn sàng.</string>
+    <string name="ai_key_save_failure">Không thể lưu API key an toàn. Khóa đã lưu trước đó vẫn được giữ nguyên.</string>
     <string name="ai_model_selection_title">Phiên bản mô hình AI</string>
     <string name="ai_smart_receipt_title">Quét hóa đơn thông minh</string>
     <string name="ai_smart_receipt_desc">Tự động trích xuất thông tin số tiền, ngày giờ và danh mục từ ảnh chụp hóa đơn</string>

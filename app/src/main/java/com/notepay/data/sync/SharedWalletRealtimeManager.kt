@@ -1,5 +1,6 @@
 package com.notepay.data.sync
 
+import com.notepay.core.common.suspendRunCatching
 import com.notepay.data.local.dao.TransactionDao
 import com.notepay.data.local.dao.WalletDao
 import com.notepay.data.remote.supabase.SupabaseClientProvider
@@ -137,6 +138,6 @@ class SharedWalletRealtimeManager @Inject constructor(
         collectorJobs.remove(walletRemoteId)?.cancel()
         val channel = channels.remove(walletRemoteId) ?: return
         val client = clientProvider.client ?: return
-        runCatching { client.realtime.removeChannel(channel) }
+        suspendRunCatching { client.realtime.removeChannel(channel) }
     }
 }

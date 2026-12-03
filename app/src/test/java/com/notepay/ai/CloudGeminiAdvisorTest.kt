@@ -2,6 +2,7 @@ package com.notepay.ai
 
 import com.google.common.truth.Truth.assertThat
 import com.notepay.data.datastore.AiSettingsDataStore
+import com.notepay.R
 import io.mockk.coJustRun
 import io.mockk.coVerify
 import io.mockk.every
@@ -111,7 +112,7 @@ class CloudGeminiAdvisorTest {
             } throws GeminiApiException(404, "NOT_FOUND", "models/gemini-3.8-flash is not found")
             every {
                 restClient.generateContent(
-                    modelName = "gemini-2.5-flash",
+                    modelName = AiSettingsDataStore.DEFAULT_MODEL,
                     apiKey = "AIzaSyFakeKey123",
                     prompt = any(),
                     temperature = any(),
@@ -127,7 +128,7 @@ class CloudGeminiAdvisorTest {
 
             assertThat(result.isSuccess).isTrue()
             assertThat(result.getOrNull()).isEqualTo("Sẵn sàng.")
-            coVerify(exactly = 1) { aiSettings.setCloudModelName("gemini-2.5-flash") }
+            coVerify(exactly = 1) { aiSettings.setCloudModelName(AiSettingsDataStore.DEFAULT_MODEL) }
         }
 
     @Test
@@ -152,6 +153,7 @@ class CloudGeminiAdvisorTest {
 
             assertThat(result.isFailure).isTrue()
             assertThat(result.exceptionOrNull()?.message).contains("API Key không hợp lệ")
+            assertThat(result.exceptionOrNull()?.cause).isNull()
             verify(exactly = 1) {
                 restClient.generateContent(
                     modelName = any(),
@@ -165,6 +167,31 @@ class CloudGeminiAdvisorTest {
                 )
             }
         }
+
+    @Test
+    fun `testConnection hides unclassified remote exception details`() = runTest(testDispatcher) {
+        val secret = "AIzaSensitiveKey"
+        every { aiSettings.cloudModelName } returns flowOf(AiSettingsDataStore.DEFAULT_MODEL)
+        every {
+            restClient.generateContent(
+                modelName = any(),
+                apiKey = any(),
+                prompt = any(),
+                temperature = any(),
+                maxOutputTokens = any(),
+                responseMimeType = any(),
+                responseSchema = any(),
+                timeoutMillis = any(),
+            )
+        } throws IllegalStateException("request failed using $secret")
+
+        val result = createAdvisor().testConnection(secret)
+        val error = result.exceptionOrNull()
+
+        assertThat(error?.message).isEqualTo(context.getString(R.string.ai_test_failure))
+        assertThat(error?.cause).isNull()
+        assertThat(error?.message).doesNotContain(secret)
+    }
 
     @Test
     fun `extractTextFromResponse skips thought parts and joins visible text`() {

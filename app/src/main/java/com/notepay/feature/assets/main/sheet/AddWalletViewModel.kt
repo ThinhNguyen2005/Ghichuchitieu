@@ -5,6 +5,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.notepay.R
+import com.notepay.core.common.suspendRunCatching
 import com.notepay.core.common.util.StringUtils.removeVietnameseAccents
 import com.notepay.core.designsystem.feedback.FeedbackType
 import com.notepay.core.designsystem.feedback.UiFeedback
@@ -60,7 +61,7 @@ class AddWalletViewModel @Inject constructor(
     init {
         viewModelScope.launch {
             val allWallets = walletRepository.observeAll().firstOrNull().orEmpty()
-            val banks = runCatching { vietQrBankRepository.getBanks() }
+            val banks = suspendRunCatching { vietQrBankRepository.getBanks() }
                 .getOrDefault(emptyList())
 
             if (walletId != null && walletId > 0L) {

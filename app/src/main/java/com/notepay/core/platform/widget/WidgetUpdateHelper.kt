@@ -11,6 +11,7 @@ import com.notepay.R
 import com.notepay.domain.money.Money
 import com.notepay.core.designsystem.formatter.MoneyFormatter
 import dagger.hilt.android.EntryPointAccessors
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -170,7 +171,9 @@ object WidgetUpdateHelper {
                     }
                     appWidgetManager.updateAppWidget(widgetId, views)
                 }
-            } catch (e: Exception) {
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
                 // Keep widget alive if DB or resource fetch fails
             }
         }

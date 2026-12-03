@@ -1,12 +1,12 @@
 package com.notepay.domain.usecase
 
 import com.notepay.core.platform.notification.BudgetAlertNotifier
-import com.notepay.data.sync.SharedWalletSyncCoordinator
 import com.notepay.di.IoDispatcher
 import com.notepay.domain.model.Transaction
 import com.notepay.domain.model.TransactionType
 import com.notepay.domain.repository.TransactionRepository
 import com.notepay.domain.repository.WalletRepository
+import com.notepay.domain.shared.SharedTransactionSyncPort
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
@@ -25,25 +25,21 @@ import javax.inject.Inject
  *  - success: row id của transaction vừa lưu
  *  - failure: lỗi nghiệp vụ (không tìm thấy ví, thiếu quyền, …)
  */
-class AddTransactionUseCase @Inject constructor(
+class AddTransactionUseCase internal constructor(
     private val transactionRepo: TransactionRepository,
     private val walletRepo: WalletRepository,
     @param:IoDispatcher private val dispatcher: CoroutineDispatcher,
-    private val budgetAlertNotifier: BudgetAlertNotifier?,
-    private val sharedWalletCoordinator: SharedWalletSyncCoordinator?,
+    private val budgetAlertNotifier: BudgetAlertNotifier? = null,
+    private val sharedWalletCoordinator: SharedTransactionSyncPort? = null,
 ) {
-    internal constructor(
+    @Inject
+    constructor(
         transactionRepo: TransactionRepository,
         walletRepo: WalletRepository,
-        dispatcher: CoroutineDispatcher,
-        budgetAlertNotifier: BudgetAlertNotifier? = null,
-    ) : this(
-        transactionRepo = transactionRepo,
-        walletRepo = walletRepo,
-        dispatcher = dispatcher,
-        budgetAlertNotifier = budgetAlertNotifier,
-        sharedWalletCoordinator = null,
-    )
+        @IoDispatcher dispatcher: CoroutineDispatcher,
+        sharedWalletCoordinator: SharedTransactionSyncPort,
+        budgetAlertNotifier: BudgetAlertNotifier?,
+    ) : this(transactionRepo, walletRepo, dispatcher, budgetAlertNotifier, sharedWalletCoordinator)
 
     suspend operator fun invoke(transaction: Transaction): Result<Long> = try {
         Result.success(

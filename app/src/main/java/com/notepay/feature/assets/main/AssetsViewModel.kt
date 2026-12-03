@@ -4,9 +4,9 @@ import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.notepay.R
+import com.notepay.core.common.suspendRunCatching
 import com.notepay.core.designsystem.feedback.FeedbackType
 import com.notepay.core.designsystem.feedback.UiFeedback
-import com.notepay.data.local.dao.SyncOutboxDao
 import com.notepay.data.remote.CurrencyRateRepository
 import com.notepay.data.remote.CurrencyRateSnapshot
 import com.notepay.domain.model.CurrencyConverter
@@ -36,7 +36,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
-import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -45,34 +44,27 @@ import javax.inject.Inject
 import kotlin.math.abs
 
 @HiltViewModel
-class AssetsViewModel @Inject constructor(
+class AssetsViewModel internal constructor(
+    private val sharedWalletRepository: SharedWalletRepository? = null,
     @param:ApplicationContext private val context: Context,
     private val walletRepository: WalletRepository,
     private val transactionRepository: TransactionRepository,
     private val getDebtSummaryUseCase: GetDebtSummaryUseCase,
     private val transferBetweenWalletsUseCase: TransferBetweenWalletsUseCase,
     private val currencyRateRepository: CurrencyRateRepository,
-    private val sharedWalletRepository: SharedWalletRepository?,
-    private val syncOutboxDao: SyncOutboxDao?,
 ) : ViewModel() {
 
-    internal constructor(
-        context: Context,
+    @Inject
+    constructor(
+        @ApplicationContext context: Context,
         walletRepository: WalletRepository,
         transactionRepository: TransactionRepository,
         getDebtSummaryUseCase: GetDebtSummaryUseCase,
         transferBetweenWalletsUseCase: TransferBetweenWalletsUseCase,
         currencyRateRepository: CurrencyRateRepository,
-    ) : this(
-        context = context,
-        walletRepository = walletRepository,
-        transactionRepository = transactionRepository,
-        getDebtSummaryUseCase = getDebtSummaryUseCase,
-        transferBetweenWalletsUseCase = transferBetweenWalletsUseCase,
-        currencyRateRepository = currencyRateRepository,
-        sharedWalletRepository = null,
-        syncOutboxDao = null,
-    )
+        sharedWalletRepository: SharedWalletRepository,
+    ) : this(sharedWalletRepository, context, walletRepository, transactionRepository,
+        getDebtSummaryUseCase, transferBetweenWalletsUseCase, currencyRateRepository)
 
     private val _transferForm = MutableStateFlow(TransferFormState())
     private val retryVersion = MutableStateFlow(0)
@@ -86,17 +78,18 @@ class AssetsViewModel @Inject constructor(
 
     init {
         viewModelScope.launch {
-            val snapshot = runCatching { currencyRateRepository.getVndRates() }.getOrNull()
+            val snapshot = suspendRunCatching { currencyRateRepository.getVndRates() }.getOrNull()
             _ratesSnapshot.value = snapshot
         }
         if (sharedWalletRepository?.isCloudConfigured == true) {
             viewModelScope.launch {
-                runCatching { sharedWalletRepository.startRealtimeSync() }
+                suspendRunCatching { sharedWalletRepository.startRealtimeSync() }
             }
         }
     }
 
-    private val pendingSyncCountFlow: Flow<Int> = syncOutboxDao?.observePendingCount() ?: flowOf(0)
+    private val pendingSyncCountFlow: Flow<Int> =
+        sharedWalletRepository?.observePendingSyncCount() ?: kotlinx.coroutines.flow.flowOf(0)
 
     val state: StateFlow<AssetsUiState> = combine(
         observeAssets(),
@@ -346,7 +339,7 @@ class AssetsViewModel @Inject constructor(
                 val result = repo.createSharedWallet(name, currencyCode, monthlyBudgetMinor)
                 result.fold(
                     onSuccess = { wallet ->
-                        runCatching { repo.startRealtimeSync() }
+                        suspendRunCatching { repo.startRealtimeSync() }
                         _feedback.emit(
                             UiFeedback(
                                 message = context.getString(R.string.shared_wallet_create_success, wallet.name),
@@ -383,7 +376,7 @@ class AssetsViewModel @Inject constructor(
                 val result = repo.joinWalletByCode(inviteCode, displayName)
                 result.fold(
                     onSuccess = { wallet ->
-                        runCatching { repo.startRealtimeSync() }
+                        suspendRunCatching { repo.startRealtimeSync() }
                         _feedback.emit(
                             UiFeedback(
                                 message = context.getString(R.string.shared_wallet_join_success, wallet.name),

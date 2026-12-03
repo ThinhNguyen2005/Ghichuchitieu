@@ -389,8 +389,7 @@
     <string name="ai_cloud_api_key_missing">Google Gemini API Key is not configured in Settings.</string>
     <string name="ai_cloud_invalid_response">Could not parse response format from Cloud AI.</string>
     <string name="ai_cloud_provider_message">Analyzed by %1$s via personal API</string>
-    <string name="ai_cloud_fallback">Cloud AI encountered an error (%1$s); using on-device statistical analysis.</string>
-    <string name="ai_cloud_network_error">Network connection error</string>
+    <string name="ai_cloud_fallback">Cloud AI could not be used; using on-device statistical analysis.</string>
     <string name="ai_statistical_provider_message">Mathematical statistical analysis on device</string>
     <string name="ai_gemini_unavailable">This device does not support Gemini Nano through Android AICore.</string>
     <string name="ai_gemini_downloading">Gemini Nano is downloading; using on-device statistical analysis for now.</string>
@@ -949,6 +948,10 @@ Would you like to add it to recurring bills so NotePay can track it automaticall
     <string name="ai_test_success">Connection successful! API Key is active.</string>
     <string name="ai_test_failure">Connection failed. Please check your API key and network.</string>
     <string name="ai_test_empty_key">Please enter an API key before testing.</string>
+    <string name="ai_error_invalid_api_key">The Google Gemini API key is invalid. Please check the key.</string>
+    <string name="ai_error_model_deprecated_fallback">The old AI model is no longer available on Google Cloud. Switched to %1$s. Please try again.</string>
+    <string name="ai_connection_test_prompt">Hello, reply with exactly two words: Ready now.</string>
+    <string name="ai_key_save_failure">Could not save the API key securely. Your previously saved key was kept.</string>
     <string name="ai_model_selection_title">AI Model Version</string>
     <string name="ai_smart_receipt_title">Smart Receipt AI</string>
     <string name="ai_smart_receipt_desc">Automatically extract amount, date, and category from receipt images</string>

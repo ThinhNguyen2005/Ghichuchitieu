@@ -7,6 +7,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.notepay.R
 import com.notepay.ai.LocalTransactionImageScanner
+import com.notepay.core.common.suspendRunCatching
 import com.notepay.core.designsystem.feedback.FeedbackDuration
 import com.notepay.core.designsystem.feedback.FeedbackType
 import com.notepay.core.designsystem.feedback.UiFeedback
@@ -636,10 +637,10 @@ class TransactionFormViewModel @Inject constructor(
             } catch (e: CancellationException) {
                 _state.update { it.copy(isSaving = false) }
                 throw e
-            } catch (e: SharedWalletPermissionDeniedException) {
+            } catch (_: SharedWalletPermissionDeniedException) {
                 _state.update { it.copy(isSaving = false) }
                 _feedback.emit(UiFeedback(context.getString(R.string.shared_wallet_viewer_cannot_write), type = FeedbackType.Error))
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 _state.update { it.copy(isSaving = false) }
                 _feedback.emit(
                     UiFeedback(
@@ -685,7 +686,7 @@ class TransactionFormViewModel @Inject constructor(
     ): UiFeedback? {
         if (transaction.type != TransactionType.EXPENSE) return null
         val budgetCents = wallet?.budgetLimit?.amountInCents?.takeIf { it > 0L } ?: return null
-        return runCatching {
+        return suspendRunCatching {
             val period = assetsPeriodAt(kotlin.time.Clock.System.now(), TimeZone.currentSystemDefault())
             val stats = transactionRepository
                 .observeWalletStats(period.monthStartMillis, period.monthEndMillis)

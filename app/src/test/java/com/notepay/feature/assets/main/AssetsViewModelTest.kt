@@ -6,7 +6,6 @@ import com.google.common.truth.Truth.assertThat
 import com.notepay.MainDispatcherRule
 import com.notepay.R
 import com.notepay.core.designsystem.feedback.FeedbackType
-import com.notepay.data.local.dao.SyncOutboxDao
 import com.notepay.data.remote.CurrencyRateRepository
 import com.notepay.data.remote.CurrencyRateSnapshot
 import com.notepay.domain.model.AccountNature
@@ -252,12 +251,10 @@ class AssetsViewModelTest {
         )
         val sharedWalletRepository = mockk<SharedWalletRepository>(relaxed = true) {
             every { isCloudConfigured } returns true
+            every { observePendingSyncCount() } returns flowOf(3)
             coEvery { syncAllSharedWallets() } returns Result.success(
                 SyncSummary(pushedCount = 2, pulledWalletsCount = 1, pulledTransactionsCount = 1),
             )
-        }
-        val syncOutboxDao = mockk<SyncOutboxDao> {
-            every { observePendingCount() } returns flowOf(3)
         }
         every { context.resources } returns mockk(relaxed = true) {
             every { getQuantityString(R.plurals.shared_wallet_sync_success, 1, 2, 1) } returns "Synced 2, pulled 1"
@@ -276,7 +273,6 @@ class AssetsViewModelTest {
             transferBetweenWalletsUseCase = transferBetweenWalletsUseCase,
             currencyRateRepository = currencyRateRepository,
             sharedWalletRepository = sharedWalletRepository,
-            syncOutboxDao = syncOutboxDao,
         )
 
         viewModel.state.test {

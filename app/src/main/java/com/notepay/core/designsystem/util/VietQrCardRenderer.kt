@@ -22,6 +22,7 @@ import androidx.core.graphics.createBitmap
 import androidx.core.graphics.toColorInt
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 import com.notepay.R
+import com.notepay.core.common.suspendRunCatching
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -142,7 +143,7 @@ object VietQrCardRenderer {
         data: VietQrCardData,
         chooserTitle: String,
         filePrefix: String = "vietqr",
-    ): Result<Unit> = runCatching {
+    ): Result<Unit> = suspendRunCatching {
         val uri = withContext(Dispatchers.Default) {
             val bitmap = renderCardBitmap(context, data)
             try {

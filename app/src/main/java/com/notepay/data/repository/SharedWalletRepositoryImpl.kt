@@ -1,6 +1,7 @@
 package com.notepay.data.repository
 
 import com.notepay.data.local.dao.WalletDao
+import com.notepay.data.local.dao.SyncOutboxDao
 import com.notepay.data.mapper.WalletMapper
 import com.notepay.data.remote.supabase.SharedTransactionRemoteGateway
 import com.notepay.data.remote.supabase.SupabaseClientProvider
@@ -32,6 +33,7 @@ import io.github.jan.supabase.postgrest.postgrest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.security.SecureRandom
@@ -46,6 +48,7 @@ class SharedWalletRepositoryImpl @Inject constructor(
     private val outboxProcessor: SyncOutboxProcessor,
     private val realtimeManager: SharedWalletRealtimeManager,
     private val walletDao: WalletDao,
+    private val syncOutboxDao: SyncOutboxDao,
     private val walletMapper: WalletMapper,
     private val authRepository: AuthRepository,
     @param:IoDispatcher private val ioDispatcher: CoroutineDispatcher,
@@ -56,6 +59,8 @@ class SharedWalletRepositoryImpl @Inject constructor(
 
     override fun currentUserId(): String? =
         clientProvider.client?.auth?.currentUserOrNull()?.id ?: authRepository.currentUser?.uid
+
+    override fun observePendingSyncCount(): Flow<Int> = syncOutboxDao.observePendingCount()
 
     override suspend fun createSharedWallet(
         name: String,
