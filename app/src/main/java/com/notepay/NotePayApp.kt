@@ -10,12 +10,14 @@ import com.notepay.worker.SharedWalletSyncWorker
 import com.notepay.worker.SubscriptionReminderWorker
 import com.notepay.core.platform.LocaleHelper
 import com.notepay.core.common.AppLogger
+import com.notepay.data.datastore.AiSettingsDataStore
 import dagger.hilt.android.HiltAndroidApp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
 import javax.inject.Inject
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -24,6 +26,9 @@ class NotePayApp : Application(), Configuration.Provider {
 
     @Inject
     lateinit var workerFactory: HiltWorkerFactory
+
+    @Inject
+    lateinit var aiSettingsDataStore: AiSettingsDataStore
 
     override val workManagerConfiguration: Configuration
         get() = Configuration.Builder()
@@ -42,6 +47,15 @@ class NotePayApp : Application(), Configuration.Provider {
         super.onCreate()
         LocaleHelper.initializeOnAppStart(this)
         if (!isRunningInRobolectric) {
+            applicationScope.launch(Dispatchers.IO) {
+                try {
+                    aiSettingsDataStore.migrateLegacyApiKeyIfNeeded()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // API-key migration is best-effort and must not block app startup.
+                }
+            }
             applicationScope.launch {
                 try {
                     delay(2_000L.milliseconds)

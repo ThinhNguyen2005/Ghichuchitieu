@@ -183,6 +183,13 @@ kotlin {
     }
 }
 
+composeCompiler {
+    if (providers.gradleProperty("notepay.enableComposeMetrics").orNull == "true") {
+        metricsDestination = layout.buildDirectory.dir("compose_compiler")
+        reportsDestination = layout.buildDirectory.dir("compose_compiler")
+    }
+}
+
 ksp {
     arg("room.schemaLocation", "$projectDir/schemas")
 }
@@ -203,6 +210,8 @@ detekt {
 }
 
 dependencies {
+    detektPlugins(libs.compose.rules.detekt)
+
     // Core
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)

@@ -79,12 +79,71 @@ class AiSettingsDataStoreTest {
     }
 
     @Test
-    fun `legacy plaintext key is emitted and upgraded on disk`() = runTest {
+    fun `legacy plaintext key is emitted without changing disk`() = runTest {
         rawStore.edit { it[stringPreferencesKey("gemini_api_key")] = "AIzaLegacy" }
         dataStore = AiSettingsDataStore(cipher, rawStore)
 
         assertThat(dataStore.geminiApiKey.first()).isEqualTo("AIzaLegacy")
+        assertThat(rawStore.data.first()[stringPreferencesKey("gemini_api_key")]).isEqualTo("AIzaLegacy")
+    }
+
+    @Test
+    fun `legacy key migration is idempotent`() = runTest {
+        rawStore.edit { it[stringPreferencesKey("gemini_api_key")] = "AIzaLegacy" }
+        var encryptCount = 0
+        val countingCipher = object : SecretCipher by cipher {
+            override fun encrypt(plainText: String): String {
+                encryptCount++
+                return cipher.encrypt(plainText)
+            }
+        }
+        dataStore = AiSettingsDataStore(countingCipher, rawStore)
+
+        dataStore.migrateLegacyApiKeyIfNeeded()
+        dataStore.migrateLegacyApiKeyIfNeeded()
+
+        assertThat(encryptCount).isEqualTo(1)
         assertThat(rawStore.data.first()[stringPreferencesKey("gemini_api_key")]).startsWith("enc:v1:")
+        assertThat(dataStore.geminiApiKey.first()).isEqualTo("AIzaLegacy")
+    }
+
+    @Test
+    fun `failed legacy migration preserves plaintext key`() = runTest {
+        rawStore.edit { it[stringPreferencesKey("gemini_api_key")] = "AIzaLegacy" }
+        val failingCipher = object : SecretCipher by cipher {
+            override fun encrypt(plainText: String): String = error("Keystore unavailable")
+        }
+        dataStore = AiSettingsDataStore(failingCipher, rawStore)
+
+        dataStore.migrateLegacyApiKeyIfNeeded()
+
+        assertThat(dataStore.geminiApiKey.first()).isEqualTo("AIzaLegacy")
+        assertThat(rawStore.data.first()[stringPreferencesKey("gemini_api_key")]).isEqualTo("AIzaLegacy")
+    }
+
+    @Test
+    fun `migration does not overwrite a newer saved key`() = runTest {
+        rawStore.edit { it[stringPreferencesKey("gemini_api_key")] = "AIzaLegacy" }
+        val encryptionStarted = CountDownLatch(1)
+        val releaseEncryption = CountDownLatch(1)
+        val blockingCipher = object : SecretCipher by cipher {
+            override fun encrypt(plainText: String): String {
+                if (plainText == "AIzaLegacy") {
+                    encryptionStarted.countDown()
+                    check(releaseEncryption.await(5, TimeUnit.SECONDS))
+                }
+                return cipher.encrypt(plainText)
+            }
+        }
+        val migratingStore = AiSettingsDataStore(blockingCipher, rawStore)
+        val migration = launch(Dispatchers.IO) { migratingStore.migrateLegacyApiKeyIfNeeded() }
+        assertThat(encryptionStarted.await(5, TimeUnit.SECONDS)).isTrue()
+
+        migratingStore.setGeminiApiKey("AIzaNew")
+        releaseEncryption.countDown()
+        migration.join()
+
+        assertThat(migratingStore.geminiApiKey.first()).isEqualTo("AIzaNew")
     }
 
     @Test

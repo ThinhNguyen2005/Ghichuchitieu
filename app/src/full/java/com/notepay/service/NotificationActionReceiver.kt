@@ -4,8 +4,9 @@ import android.app.NotificationManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.widget.Toast
+import androidx.core.app.NotificationCompat
 import com.notepay.R
+import com.notepay.core.common.suspendRunCatching
 import com.notepay.data.datastore.NotificationCaptureStore
 import com.notepay.domain.money.Money
 import com.notepay.domain.model.Transaction
@@ -17,7 +18,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.days
 import kotlin.time.Instant
@@ -40,10 +40,26 @@ class NotificationActionReceiver : BroadcastReceiver() {
 
     private val receiverScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    /** Hiện Toast trên main thread và chờ xong, để không bị cắt bởi pendingResult.finish(). */
-    private suspend fun toast(context: Context, message: String) {
-        withContext(Dispatchers.Main) {
-            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+    private fun showStatus(
+        context: Context,
+        notificationManager: NotificationManager,
+        notificationId: Int,
+        message: String,
+    ) {
+        val statusId = if (notificationId == -1) STATUS_NOTIFICATION_ID else notificationId xor Int.MIN_VALUE
+        val notification = NotificationCompat.Builder(context, NotePayNotificationListenerService.CHANNEL_ID)
+            .setContentTitle(context.getString(R.string.notif_channel_auto_capture_name))
+            .setContentText(message)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(message))
+            .setSmallIcon(R.drawable.ic_notification)
+            .setSilent(true)
+            .setAutoCancel(true)
+            .setTimeoutAfter(STATUS_NOTIFICATION_TIMEOUT_MILLIS)
+            .build()
+        try {
+            notificationManager.notify(statusId, notification)
+        } catch (_: SecurityException) {
+            // Notification permission may be denied; the action itself still completes.
         }
     }
 
@@ -87,11 +103,11 @@ class NotificationActionReceiver : BroadcastReceiver() {
                 val pendingResult = goAsync()
                 receiverScope.launch {
                     try {
-                        val result = runCatching { addTransaction(transaction) }.getOrNull()
+                        val result = suspendRunCatching { addTransaction(transaction) }.getOrNull()
                         if (result?.isSuccess == true) {
-                            toast(context, context.getString(R.string.autocapture_save_success))
+                            showStatus(context, notificationManager, notificationId, context.getString(R.string.autocapture_save_success))
                         } else {
-                            toast(context, context.getString(R.string.autocapture_save_error))
+                            showStatus(context, notificationManager, notificationId, context.getString(R.string.autocapture_save_error))
                         }
                         if (notificationId != -1) {
                             notificationManager.cancel(notificationId)
@@ -131,11 +147,21 @@ class NotificationActionReceiver : BroadcastReceiver() {
                 val pendingResult = goAsync()
                 receiverScope.launch {
                     try {
-                        val result = runCatching { subscriptionRepository.upsert(subscription) }
+                        val result = suspendRunCatching { subscriptionRepository.upsert(subscription) }
                         if (result.isSuccess) {
-                            toast(context, context.getString(R.string.autocapture_subscription_success))
+                            showStatus(
+                                context,
+                                notificationManager,
+                                notificationId,
+                                context.getString(R.string.autocapture_subscription_success),
+                            )
                         } else {
-                            toast(context, context.getString(R.string.autocapture_subscription_error))
+                            showStatus(
+                                context,
+                                notificationManager,
+                                notificationId,
+                                context.getString(R.string.autocapture_subscription_error),
+                            )
                         }
                         if (notificationId != -1) {
                             notificationManager.cancel(notificationId)
@@ -170,7 +196,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
                 }
                 if (!approved) {
                     notificationCaptureStore.recordDecision(pending.fingerprint, approved = false)
-                    toast(context, context.getString(R.string.autocapture_pending_ignored))
+                    showStatus(context, notificationManager, notificationId, context.getString(R.string.autocapture_pending_ignored))
                     if (notificationId != -1) notificationManager.cancel(notificationId)
                     return@launch
                 }
@@ -189,19 +215,24 @@ class NotificationActionReceiver : BroadcastReceiver() {
                     walletId = pending.walletId,
                     isAutoCapture = true,
                 )
-                val result = runCatching { addTransaction(transaction) }.getOrNull()
+                val result = suspendRunCatching { addTransaction(transaction) }.getOrNull()
                 if (result?.isSuccess == true) {
                     notificationCaptureStore.recordDecision(pending.fingerprint, approved = true)
-                    toast(context, context.getString(R.string.autocapture_pending_confirmed))
+                    showStatus(context, notificationManager, notificationId, context.getString(R.string.autocapture_pending_confirmed))
                     if (notificationId != -1) notificationManager.cancel(notificationId)
                 } else {
                     notificationCaptureStore.savePending(pending)
-                    toast(context, context.getString(R.string.autocapture_save_error))
+                    showStatus(context, notificationManager, notificationId, context.getString(R.string.autocapture_save_error))
                 }
             } finally {
                 pendingResult.finish()
             }
         }
+    }
+
+    private companion object {
+        const val STATUS_NOTIFICATION_ID = 900_001
+        const val STATUS_NOTIFICATION_TIMEOUT_MILLIS = 5_000L
     }
 }
 

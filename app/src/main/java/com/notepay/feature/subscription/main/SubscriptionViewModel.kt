@@ -1,14 +1,13 @@
 package com.notepay.feature.subscription.main
 
 import android.content.Context
-import androidx.compose.runtime.Immutable
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.notepay.R
 import com.notepay.core.designsystem.feedback.FeedbackDuration
 import com.notepay.core.designsystem.feedback.FeedbackType
 import com.notepay.core.designsystem.feedback.UiFeedback
-import com.notepay.domain.money.Money
 import com.notepay.domain.model.Subscription
 import com.notepay.domain.model.Transaction
 import com.notepay.domain.model.TransactionType
@@ -35,7 +34,6 @@ import kotlin.time.Duration.Companion.days
 import javax.inject.Inject
 import kotlin.time.Instant
 
-@Immutable
 data class SubscriptionUiState(
     val allSubscriptions: List<Subscription> = emptyList(),
     val upcomingSubscriptions: List<Subscription> = emptyList(),
@@ -43,12 +41,11 @@ data class SubscriptionUiState(
     val calendarSubscriptions: Map<LocalDate, List<Subscription>> = emptyMap(),
     val recentTransactions: List<Transaction> = emptyList(),
     val isLoading: Boolean = true,
-    val showAddDialog: Boolean = false,
 )
 
 // Dialog state tách riêng để tránh recompose toàn bộ
-@Immutable
 data class AddSubscriptionDialogState(
+    val isVisible: Boolean = false,
     val name: String = "",
     val amountInput: String = "",
     val repeatMonths: Int = 1,
@@ -69,12 +66,24 @@ class SubscriptionViewModel @Inject constructor(
     private val subscriptionRepository: SubscriptionRepository,
     private val transactionRepository: TransactionRepository,
     @param:ApplicationContext private val context: Context,
+    private val savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
+
+    internal constructor(
+        subscriptionRepository: SubscriptionRepository,
+        transactionRepository: TransactionRepository,
+        context: Context,
+    ) : this(
+        subscriptionRepository = subscriptionRepository,
+        transactionRepository = transactionRepository,
+        context = context,
+        savedStateHandle = SavedStateHandle(),
+    )
 
     private val _feedback = MutableSharedFlow<UiFeedback>(extraBufferCapacity = 1)
     val feedback = _feedback.asSharedFlow()
 
-    private val _dialogState = MutableStateFlow(AddSubscriptionDialogState())
+    private val _dialogState = MutableStateFlow(restoreDialogState())
     private val _selectedTab = MutableStateFlow(0)
     val selectedTab = _selectedTab.asStateFlow()
     val dialogState = _dialogState.asStateFlow()
@@ -112,30 +121,32 @@ class SubscriptionViewModel @Inject constructor(
     )
 
     fun showAddDialog() {
-        _dialogState.update {
-            AddSubscriptionDialogState() // reset form mỗi lần mở
-        }
+        updateDialogState { AddSubscriptionDialogState(isVisible = true) }
     }
 
-    fun hideAddDialog() = _dialogState.update { AddSubscriptionDialogState() }
+    fun dismissAddDialog() {
+        _dialogState.value = AddSubscriptionDialogState(isVisible = false)
+        clearSavedDialogState()
+    }
 
-    fun onNameChanged(name: String) = _dialogState.update { it.copy(name = name) }
-    fun onAmountChanged(input: String) = _dialogState.update { it.copy(amountInput = input.filter(Char::isDigit)) }
-    fun onRepeatMonthsChanged(months: Int) = _dialogState.update { it.copy(repeatMonths = months) }
-    fun onRemindDaysChanged(days: Int) = _dialogState.update { it.copy(remindDaysBefore = days) }
-    fun onNoteChanged(note: String) = _dialogState.update {
+    fun onNameChanged(name: String) = updateDialogState { it.copy(name = name) }
+    fun onAmountChanged(input: String) = updateDialogState { it.copy(amountInput = input.filter(Char::isDigit)) }
+    fun onRepeatMonthsChanged(months: Int) = updateDialogState { it.copy(repeatMonths = months) }
+    fun onRemindDaysChanged(days: Int) = updateDialogState { it.copy(remindDaysBefore = days) }
+    fun onNoteChanged(note: String) = updateDialogState {
         it.copy(note = note.take(Transaction.MAX_NOTE_LENGTH))
     }
-    fun onNextDueDateChanged(epochMs: Long) = _dialogState.update { it.copy(nextDueEpochMs = epochMs) }
-    fun onCategoryChanged(category: String) = _dialogState.update { it.copy(category = category) }
+    fun onNextDueDateChanged(epochMs: Long) = updateDialogState { it.copy(nextDueEpochMs = epochMs) }
+    fun onCategoryChanged(category: String) = updateDialogState { it.copy(category = category) }
 
     /**
      * Prefill form từ 1 giao dịch: tên = ghi chú (hoặc category), số tiền = amount.
      * Dùng khi user chọn "Tạo nhắc nhở" từ TransactionDetailScreen.
      */
     fun setPrefill(name: String, amountCents: Long, category: String) {
-        _dialogState.update {
+        updateDialogState {
             AddSubscriptionDialogState(
+                isVisible = true,
                 name = name,
                 amountInput = (amountCents / 100).toString(),
                 repeatMonths = 1,
@@ -144,6 +155,59 @@ class SubscriptionViewModel @Inject constructor(
                 category = category,
             )
         }
+    }
+
+    private inline fun updateDialogState(
+        transform: (AddSubscriptionDialogState) -> AddSubscriptionDialogState,
+    ) {
+        var nextState: AddSubscriptionDialogState? = null
+        _dialogState.update { current ->
+            transform(current).also { nextState = it }
+        }
+        nextState?.let { state ->
+            savedStateHandle[KEY_SUB_VISIBLE] = state.isVisible
+            savedStateHandle[KEY_SUB_NAME] = state.name
+            savedStateHandle[KEY_SUB_AMOUNT] = state.amountInput
+            savedStateHandle[KEY_SUB_REPEAT_MONTHS] = state.repeatMonths
+            savedStateHandle[KEY_SUB_REMIND_DAYS] = state.remindDaysBefore
+            savedStateHandle[KEY_SUB_NOTE] = state.note
+            savedStateHandle[KEY_SUB_CATEGORY] = state.category
+            savedStateHandle[KEY_SUB_NEXT_DUE] = state.nextDueEpochMs
+        }
+    }
+
+    private fun clearSavedDialogState() {
+        savedStateHandle.remove<Boolean>(KEY_SUB_VISIBLE)
+        savedStateHandle.remove<String>(KEY_SUB_NAME)
+        savedStateHandle.remove<String>(KEY_SUB_AMOUNT)
+        savedStateHandle.remove<Int>(KEY_SUB_REPEAT_MONTHS)
+        savedStateHandle.remove<Int>(KEY_SUB_REMIND_DAYS)
+        savedStateHandle.remove<String>(KEY_SUB_NOTE)
+        savedStateHandle.remove<String>(KEY_SUB_CATEGORY)
+        savedStateHandle.remove<Long>(KEY_SUB_NEXT_DUE)
+    }
+
+    private fun restoreDialogState(): AddSubscriptionDialogState = AddSubscriptionDialogState(
+        isVisible = savedStateHandle.get<Boolean>(KEY_SUB_VISIBLE) == true,
+        name = savedStateHandle.get<String>(KEY_SUB_NAME).orEmpty(),
+        amountInput = savedStateHandle.get<String>(KEY_SUB_AMOUNT).orEmpty(),
+        repeatMonths = savedStateHandle.get<Int>(KEY_SUB_REPEAT_MONTHS) ?: 1,
+        remindDaysBefore = savedStateHandle.get<Int>(KEY_SUB_REMIND_DAYS) ?: 3,
+        note = savedStateHandle.get<String>(KEY_SUB_NOTE).orEmpty(),
+        category = savedStateHandle.get<String>(KEY_SUB_CATEGORY) ?: "subscription",
+        nextDueEpochMs = savedStateHandle.get<Long>(KEY_SUB_NEXT_DUE)
+            ?: Clock.System.now().plus(30.days).toEpochMilliseconds(),
+    )
+
+    private companion object {
+        const val KEY_SUB_VISIBLE = "sub_dialog_visible"
+        const val KEY_SUB_NAME = "sub_dialog_name"
+        const val KEY_SUB_AMOUNT = "sub_dialog_amount"
+        const val KEY_SUB_REPEAT_MONTHS = "sub_dialog_repeat_months"
+        const val KEY_SUB_REMIND_DAYS = "sub_dialog_remind_days"
+        const val KEY_SUB_NOTE = "sub_dialog_note"
+        const val KEY_SUB_CATEGORY = "sub_dialog_category"
+        const val KEY_SUB_NEXT_DUE = "sub_dialog_next_due"
     }
 
     fun saveSubscription() {
@@ -159,14 +223,14 @@ class SubscriptionViewModel @Inject constructor(
             remindDaysBefore = dialog.remindDaysBefore,
             note = dialog.note.trim(),
         )
-        persistSubscription(subscription, resetDialogOnSuccess = true)
+        dismissAddDialog()
+        persistSubscription(subscription)
     }
 
-    private fun persistSubscription(subscription: Subscription, resetDialogOnSuccess: Boolean) {
+    private fun persistSubscription(subscription: Subscription) {
         viewModelScope.launch {
             try {
                 subscriptionRepository.upsert(subscription)
-                if (resetDialogOnSuccess) hideAddDialog()
                 _feedback.emit(
                     UiFeedback(
                         message = context.getString(R.string.feedback_subscription_saved),
@@ -182,7 +246,7 @@ class SubscriptionViewModel @Inject constructor(
                         actionLabel = context.getString(R.string.action_retry),
                         type = FeedbackType.Error,
                         duration = FeedbackDuration.Long,
-                        onAction = { persistSubscription(subscription, resetDialogOnSuccess = false) },
+                        onAction = { persistSubscription(subscription) },
                     ),
                 )
             }

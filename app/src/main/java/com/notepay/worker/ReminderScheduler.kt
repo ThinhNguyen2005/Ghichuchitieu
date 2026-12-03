@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
+import com.notepay.core.common.AppLogger
 import java.util.Calendar
 import java.util.concurrent.TimeUnit
 
@@ -43,10 +44,8 @@ object ReminderScheduler {
                 ExistingPeriodicWorkPolicy.UPDATE,
                 workRequest
             )
-        } catch (e: Exception) {
-            if (com.notepay.BuildConfig.DEBUG) {
-                android.util.Log.w("ReminderScheduler", "Failed to schedule daily reminder: ${e.message}")
-            }
+        } catch (_: Exception) {
+            AppLogger.w("ReminderScheduler", "Failed to schedule daily reminder")
         }
     }
 
@@ -56,10 +55,8 @@ object ReminderScheduler {
     fun cancelDailyReminder(context: Context) {
         try {
             WorkManager.getInstance(context).cancelUniqueWork(DailyReminderWorker.WORK_NAME)
-        } catch (e: Exception) {
-            if (com.notepay.BuildConfig.DEBUG) {
-                android.util.Log.w("ReminderScheduler", "Failed to cancel daily reminder: ${e.message}")
-            }
+        } catch (_: Exception) {
+            AppLogger.w("ReminderScheduler", "Failed to cancel daily reminder")
         }
     }
 
@@ -95,10 +92,8 @@ object ReminderScheduler {
                 ExistingPeriodicWorkPolicy.UPDATE,
                 workRequest,
             )
-        } catch (e: Exception) {
-            if (com.notepay.BuildConfig.DEBUG) {
-                android.util.Log.w("ReminderScheduler", "Failed to schedule weekly digest: ${e.message}")
-            }
+        } catch (_: Exception) {
+            AppLogger.w("ReminderScheduler", "Failed to schedule weekly digest")
         }
     }
 
@@ -108,10 +103,8 @@ object ReminderScheduler {
     fun cancelWeeklyDigest(context: Context) {
         try {
             WorkManager.getInstance(context).cancelUniqueWork(WeeklyDigestWorker.WORK_NAME)
-        } catch (e: Exception) {
-            if (com.notepay.BuildConfig.DEBUG) {
-                android.util.Log.w("ReminderScheduler", "Failed to cancel weekly digest: ${e.message}")
-            }
+        } catch (_: Exception) {
+            AppLogger.w("ReminderScheduler", "Failed to cancel weekly digest")
         }
     }
 }

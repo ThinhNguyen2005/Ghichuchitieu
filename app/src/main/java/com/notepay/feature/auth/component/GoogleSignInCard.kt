@@ -1,5 +1,12 @@
 package com.notepay.feature.auth.main.component
 
+import com.notepay.core.designsystem.theme.GoogleButtonDarkBg
+import com.notepay.core.designsystem.theme.GoogleButtonDarkBorder
+import com.notepay.core.designsystem.theme.GoogleButtonDarkText
+import com.notepay.core.designsystem.theme.GoogleButtonLightBg
+import com.notepay.core.designsystem.theme.GoogleButtonLightBorder
+import com.notepay.core.designsystem.theme.GoogleButtonLightText
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -124,9 +131,9 @@ private fun UnauthenticatedContent(
     modifier: Modifier = Modifier
 ) {
     val isDark = isSystemInDarkTheme()
-    val googleButtonBg = if (isDark) Color(0xFF131314) else Color(0xFFFFFFFF)
-    val googleButtonTextColor = if (isDark) Color(0xFFE3E3E3) else Color(0xFF1F1F1F)
-    val googleButtonBorder = if (isDark) Color(0xFF8E918F) else Color(0xFF747775)
+    val googleButtonBg = if (isDark) GoogleButtonDarkBg else GoogleButtonLightBg
+    val googleButtonTextColor = if (isDark) GoogleButtonDarkText else GoogleButtonLightText
+    val googleButtonBorder = if (isDark) GoogleButtonDarkBorder else GoogleButtonLightBorder
 
     Column(
         modifier = modifier.fillMaxWidth(),

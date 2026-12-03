@@ -12,8 +12,11 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -25,6 +28,7 @@ class AiSettingsDataStore internal constructor(
     private val secretCipher: SecretCipher,
     private val dataStore: DataStore<Preferences>,
 ) {
+    private val migrationMutex = Mutex()
     @Inject
     constructor(
         @ApplicationContext context: Context,
@@ -56,21 +60,29 @@ class AiSettingsDataStore internal constructor(
         when {
             secretCipher.isEncrypted(stored) -> secretCipher.decrypt(stored)
             stored.startsWith(ENCRYPTED_MARKER) -> null
-            else -> {
-                try {
-                    val encrypted = secretCipher.encrypt(stored)
-                    dataStore.edit { current ->
-                        if (current[KEY_GEMINI_API_KEY] == stored) current[KEY_GEMINI_API_KEY] = encrypted
-                    }
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    // Keep the legacy value readable if the Keystore is temporarily unavailable.
-                }
-                stored
-            }
+            else -> stored
         }
     }.flowOn(Dispatchers.IO)
+
+    suspend fun migrateLegacyApiKeyIfNeeded() = withContext(Dispatchers.IO) {
+        migrationMutex.withLock {
+            val stored = dataStore.data.first()[KEY_GEMINI_API_KEY]
+                ?.takeIf { it.isNotBlank() && !it.startsWith(ENCRYPTED_MARKER) }
+                ?: return@withLock
+            val encrypted = try {
+                secretCipher.encrypt(stored)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                return@withLock
+            }
+            dataStore.edit { current ->
+                if (current[KEY_GEMINI_API_KEY] == stored) {
+                    current[KEY_GEMINI_API_KEY] = encrypted
+                }
+            }
+        }
+    }
 
     val cloudAiEnabled: Flow<Boolean> = dataStore.data.map { preferences ->
         preferences[KEY_CLOUD_AI_ENABLED] ?: true

@@ -1,6 +1,7 @@
 package com.notepay.feature.category.mapper
 
 import com.notepay.core.designsystem.theme.AppTheme
+import com.notepay.core.designsystem.theme.CategoryIconDarkInk
 
 import androidx.annotation.StringRes
 import androidx.compose.foundation.background
@@ -138,7 +139,7 @@ fun categoryIcon(category: Category): ImageVector {
 
 private fun Color.preferredContentColor(): Color {
     val luminance = 0.2126f * red + 0.7152f * green + 0.0722f * blue
-    return if (luminance > 0.52f) Color(0xFF1B1B1F) else Color.White
+    return if (luminance > 0.52f) CategoryIconDarkInk else Color.White
 }
 @Composable
 fun CategoryAvatar(

@@ -32,7 +32,12 @@ complexity:
     ignoreAnnotated: ['Composable', 'Preview']
   LargeClass:
     active: true
-    allowedLines: 700
+    allowedLines: 500
+    excludes:
+      - '**/test/**'
+      - '**/testFull/**'
+      - '**/testPlay/**'
+      - '**/androidTest/**'
   TooManyFunctions:
     active: true
     excludes:
@@ -85,3 +90,12 @@ exceptions:
     active: false
   SwallowedException:
     active: true
+
+Compose:
+  active: true
+  severity: warning
+  ParameterNaming:
+    active: true
+  CompositionLocalNaming:
+    active: true
+    severity: error

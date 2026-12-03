@@ -2,6 +2,7 @@ package com.notepay.data.local
 
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import com.notepay.BuildConfig
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -56,5 +57,29 @@ class SecuritySmokeTest {
             "androidx.startup.InitializationProvider"
         )
         assertThat(internalProviders.all { provider -> !provider.exported }).isTrue()
+    }
+
+    @Test
+    fun verifyFullFlavorNotificationComponents() {
+        if (BuildConfig.FLAVOR != "full") return
+
+        val context = RuntimeEnvironment.getApplication()
+        val packageInfo = context.packageManager.getPackageInfo(
+            context.packageName,
+            PackageManager.GET_RECEIVERS or PackageManager.GET_SERVICES,
+        )
+
+        val actionReceivers = packageInfo.receivers.orEmpty().filter { receiver ->
+            receiver.name == "com.notepay.service.NotificationActionReceiver"
+        }
+        assertThat(actionReceivers).hasSize(1)
+        assertThat(actionReceivers.single().exported).isFalse()
+
+        val notificationListeners = packageInfo.services.orEmpty().filter { service ->
+            service.name == "com.notepay.service.NotePayNotificationListenerService"
+        }
+        assertThat(notificationListeners).hasSize(1)
+        assertThat(notificationListeners.single().permission)
+            .isEqualTo("android.permission.BIND_NOTIFICATION_LISTENER_SERVICE")
     }
 }

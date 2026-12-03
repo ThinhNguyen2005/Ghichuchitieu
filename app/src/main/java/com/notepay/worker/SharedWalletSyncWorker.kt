@@ -12,7 +12,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
-import com.notepay.BuildConfig
+import com.notepay.core.common.AppLogger
 import com.notepay.domain.repository.SharedWalletRepository
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
@@ -68,10 +68,8 @@ class SharedWalletSyncWorker @AssistedInject constructor(
                     ExistingWorkPolicy.REPLACE,
                     request,
                 )
-            } catch (error: Exception) {
-                if (BuildConfig.DEBUG) {
-                    android.util.Log.w(ONE_TIME_WORK_NAME, "WorkManager skipped: ${error.message}")
-                }
+            } catch (_: Exception) {
+                AppLogger.w(ONE_TIME_WORK_NAME, "WorkManager skipped one-time sync scheduling")
             }
         }
 
@@ -92,10 +90,8 @@ class SharedWalletSyncWorker @AssistedInject constructor(
                     ExistingPeriodicWorkPolicy.KEEP,
                     request,
                 )
-            } catch (error: Exception) {
-                if (BuildConfig.DEBUG) {
-                    android.util.Log.w(PERIODIC_WORK_NAME, "WorkManager skipped: ${error.message}")
-                }
+            } catch (_: Exception) {
+                AppLogger.w(PERIODIC_WORK_NAME, "WorkManager skipped periodic sync scheduling")
             }
         }
     }
