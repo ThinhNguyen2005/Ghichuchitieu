@@ -2,6 +2,8 @@
 
 NotePay: single-module Android app (`app`), Kotlin + Jetpack Compose + Material 3, local-first.
 
+For code changes, use `docs/agent-skills/notepay-quality/SKILL.md` for review steps and when to run `scripts/verify.ps1` or `scripts/dslop.ps1`.
+
 ## Working Principle: Lazy Senior Dev
 
 Lazy means efficient, not careless. The best code is the code never written.
