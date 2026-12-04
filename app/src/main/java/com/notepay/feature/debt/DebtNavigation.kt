@@ -21,6 +21,7 @@ fun NavGraphBuilder.debtGraph(
     navController: NavController,
     showFeedback: suspend (UiFeedback) -> Boolean,
     onFeedbackAfterReturn: (NavBackStackEntry, UiFeedback) -> Unit,
+    onDismissFeedback: () -> Unit = {},
 ) {
     composable(
         route = Route.DebtManagement.ROUTE,
@@ -50,6 +51,7 @@ fun NavGraphBuilder.debtGraph(
             DebtManagementScreen(
                 onBack = { navController.safePopBackStack() },
                 onDebtClick = { debtId ->
+                    onDismissFeedback()
                     navController.navigateSingleTop(Route.DebtDetail(debtId).path)
                 },
                 onFeedback = showFeedback,

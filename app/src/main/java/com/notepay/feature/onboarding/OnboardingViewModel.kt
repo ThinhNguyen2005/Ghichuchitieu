@@ -195,7 +195,7 @@ class OnboardingViewModel @Inject constructor(
             try {
                 val normalized = LocaleHelper.normalizeLanguageCode(code)
                 appSettingsDataStore.setAppLanguage(normalized)
-                LocaleHelper.applyLocale(context, normalized)
+                LocaleHelper.applyLocaleAsync(context, normalized)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {

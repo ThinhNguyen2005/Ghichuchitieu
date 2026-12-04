@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -232,7 +233,7 @@ internal fun PeriodSpendingBarChart(
         ) {
             Box(
                 modifier = Modifier
-                    .width(44.dp)
+                    .widthIn(min = 44.dp, max = 68.dp)
                     .fillMaxHeight()
                     .padding(end = 6.dp),
             ) {
@@ -242,7 +243,7 @@ internal fun PeriodSpendingBarChart(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.align(Alignment.TopEnd),
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    softWrap = false,
                 )
                 Text(
                     text = middleAxisLabel,

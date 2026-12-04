@@ -99,6 +99,20 @@
     <string name="date_today_prefix">Today, </string>
     <string name="date_yesterday_prefix">Yesterday, </string>
     <string name="date_month_suffix">M%1$d</string>
+    <string-array name="months_short">
+        <item>Jan</item>
+        <item>Feb</item>
+        <item>Mar</item>
+        <item>Apr</item>
+        <item>May</item>
+        <item>Jun</item>
+        <item>Jul</item>
+        <item>Aug</item>
+        <item>Sep</item>
+        <item>Oct</item>
+        <item>Nov</item>
+        <item>Dec</item>
+    </string-array>
 
     <!-- Number-to-words helper -->
     <string name="number_words_zero">Zero</string>
@@ -123,8 +137,8 @@
     <string name="bill_split_empty_paid">No paid debts yet.</string>
     <string name="bill_split_vietqr_cd">VietQR configuration</string>
     <plurals name="bill_split_total_count">
-        <item quantity="one">Total: %1$d debt</item>
-        <item quantity="other">Total: %1$d debts</item>
+        <item quantity="one">Total: %1$d split</item>
+        <item quantity="other">Total: %1$d splits</item>
     </plurals>
     <string name="billsplit_no_debtor_yet">No one added yet</string>
     <string name="billsplit_reconcile_summary_format">%1$s · %2$s</string>
@@ -190,8 +204,8 @@
     <string name="action_search">Search</string>
     <string name="cd_switch_to_list">Switch to list</string>
     <string name="cd_switch_to_calendar">Switch to calendar</string>
-    <string name="date_today_format">Today, %1$d M%2$d</string>
-    <string name="date_yesterday_format">Yesterday, %1$d M%2$d</string>
+    <string name="date_today_format">Today, %1$d %2$s</string>
+    <string name="date_yesterday_format">Yesterday, %1$d %2$s</string>
     <string name="day_monday">Monday</string>
     <string name="day_tuesday">Tuesday</string>
     <string name="day_wednesday">Wednesday</string>
@@ -199,7 +213,7 @@
     <string name="day_friday">Friday</string>
     <string name="day_saturday">Saturday</string>
     <string name="day_sunday">Sunday</string>
-    <string name="date_other_format">%1$s, %2$d M%3$d</string>
+    <string name="date_other_format">%1$s, %2$d %3$s</string>
     <string name="cd_clear_search">Clear search</string>
     <string name="date_today">Today</string>
     <plurals name="date_days_remaining">
@@ -551,7 +565,7 @@ Would you like to add it to recurring bills so NotePay can track it automaticall
     <string name="billsplit_collect_debt_format">Collect debt from %1$s</string>
     <string name="billsplit_total_debt_format">Total debt: %1$s</string>
     <string name="billsplit_cash_payment">Receive in cash</string>
-    <string name="billsplit_cash_payment_desc">Reduces the original expense directly; no transaction reconciliation.</string>
+    <string name="billsplit_cash_payment_desc">Marks as settled in cash without linking a bank transaction.</string>
     <string name="billsplit_transfer_payment_desc">Reconciles and automatically links to a bank balance change.</string>
     <string name="billsplit_choose_matching_transaction">Choose the matching bank transaction:</string>
     <string name="billsplit_no_recent_income">No recent income transactions found</string>
@@ -876,7 +890,7 @@ Would you like to add it to recurring bills so NotePay can track it automaticall
     <string name="utilities_backup_restore_title">Backup &amp; Restore</string>
     <string name="utilities_backup_restore_subtitle">Sync or recover financial data</string>
     <string name="utilities_app_info_title">About application</string>
-    <string name="utilities_app_info_subtitle">NotePay v1.0.0</string>
+    <string name="utilities_app_info_subtitle">NotePay v%1$s</string>
 
     <!-- Currency settings screen -->
     <string name="currency_settings_title">Currency &amp; Formatting</string>
@@ -1105,16 +1119,23 @@ Would you like to add it to recurring bills so NotePay can track it automaticall
     <string name="debt_tx_note_repay_borrow">Repaid debt to %1$s</string>
     <string name="debt_tx_note_repay_borrow_with_note">Repaid debt to %1$s (%2$s)</string>
     <string name="day_detail_date_format">%1$s, %2$02d/%3$02d/%4$d</string>
-    <string name="extracted_string">! (TODO)</string>
-    <string name="ui_0">0 (TODO)</string>
-    <string name="ui_debt_reminder">debt_reminder (TODO)</string>
-    <string name="ui_50">50% (TODO)</string>
+    <string name="calendar_upcoming_subscription_badge">!</string>
+    <string name="transfer_amount_placeholder">0</string>
+    <string name="debt_reminder_share_title">Payment reminder</string>
+    <string name="debt_chip_half_percent">50%</string>
     <string name="percent_change_positive">+%1$s%%</string>
     <string name="percent_change_negative">-%1$s%%</string>
     <string name="amount_positive_format">+%1$s</string>
     <string name="amount_negative_format">-%1$s</string>
     <string name="percent_format">%1$d%%</string>
-    <string name="assets_wallets_count_format">%1$d %2$s</string>
+    <plurals name="assets_wallets_count">
+        <item quantity="one">%1$d wallet</item>
+        <item quantity="other">%1$d wallets</item>
+    </plurals>
+    <plurals name="assets_liabilities_count">
+        <item quantity="one">%1$d loan</item>
+        <item quantity="other">%1$d loans</item>
+    </plurals>
     <string name="ui_version_appinfo">Version %1$s</string>
     <string name="ui_samplepositive">+%1$s</string>
     <string name="ui_samplenegative">-%1$s</string>

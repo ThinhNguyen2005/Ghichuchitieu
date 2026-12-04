@@ -270,7 +270,7 @@ private fun CalendarCell(
                         .padding(horizontal = 5.dp, vertical = 1.dp),
                 ) {
                     Text(
-                        text = stringResource(R.string.extracted_string),
+                        text = stringResource(R.string.calendar_upcoming_subscription_badge),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onErrorContainer,
                         fontWeight = FontWeight.Bold,

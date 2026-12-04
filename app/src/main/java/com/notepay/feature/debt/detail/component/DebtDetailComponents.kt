@@ -207,10 +207,11 @@ internal fun DebtDetailOverviewCard(
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = MoneyFormatter.format(item.remainingAmount),
-                    style = MaterialTheme.typography.headlineMedium.copy(
-                        fontFeatureSettings = "tnum",
+                    style = AppTheme.typography.amountCard.copy(
+                        fontSize = 28.sp,
+                        lineHeight = 34.sp,
+                        fontWeight = FontWeight.ExtraBold,
                     ),
-                    fontWeight = FontWeight.ExtraBold,
                     color = if (item.isFullyPaid) AppTheme.colors.success else accentColor,
                 )
             }

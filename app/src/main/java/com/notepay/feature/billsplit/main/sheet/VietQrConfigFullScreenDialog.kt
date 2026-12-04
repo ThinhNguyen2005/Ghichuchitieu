@@ -474,7 +474,7 @@ private fun AccountDetailsStep(
             Icon(Icons.Rounded.QrCode2, contentDescription = null)
             Spacer(Modifier.width(8.dp))
             Text(
-                text = stringResource(R.string.bill_split_vietqr_cd),
+                text = stringResource(R.string.action_save),
                 fontWeight = FontWeight.Bold,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,

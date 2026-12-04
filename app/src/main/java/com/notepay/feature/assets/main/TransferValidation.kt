@@ -1,6 +1,7 @@
 package com.notepay.feature.assets.main
 
 import com.notepay.domain.model.CurrencyConverter
+import com.notepay.domain.money.CurrencyAmountParser
 import com.notepay.domain.money.Money
 import com.notepay.domain.shared.SharedWalletPermissionGuard
 import java.math.BigDecimal
@@ -37,41 +38,11 @@ sealed interface TransferValidation {
     ) : TransferValidation
 }
 
-/** Giá trị nguyên lớn nhất còn biểu diễn được bằng [Money] (đơn vị 1/100 đơn vị chính). */
-private const val MAX_WHOLE_UNITS = Money.MAX_MAJOR_UNITS
-private val MAX_CENTS_DECIMAL = BigDecimal.valueOf(Long.MAX_VALUE)
-private val DECIMAL_AMOUNT_REGEX = Regex("""^\d+(?:\.\d{1,2})?$""")
-
 /**
- * Phân tích chuỗi số tiền theo loại tiền tệ [currencyCode]:
- * - Tiền tệ không có phần thập phân (`VND`, `JPY`, `KRW`): chỉ chấp nhận số nguyên dương.
- * - Tiền tệ có 2 chữ số thập phân (`USD`, `EUR`, ...): chấp nhận số thập phân tối đa 2 chữ số.
- *
- * Trả null nếu ngoài miền hợp lệ hoặc tràn `Long`.
+ * Parses a user-entered string in [currencyCode] via [CurrencyAmountParser].
  */
-fun parseCurrencyAmount(raw: String, currencyCode: String = "VND"): Money? {
-    val trimmed = raw.trim()
-    if (trimmed.isEmpty()) return null
-
-    val codeUpper = currencyCode.uppercase(Locale.ROOT)
-    if (codeUpper in CurrencyConverter.zeroDecimalCurrencies) {
-        if (trimmed.any { !it.isDigit() }) return null
-        val whole = trimmed.toLongOrNull() ?: return null
-        if (whole <= 0L || whole > MAX_WHOLE_UNITS) return null
-        return Money(whole * 100L)
-    }
-
-    val normalized = trimmed.replace(',', '.')
-    if (!DECIMAL_AMOUNT_REGEX.matches(normalized)) return null
-    val decimal = normalized.toBigDecimalOrNull() ?: return null
-    val centsDecimal = decimal.movePointRight(2)
-    if (centsDecimal <= BigDecimal.ZERO || centsDecimal > MAX_CENTS_DECIMAL) return null
-    return try {
-        Money(centsDecimal.longValueExact())
-    } catch (_: ArithmeticException) {
-        null
-    }
-}
+fun parseCurrencyAmount(raw: String, currencyCode: String = "VND"): Money? =
+    CurrencyAmountParser.parseToMoney(raw = raw, currencyCode = currencyCode)
 
 /**
  * Chuỗi chữ số VND (không có dấu phân nhóm) → tiền, hoặc null nếu ngoài miền hợp lệ.

@@ -33,6 +33,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringArrayResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -340,7 +341,8 @@ private fun rememberHomeDateLabel(): String {
         DayOfWeek.SATURDAY -> stringResource(R.string.day_saturday)
         DayOfWeek.SUNDAY -> stringResource(R.string.day_sunday)
     }
-    val monthSuffix = stringResource(R.string.date_month_suffix, today.month.number)
+    val monthNames = stringArrayResource(R.array.months_short)
+    val monthSuffix = monthNames.getOrElse(today.month.number - 1) { today.month.number.toString() }
     val format = stringResource(R.string.home_greeting_date_format)
     return format.format(weekday, today.day, monthSuffix)
 }

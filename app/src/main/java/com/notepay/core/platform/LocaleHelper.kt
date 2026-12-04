@@ -7,6 +7,8 @@ import android.content.res.Configuration
 import android.os.Build
 import android.os.LocaleList
 import androidx.core.content.edit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.util.Locale
 
 /**
@@ -99,16 +101,33 @@ object LocaleHelper {
     }
 
     /**
+     * Áp dụng ngôn ngữ cho ứng dụng bất đồng bộ: ghi [SharedPreferences] trên [Dispatchers.IO]
+     * để tránh StrictMode DiskReadViolation trên luồng chính rồi cập nhật Locale trên caller.
+     */
+    suspend fun applyLocaleAsync(context: Context, targetLanguage: String) {
+        val target = normalizeLanguageCode(targetLanguage)
+        withContext(Dispatchers.IO) {
+            persistLanguage(context, target)
+        }
+        applyRuntimeLocale(context, target)
+    }
+
+    /**
      * Áp dụng ngôn ngữ cho ứng dụng một cách an toàn.
      * Chỉ gọi khi người dùng chủ động chọn đổi ngôn ngữ trong cài đặt.
      */
     fun applyLocale(context: Context, targetLanguage: String) {
         val target = normalizeLanguageCode(targetLanguage)
+        persistLanguage(context, target)
+        applyRuntimeLocale(context, target)
+    }
 
-        // Lưu vào SharedPreferences cho cold-start
+    private fun persistLanguage(context: Context, target: String) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit { putString(KEY_APP_LANGUAGE, target) }
+    }
 
+    private fun applyRuntimeLocale(context: Context, target: String) {
         // Tuyệt đối không set lại nếu đã khớp để tránh recreate() liên tục
         if (isAlreadyApplied(context, target)) {
             return

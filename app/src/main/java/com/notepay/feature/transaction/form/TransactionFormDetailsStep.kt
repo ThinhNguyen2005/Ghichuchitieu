@@ -110,7 +110,7 @@ internal fun AddTransactionDetailsStep(
                 .verticalScroll(rememberScrollState())
                 .padding(top = 4.dp, bottom = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+            verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.Top),
         ) {
             Column(
                 modifier = Modifier
@@ -138,7 +138,7 @@ internal fun AddTransactionDetailsStep(
                     Box(contentAlignment = Alignment.Center) {
                         Box(
                             modifier = Modifier
-                                .size(136.dp)
+                                .size(84.dp)
                                 .drawBehind {
                                     val radius = size.minDimension * 0.5f
                                     drawCircle(

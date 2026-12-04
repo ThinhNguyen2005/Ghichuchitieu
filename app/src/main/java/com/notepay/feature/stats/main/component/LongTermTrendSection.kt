@@ -56,6 +56,7 @@ import com.notepay.domain.analytics.RollingMonthComparisonPoint
 import com.notepay.domain.analytics.SeasonalPatternInsight
 import com.notepay.domain.analytics.VietnameseSeason
 import com.notepay.domain.money.Money
+import com.notepay.feature.stats.main.tabularNums
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -196,8 +197,12 @@ private fun ColdStartCardContent(
 
         analysis.threeMonthFallback?.let { fallback ->
             val pctText = fallback.changePercent?.let { pct ->
-                val sign = if (pct >= 0f) "+" else "-"
-                "$sign${String.format(Locale.ROOT, "%.1f", abs(pct))}%"
+                if (abs(pct) < 0.05f) {
+                    "0.0%"
+                } else {
+                    val sign = if (pct >= 0f) "+" else "-"
+                    "$sign${String.format(Locale.ROOT, "%.1f", abs(pct))}%"
+                }
             } ?: MoneyFormatter.format(Money(abs(fallback.deltaCents)), showAmounts)
 
             Surface(
@@ -267,10 +272,15 @@ private fun ReadyTrendContent(
                             tint = badgeColor,
                             modifier = Modifier.size(14.dp),
                         )
-                        val sign = if (pct >= 0f) "+" else "-"
+                        val displayText = if (abs(pct) < 0.05f) {
+                            "0.0%"
+                        } else {
+                            val sign = if (pct >= 0f) "+" else "-"
+                            "$sign${String.format(Locale.ROOT, "%.1f", abs(pct))}%"
+                        }
                         Text(
-                            text = "$sign${String.format(Locale.ROOT, "%.1f", abs(pct))}%",
-                            style = AppTheme.typography.labelMedium,
+                            text = displayText,
+                            style = AppTheme.typography.labelMedium.tabularNums,
                             fontWeight = FontWeight.Bold,
                             color = badgeColor,
                         )

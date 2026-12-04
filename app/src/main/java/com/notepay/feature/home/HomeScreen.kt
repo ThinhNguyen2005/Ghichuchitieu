@@ -404,10 +404,13 @@ fun HomeScreen(
                                     Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(top = 24.dp, bottom = 32.dp, start = ScreenHorizontalPadding, end = ScreenHorizontalPadding),
+                                            .padding(top = 8.dp, bottom = 16.dp, start = ScreenHorizontalPadding, end = ScreenHorizontalPadding),
                                         contentAlignment = Alignment.Center,
                                     ) {
-                                        EmptyStateWithAction(title = emptyTx)
+                                        EmptyStateWithAction(
+                                            title = emptyTx,
+                                            compact = true,
+                                        )
                                     }
                                 }
                             } else {

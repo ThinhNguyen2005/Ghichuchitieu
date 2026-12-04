@@ -127,7 +127,7 @@ class AppearanceLanguageViewModel @Inject constructor(
         viewModelScope.launch {
             val normalized = LocaleHelper.normalizeLanguageCode(language)
             appSettingsDataStore.setAppLanguage(normalized)
-            LocaleHelper.applyLocale(context, normalized)
+            LocaleHelper.applyLocaleAsync(context, normalized)
         }
     }
 

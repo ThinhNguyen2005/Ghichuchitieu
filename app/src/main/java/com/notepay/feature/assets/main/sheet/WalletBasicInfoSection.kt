@@ -67,6 +67,7 @@ import com.notepay.domain.model.AccountNature
 import com.notepay.domain.model.CurrencyConverter
 import com.notepay.domain.model.WalletPurpose
 import com.notepay.domain.model.WalletType
+import com.notepay.domain.money.CurrencyAmountParser
 import com.notepay.domain.money.Money
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.number
@@ -252,6 +253,14 @@ internal fun WalletBasicInfoSection(
 
         // 5. Số dư ban đầu
         val isInitialBalanceLocked = state.isEditMode && state.hasTransactions
+        val isZeroDecimal = CurrencyAmountParser.isZeroDecimal(state.currencyCode)
+        val amountKeyboardType = if (isZeroDecimal) KeyboardType.Number else KeyboardType.Decimal
+        val amountVisualTransformation = if (state.currencyCode == "VND") currencyTransformation else VisualTransformation.None
+        val foreignSuffix: (@Composable () -> Unit)? = if (state.currencyCode != "VND") {
+            { Text(text = state.currencyCode, style = MaterialTheme.typography.labelMedium) }
+        } else {
+            null
+        }
 
         OutlinedTextField(
             value = state.initialBalanceInput,
@@ -259,8 +268,9 @@ internal fun WalletBasicInfoSection(
             readOnly = isInitialBalanceLocked,
             label = { Text(stringResource(R.string.wallet_field_initial_balance)) },
             modifier = Modifier.fillMaxWidth(),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-            visualTransformation = if (state.currencyCode == "VND") currencyTransformation else VisualTransformation.None,
+            keyboardOptions = KeyboardOptions(keyboardType = amountKeyboardType),
+            visualTransformation = amountVisualTransformation,
+            suffix = foreignSuffix,
             shape = AppTheme.shapes.corner12,
             singleLine = true,
             trailingIcon = if (isInitialBalanceLocked) {
@@ -296,8 +306,9 @@ internal fun WalletBasicInfoSection(
                 onValueChange = onCreditLimitChanged,
                 label = { Text(stringResource(R.string.wallet_field_credit_limit)) },
                 modifier = Modifier.fillMaxWidth(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                visualTransformation = if (state.currencyCode == "VND") currencyTransformation else VisualTransformation.None,
+                keyboardOptions = KeyboardOptions(keyboardType = amountKeyboardType),
+                visualTransformation = amountVisualTransformation,
+                suffix = foreignSuffix,
                 shape = AppTheme.shapes.corner12,
                 singleLine = true,
             )
@@ -313,6 +324,7 @@ internal fun BudgetAlertSection(
     onBudgetPeriodChanged: (BudgetPeriod) -> Unit,
     budgetLimitInput: String,
     onBudgetLimitChanged: (String) -> Unit,
+    currencyCode: String,
     currencyTransformation: VisualTransformation,
     modifier: Modifier = Modifier,
 ) {
@@ -424,26 +436,41 @@ internal fun BudgetAlertSection(
                         }
                     }
 
+                    val isZeroDecimal = CurrencyAmountParser.isZeroDecimal(currencyCode)
                     OutlinedTextField(
                         value = budgetLimitInput,
                         onValueChange = onBudgetLimitChanged,
                         label = { Text(stringResource(R.string.wallet_budget_amount)) },
                         modifier = Modifier.fillMaxWidth(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        visualTransformation = currencyTransformation,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = if (isZeroDecimal) KeyboardType.Number else KeyboardType.Decimal,
+                        ),
+                        visualTransformation = if (currencyCode == "VND") currencyTransformation else VisualTransformation.None,
+                        suffix = if (currencyCode != "VND") {
+                            { Text(text = currencyCode, style = MaterialTheme.typography.labelMedium) }
+                        } else {
+                            null
+                        },
                         shape = AppTheme.shapes.corner12,
                         singleLine = true,
                     )
 
-                    val rawLimit = budgetLimitInput.toLongOrNull() ?: 0L
-                    if (rawLimit > 0L) {
-                        val monthlyEquivalent = when (budgetPeriod) {
-                            BudgetPeriod.DAILY -> rawLimit * 30
-                            BudgetPeriod.WEEKLY -> rawLimit * 4
-                            BudgetPeriod.MONTHLY -> rawLimit
+                    val parsedLimit = CurrencyAmountParser.parseToMoney(budgetLimitInput, currencyCode)
+                    val monthlyEquivalent = parsedLimit?.let { limit ->
+                        val periodMultiplier = when (budgetPeriod) {
+                            BudgetPeriod.DAILY -> 30L
+                            BudgetPeriod.WEEKLY -> 4L
+                            BudgetPeriod.MONTHLY -> 1L
                         }
-                        val formattedMonthly = remember(monthlyEquivalent) {
-                            MoneyFormatter.format(Money(monthlyEquivalent * 100L))
+                        runCatching { limit * periodMultiplier }.getOrNull()
+                    }
+                    if (monthlyEquivalent != null) {
+                        val formattedMonthly = remember(monthlyEquivalent, currencyCode) {
+                            if (currencyCode == "VND") {
+                                MoneyFormatter.format(monthlyEquivalent)
+                            } else {
+                                CurrencyConverter.formatForeignAmount(monthlyEquivalent.amountInCents, currencyCode)
+                            }
                         }
                         Text(
                             text = stringResource(R.string.wallet_monthly_budget_format, formattedMonthly),
@@ -520,13 +547,21 @@ private fun WalletPurposeAndGoalSection(
 
         NotePayAnimatedVisibility(visible = purpose.supportsGoalTarget) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                val isZeroDecimalGoal = CurrencyAmountParser.isZeroDecimal(currencyCode)
                 OutlinedTextField(
                     value = targetAmountInput,
                     onValueChange = onTargetAmountChanged,
                     label = { Text(stringResource(R.string.wallet_target_amount_label)) },
                     modifier = Modifier.fillMaxWidth(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = if (isZeroDecimalGoal) KeyboardType.Number else KeyboardType.Decimal,
+                    ),
                     visualTransformation = if (currencyCode == "VND") currencyTransformation else VisualTransformation.None,
+                    suffix = if (currencyCode != "VND") {
+                        { Text(text = currencyCode, style = MaterialTheme.typography.labelMedium) }
+                    } else {
+                        null
+                    },
                     shape = AppTheme.shapes.corner12,
                     singleLine = true,
                 )

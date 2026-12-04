@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -157,12 +158,19 @@ fun DebtRemindBottomSheet(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .navigationBarsPadding()
                     .padding(horizontal = 24.dp)
-                    .padding(bottom = 32.dp)
-                    .verticalScroll(rememberScrollState()),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+                    .padding(bottom = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState()),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
             // Header
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -262,11 +270,12 @@ fun DebtRemindBottomSheet(
                     )
                 }
             }
+            }
 
             HorizontalDivider()
 
-            // Action Buttons
-            val debtReminderTitle = stringResource(R.string.ui_debt_reminder)
+            // Action Buttons pinned above navigation bar
+            val debtReminderTitle = stringResource(R.string.debt_reminder_share_title)
             val debtCopiedMsg = stringResource(R.string.debt_copied_reminder)
             val noSmsAppMsg = stringResource(R.string.error_no_sms_app)
             val shareUnavailableMsg = stringResource(R.string.debt_share_unavailable)

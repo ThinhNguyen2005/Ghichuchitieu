@@ -319,7 +319,7 @@ private fun StatsPeriodControlBar(
                         border = if (isSelected) BorderStroke(0.5.dp, AppTheme.colors.hairline) else null,
                     ) {
                         Box(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 10.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
@@ -332,6 +332,7 @@ private fun StatsPeriodControlBar(
                                     AppTheme.colors.textSecondary
                                 },
                                 maxLines = 1,
+                                softWrap = false,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }

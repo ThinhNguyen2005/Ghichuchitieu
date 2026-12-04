@@ -47,6 +47,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.res.stringArrayResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -115,6 +116,7 @@ fun TransactionFormScreen(
     val todayPrefix = stringResource(R.string.date_today_prefix)
     val yesterdayPrefix = stringResource(R.string.date_yesterday_prefix)
     val monthSuffixFmt = stringResource(R.string.date_month_suffix)
+    val monthNames = stringArrayResource(R.array.months_short)
 
     LaunchedEffect(savedTransaction) {
         savedTransaction?.let(onSaved)
@@ -131,13 +133,14 @@ fun TransactionFormScreen(
     }
 
     val systemTimeZone = TimeZone.currentSystemDefault()
-    val dateLabel = remember(state.occurredAt, todayPrefix, yesterdayPrefix, monthSuffixFmt) {
+    val dateLabel = remember(state.occurredAt, todayPrefix, yesterdayPrefix, monthSuffixFmt, monthNames) {
         TransactionDateLabelFormatter.format(
             target = state.occurredAt.toLocalDateTime(systemTimeZone).date,
             today = Clock.System.now().toLocalDateTime(systemTimeZone).date,
             todayPrefix = todayPrefix,
             yesterdayPrefix = yesterdayPrefix,
             monthSuffixFormat = monthSuffixFmt,
+            monthNames = monthNames,
         )
     }
 

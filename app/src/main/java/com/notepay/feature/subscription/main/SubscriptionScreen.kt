@@ -90,6 +90,7 @@ import com.notepay.core.designsystem.component.feedback.EmptyStateWithAction
 import com.notepay.core.designsystem.component.calendar.MonthlyCalendarView
 import com.notepay.core.designsystem.theme.isAppDarkTheme
 import com.notepay.core.designsystem.formatter.MoneyFormatter
+import com.notepay.core.designsystem.formatter.PresentationDateFormatter
 import com.notepay.core.navigation.NotePayAnimatedContent
 import kotlin.time.Clock
 import kotlinx.datetime.LocalDate
@@ -436,7 +437,7 @@ private fun CalendarTab(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                "${d.day}/${d.month.ordinal + 1}",
+                                PresentationDateFormatter.formatDayMonth(sub.nextDueDate, tz),
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier.padding(end = 12.dp),

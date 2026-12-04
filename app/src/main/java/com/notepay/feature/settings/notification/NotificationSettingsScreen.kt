@@ -82,7 +82,7 @@ fun NotificationSettingsScreen(
             TopAppBar(
                 title = {
                     Text(
-                        text = stringResource(R.string.utilities_reminder_title),
+                        text = stringResource(R.string.settings_notification_section_title),
                         fontWeight = FontWeight.Bold,
                     )
                 },

@@ -243,4 +243,17 @@ class TransactionFormViewModelCalculatorTest {
         coVerify(exactly = 1) { autoRepo.upsert(any()) }
         assertThat(autoSlot.captured.amount).isEqualTo(Money.fromMajorUnit(99_000L))
     }
+
+    @Test
+    fun `quick amount suggestion preserves pending operator for arithmetic evaluation`() = runTest {
+        val vm = createViewModel()
+
+        vm.onEvent(TransactionFormUiEvent.QuickAmountSelected(20_000L))
+        vm.onEvent(TransactionFormUiEvent.CalcKeyPressed(CalcKey.Operator('+')))
+        vm.onEvent(TransactionFormUiEvent.QuickAmountSelected(20_000L))
+        vm.onEvent(TransactionFormUiEvent.CalcKeyPressed(CalcKey.Equals))
+
+        assertThat(vm.state.value.amount).isEqualTo(Money.fromMajorUnit(40_000L))
+        assertThat(vm.state.value.calcState.currentOperand).isEqualTo("40000")
+    }
 }

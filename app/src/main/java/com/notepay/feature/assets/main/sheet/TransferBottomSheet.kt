@@ -340,7 +340,7 @@ private fun TransferAmountField(
                 .shakeOnError(errorTrigger),
             enabled = enabled,
             shape = AppTheme.shapes.corner16,
-            placeholder = { Text(stringResource(R.string.ui_0), color = AppTheme.colors.textMuted) },
+            placeholder = { Text(stringResource(R.string.transfer_amount_placeholder), color = AppTheme.colors.textMuted) },
             suffix = currencySuffix?.let { label ->
                 {
                     Text(

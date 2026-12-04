@@ -230,15 +230,6 @@ fun CreateDebtBottomSheet(
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
                 shape = AppTheme.shapes.corner16,
-                trailingIcon = {
-                    Text(
-                        text = stringResource(R.string.extracted_string),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(end = 12.dp)
-                    )
-                }
             )
 
             // Hạn trả nợ (Due date)

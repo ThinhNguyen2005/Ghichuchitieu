@@ -71,6 +71,7 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
+import com.notepay.BuildConfig
 import com.notepay.R
 import com.notepay.core.designsystem.adaptive.LocalContentGutter
 import com.notepay.core.designsystem.adaptive.LocalWindowLayout
@@ -310,7 +311,10 @@ fun UtilitiesScreen(
                                     iconContainerColor = MaterialTheme.colorScheme.surfaceVariant,
                                     iconTint = MaterialTheme.colorScheme.onSurfaceVariant,
                                     title = stringResource(R.string.utilities_app_info_title),
-                                    subtitle = stringResource(R.string.utilities_app_info_subtitle),
+                                    subtitle = stringResource(
+                                        R.string.utilities_app_info_subtitle,
+                                        BuildConfig.VERSION_NAME,
+                                    ),
                                     onClick = onNavigateToAbout,
                                 )
                             }

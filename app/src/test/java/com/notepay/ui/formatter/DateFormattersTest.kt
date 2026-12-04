@@ -58,5 +58,54 @@ class DateFormattersTest {
             )
             assertThat(actual).isEqualTo(expected)
         }
+
+        val englishMonths = arrayOf(
+            "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+            "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+        )
+        assertThat(
+            TransactionDateLabelFormatter.format(
+                target = LocalDate(2026, 9, 20),
+                today = today,
+                todayPrefix = "Today, ",
+                yesterdayPrefix = "Yesterday, ",
+                monthSuffixFormat = "M%d",
+                monthNames = englishMonths,
+            ),
+        ).isEqualTo("Today, 20 Sep")
+    }
+
+    @Test
+    fun `TransactionDateHeaderFormatter and PresentationDateFormatter handle localized months and timestamps`() {
+        assertThat(
+            TransactionDateHeaderFormatter.format(
+                target = LocalDate(2026, 12, 5),
+                today = LocalDate(2026, 12, 5),
+                todayFormat = "Today, %1\$d %2\$s",
+                yesterdayFormat = "Yesterday, %1\$d %2\$s",
+                otherFormat = "%1\$s, %2\$d %3\$s",
+                dayOfWeek = "Saturday",
+                monthLabel = "Dec",
+            ),
+        ).isEqualTo("Today, 5 Dec")
+
+        assertThat(
+            PresentationDateFormatter.formatExchangeRateTimestamp(
+                "Fri, 04 Dec 2026 00:02:32 +0000",
+                timeZone,
+            ),
+        ).isEqualTo("04/12 00:02")
+        assertThat(
+            PresentationDateFormatter.formatExchangeRateTimestamp(
+                "2026-12-04T07:15:00Z",
+                timeZone,
+            ),
+        ).isEqualTo("04/12 07:15")
+        assertThat(
+            PresentationDateFormatter.formatExchangeRateTimestamp(
+                "custom-timestamp",
+                timeZone,
+            ),
+        ).isEqualTo("custom-timestamp")
     }
 }

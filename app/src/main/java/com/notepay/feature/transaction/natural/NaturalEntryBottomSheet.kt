@@ -54,6 +54,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringArrayResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -300,6 +301,7 @@ private fun NaturalEntrySheetContent(
     val todayPrefix = stringResource(R.string.date_today_prefix)
     val yesterdayPrefix = stringResource(R.string.date_yesterday_prefix)
     val monthSuffixFmt = stringResource(R.string.date_month_suffix)
+    val monthNames = stringArrayResource(R.array.months_short)
 
     Column(
         modifier = Modifier
@@ -366,13 +368,14 @@ private fun NaturalEntrySheetContent(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 items(items = state.drafts, key = { it.id }) { draft ->
-                    val dateText = remember(draft.date, todayPrefix, yesterdayPrefix, monthSuffixFmt) {
+                    val dateText = remember(draft.date, todayPrefix, yesterdayPrefix, monthSuffixFmt, monthNames) {
                         TransactionDateLabelFormatter.format(
                             target = draft.date,
                             today = today,
                             todayPrefix = todayPrefix,
                             yesterdayPrefix = yesterdayPrefix,
                             monthSuffixFormat = monthSuffixFmt,
+                            monthNames = monthNames,
                         )
                     }
                     NaturalDraftPreviewCard(

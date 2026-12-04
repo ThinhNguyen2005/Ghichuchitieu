@@ -70,6 +70,7 @@ import com.notepay.core.designsystem.component.button.LiquidButton
 import com.notepay.core.designsystem.component.effect.BottomSheetGlass
 import com.notepay.core.designsystem.component.effect.NotePayModalBottomSheet
 import com.notepay.core.designsystem.formatter.MoneyFormatter
+import com.notepay.core.designsystem.formatter.PresentationDateFormatter
 import com.notepay.core.designsystem.theme.AppTheme
 import com.notepay.core.designsystem.util.VietnamCurrencyVisualTransformation
 import com.notepay.core.designsystem.util.localizedName
@@ -123,15 +124,9 @@ fun AddSubscriptionBottomSheet(
     }
 
     val tz = TimeZone.currentSystemDefault()
-    val nextDueDate = remember(state.nextDueEpochMs) {
-        Instant.fromEpochMilliseconds(state.nextDueEpochMs).toLocalDateTime(tz).date
+    val nextDueLabel = remember(state.nextDueEpochMs) {
+        PresentationDateFormatter.formatDate(Instant.fromEpochMilliseconds(state.nextDueEpochMs), tz)
     }
-    val nextDueLabel = stringResource(
-        R.string.subscription_date_format,
-        nextDueDate.day,
-        nextDueDate.month.ordinal + 1,
-        nextDueDate.year,
-    )
 
     val selectedCategory = remember(state.category) {
         Category.getAll().firstOrNull { it.id == state.category } ?: Category.OTHER
@@ -189,7 +184,8 @@ fun AddSubscriptionBottomSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f, fill = false)
-                    .verticalScroll(rememberScrollState()),
+                    .verticalScroll(rememberScrollState())
+                    .padding(bottom = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 horizontalAlignment = Alignment.Start,
             ) {
@@ -327,7 +323,6 @@ fun AddSubscriptionBottomSheet(
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     visualTransformation = currencyTransformation,
-                    suffix = { Text(stringResource(R.string.currency_vnd_symbol)) },
                     isError = isAmountError,
                     supportingText = {
                         NotePayAnimatedVisibility(visible = isAmountError) {

@@ -64,6 +64,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.notepay.R
 import com.notepay.core.designsystem.component.button.LiquidButton
 import com.notepay.core.designsystem.component.effect.iosCardShadow
@@ -186,8 +187,11 @@ internal fun SpendingPredictionCard(
 
             Text(
                 text = Money(prediction.predictedMonthTotalInCents).formatOrMask(showAmounts),
-                style = AppTheme.typography.headlineMedium.tabularNums,
-                fontWeight = FontWeight.ExtraBold,
+                style = AppTheme.typography.amountCard.copy(
+                    fontSize = 26.sp,
+                    lineHeight = 32.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                ),
                 color = AppTheme.colors.textPrimary,
             )
 
@@ -256,8 +260,8 @@ internal fun AiInsightsCarousel(
         (windowWidthDp - 48.dp).coerceIn(272.dp, 328.dp)
     }
 
-    // Chi dem LocalAdvisor la 1 insight khi da READY (co loi khuyen thuc su)
-    val itemCount = (if (state.localAdvisor.status == LocalAdvisorStatus.READY) 1 else 0) +
+    // LocalAdvisorCard is always rendered first in the carousel alongside dynamic advice cards
+    val itemCount = 1 +
         (if (state.dynamicDailyBudget != null) 1 else 0) +
         state.detectedSubscriptions.size +
         state.aiAdvices.size
