@@ -1,5 +1,7 @@
 package com.notepay.data.sync
 
+import androidx.room.withTransaction
+import com.notepay.data.local.NotePayDatabase
 import com.notepay.data.local.dao.SyncOutboxDao
 import com.notepay.data.local.dao.TransactionDao
 import com.notepay.data.local.entity.SyncOutboxEntity
@@ -11,6 +13,8 @@ import com.notepay.domain.model.Category
 import com.notepay.domain.model.SyncStatus
 import com.notepay.domain.model.TransactionType
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
 import java.util.UUID
 import javax.inject.Inject
@@ -41,20 +45,18 @@ class SyncOutboxProcessor internal constructor(
     private val remoteGateway: SharedTransactionRemoteGateway,
     private val json: Json,
     private val nowEpochMs: () -> Long,
+    private val database: NotePayDatabase? = null,
 ) {
+    private val syncMutex = Mutex()
+
     @Inject
     constructor(
         outboxDao: SyncOutboxDao,
         transactionDao: TransactionDao,
         remoteGateway: SharedTransactionRemoteGateway,
         json: Json,
-    ) : this(
-        outboxDao = outboxDao,
-        transactionDao = transactionDao,
-        remoteGateway = remoteGateway,
-        json = json,
-        nowEpochMs = { System.currentTimeMillis() },
-    )
+        database: NotePayDatabase,
+    ) : this(outboxDao, transactionDao, remoteGateway, json, { System.currentTimeMillis() }, database)
 
     suspend fun enqueueTransactionUpsert(
         walletRemoteId: String,
@@ -137,10 +139,10 @@ class SyncOutboxProcessor internal constructor(
         return opId
     }
 
-    suspend fun processPending(maxRetries: Int = DEFAULT_MAX_RETRIES): SyncProcessResult {
+    suspend fun processPending(maxRetries: Int = DEFAULT_MAX_RETRIES): SyncProcessResult = syncMutex.withLock {
         if (!remoteGateway.isAvailable) {
             val pending = outboxDao.getRetryable(maxRetries).size
-            return SyncProcessResult(skippedCount = pending)
+            return@withLock SyncProcessResult(skippedCount = pending)
         }
 
         val items = outboxDao.getRetryable(maxRetries)
@@ -221,60 +223,81 @@ class SyncOutboxProcessor internal constructor(
         if (synced > 0) {
             outboxDao.purgeSynced()
         }
-        return SyncProcessResult(syncedCount = synced, failedCount = failed, skippedCount = skipped)
+        SyncProcessResult(syncedCount = synced, failedCount = failed, skippedCount = skipped)
     }
 
     suspend fun applyRemoteTransaction(
         remote: RemoteSharedTransactionDto,
         localWalletId: Long,
-    ): ConflictResolutionOutcome {
+    ): ConflictResolutionOutcome = syncMutex.withLock {
         val remoteUpdatedMs = parseEpochMsOrZero(remote.updatedAt)
         val remoteOccurredMs = parseEpochMsOrZero(remote.occurredAt).takeIf { it > 0L } ?: nowEpochMs()
         val remoteDeletedMs = remote.deletedAt?.let(::parseEpochMsOrZero)?.takeIf { it > 0L }
 
-        val existing = remote.id?.let { transactionDao.getByRemoteId(it) }
-            ?: transactionDao.getByOperationId(remote.operationId)
+        runInTransaction {
+            val existing = remote.id?.let { transactionDao.getByRemoteId(it) }
+                ?: transactionDao.getByOperationId(remote.operationId)
 
-        if (existing != null && existing.updatedAtEpochMs > remoteUpdatedMs && remoteUpdatedMs > 0L) {
-            return ConflictResolutionOutcome.KEPT_LOCAL_NEWER
-        }
+            if (shouldKeepLocalVersion(existing, remote.operationId, remoteUpdatedMs)) {
+                return@runInTransaction ConflictResolutionOutcome.KEPT_LOCAL_NEWER
+            }
 
-        val normalizedType = if (remote.type.equals(TransactionType.INCOME.name, ignoreCase = true)) {
-            TransactionType.INCOME.name
-        } else {
-            TransactionType.EXPENSE.name
-        }
-        val normalizedCategory = Category.safeValueOf(remote.categoryId).id
+            val normalizedType = if (remote.type.equals(TransactionType.INCOME.name, ignoreCase = true)) {
+                TransactionType.INCOME.name
+            } else {
+                TransactionType.EXPENSE.name
+            }
+            val normalizedCategory = Category.safeValueOf(remote.categoryId).id
 
-        val merged = TransactionEntity(
-            id = existing?.id ?: 0L,
-            amountCents = remote.amountMinor.coerceAtLeast(1L),
-            type = normalizedType,
-            category = normalizedCategory,
-            note = remote.note.take(MAX_NOTE_LENGTH),
-            occurredAt = remoteOccurredMs,
-            walletId = localWalletId,
-            createdAt = existing?.createdAt ?: remoteOccurredMs,
-            isAutoCapture = existing?.isAutoCapture ?: false,
-            isInternalTransfer = false,
-            transferGroupId = null,
-            remoteId = remote.id ?: existing?.remoteId,
-            operationId = remote.operationId,
-            syncStatus = SyncStatus.SYNCED.name,
-            createdByUserId = remote.createdBy ?: existing?.createdByUserId,
-            createdByName = remote.createdByName.ifBlank { existing?.createdByName.orEmpty() }
-                .ifBlank { null },
-            updatedAtEpochMs = maxOf(remoteUpdatedMs, existing?.updatedAtEpochMs ?: 0L),
-            deletedAtEpochMs = remoteDeletedMs,
-        )
-        transactionDao.upsert(merged)
+            val merged = TransactionEntity(
+                id = existing?.id ?: 0L,
+                amountCents = remote.amountMinor.coerceAtLeast(1L),
+                type = normalizedType,
+                category = normalizedCategory,
+                note = remote.note.take(MAX_NOTE_LENGTH),
+                occurredAt = remoteOccurredMs,
+                walletId = localWalletId,
+                createdAt = existing?.createdAt ?: remoteOccurredMs,
+                isAutoCapture = existing?.isAutoCapture ?: false,
+                isInternalTransfer = existing?.isInternalTransfer ?: false,
+                transferGroupId = existing?.transferGroupId,
+                remoteId = remote.id ?: existing?.remoteId,
+                operationId = remote.operationId,
+                syncStatus = SyncStatus.SYNCED.name,
+                createdByUserId = remote.createdBy ?: existing?.createdByUserId,
+                createdByName = remote.createdByName.ifBlank { existing?.createdByName.orEmpty() }
+                    .ifBlank { null },
+                updatedAtEpochMs = maxOf(remoteUpdatedMs, existing?.updatedAtEpochMs ?: 0L),
+                deletedAtEpochMs = remoteDeletedMs,
+            )
+            transactionDao.upsert(merged)
 
-        return when {
-            remoteDeletedMs != null -> ConflictResolutionOutcome.SOFT_DELETED
-            existing == null -> ConflictResolutionOutcome.INSERTED
-            else -> ConflictResolutionOutcome.UPDATED_FROM_REMOTE
+            when {
+                remoteDeletedMs != null -> ConflictResolutionOutcome.SOFT_DELETED
+                existing == null -> ConflictResolutionOutcome.INSERTED
+                else -> ConflictResolutionOutcome.UPDATED_FROM_REMOTE
+            }
         }
     }
+
+    private fun shouldKeepLocalVersion(
+        existing: TransactionEntity?,
+        remoteOperationId: String,
+        remoteUpdatedMs: Long,
+    ): Boolean {
+        if (existing == null) return false
+        val hasPendingDifferentOp =
+            existing.syncStatus == SyncStatus.PENDING.name && existing.operationId != remoteOperationId
+        val localIsNewer = existing.updatedAtEpochMs > remoteUpdatedMs && remoteUpdatedMs > 0L
+        return hasPendingDifferentOp || localIsNewer
+    }
+
+    private suspend fun <T> runInTransaction(block: suspend () -> T): T =
+        if (database != null) {
+            database.withTransaction { block() }
+        } else {
+            block()
+        }
 
     private fun parseEpochMsOrZero(raw: String?): Long {
         if (raw.isNullOrBlank()) return 0L

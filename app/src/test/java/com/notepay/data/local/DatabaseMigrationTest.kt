@@ -1,6 +1,8 @@
 package com.notepay.data.local
 
 import android.content.Context
+import android.database.sqlite.SQLiteConstraintException
+import android.database.sqlite.SQLiteDatabase
 import androidx.room.Room
 import com.google.common.truth.Truth.assertThat
 import com.notepay.data.local.entity.WalletEntity
@@ -11,6 +13,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import kotlin.test.assertFailsWith
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], manifest = Config.NONE)
@@ -90,6 +93,7 @@ class DatabaseMigrationTest {
                 NotePayDatabase.MIGRATION_7_8,
                 NotePayDatabase.MIGRATION_8_9,
                 NotePayDatabase.MIGRATION_9_10,
+                NotePayDatabase.MIGRATION_10_11,
             )
             .allowMainThreadQueries()
             .build()
@@ -191,6 +195,7 @@ class DatabaseMigrationTest {
                 NotePayDatabase.MIGRATION_7_8,
                 NotePayDatabase.MIGRATION_8_9,
                 NotePayDatabase.MIGRATION_9_10,
+                NotePayDatabase.MIGRATION_10_11,
             )
             .allowMainThreadQueries()
             .build()
@@ -259,6 +264,7 @@ class DatabaseMigrationTest {
                 NotePayDatabase.MIGRATION_7_8,
                 NotePayDatabase.MIGRATION_8_9,
                 NotePayDatabase.MIGRATION_9_10,
+                NotePayDatabase.MIGRATION_10_11,
             )
             .allowMainThreadQueries()
             .build()
@@ -316,6 +322,7 @@ class DatabaseMigrationTest {
                 NotePayDatabase.MIGRATION_7_8,
                 NotePayDatabase.MIGRATION_8_9,
                 NotePayDatabase.MIGRATION_9_10,
+                NotePayDatabase.MIGRATION_10_11,
             )
             .allowMainThreadQueries()
             .build()
@@ -375,6 +382,7 @@ class DatabaseMigrationTest {
                 NotePayDatabase.MIGRATION_7_8,
                 NotePayDatabase.MIGRATION_8_9,
                 NotePayDatabase.MIGRATION_9_10,
+                NotePayDatabase.MIGRATION_10_11,
             )
             .allowMainThreadQueries()
             .build()
@@ -425,6 +433,7 @@ class DatabaseMigrationTest {
                 NotePayDatabase.MIGRATION_7_8,
                 NotePayDatabase.MIGRATION_8_9,
                 NotePayDatabase.MIGRATION_9_10,
+                NotePayDatabase.MIGRATION_10_11,
             )
             .allowMainThreadQueries()
             .build()
@@ -478,6 +487,7 @@ class DatabaseMigrationTest {
                 NotePayDatabase.MIGRATION_7_8,
                 NotePayDatabase.MIGRATION_8_9,
                 NotePayDatabase.MIGRATION_9_10,
+                NotePayDatabase.MIGRATION_10_11,
             )
             .allowMainThreadQueries()
             .build()
@@ -576,7 +586,11 @@ class DatabaseMigrationTest {
         dbV8.close()
 
         val upgraded = Room.databaseBuilder(context, NotePayDatabase::class.java, dbName)
-            .addMigrations(NotePayDatabase.MIGRATION_8_9, NotePayDatabase.MIGRATION_9_10)
+            .addMigrations(
+                NotePayDatabase.MIGRATION_8_9,
+                NotePayDatabase.MIGRATION_9_10,
+                NotePayDatabase.MIGRATION_10_11,
+            )
             .allowMainThreadQueries()
             .build()
 
@@ -683,7 +697,7 @@ class DatabaseMigrationTest {
         dbV9.close()
 
         val upgraded = Room.databaseBuilder(context, NotePayDatabase::class.java, dbName)
-            .addMigrations(NotePayDatabase.MIGRATION_9_10)
+            .addMigrations(NotePayDatabase.MIGRATION_9_10, NotePayDatabase.MIGRATION_10_11)
             .allowMainThreadQueries()
             .build()
 
@@ -722,5 +736,219 @@ class DatabaseMigrationTest {
 
         upgraded.close()
         context.deleteDatabase(dbName)
+    }
+
+    @Test
+    fun testMigration10To11() = runTest {
+        val context = RuntimeEnvironment.getApplication()
+        val dbName = "test_migration_10_11.db"
+        context.deleteDatabase(dbName)
+
+        val dbV10 = context.openOrCreateDatabase(dbName, Context.MODE_PRIVATE, null)
+        createV10Schema(dbV10)
+        dbV10.execSQL(
+            """
+            INSERT INTO wallets (id, name, initial_balance_cents, icon_key, color_key, is_active, created_at)
+            VALUES (1, 'Shared Wallet', 100000, 'bank', 'primary', 1, 1000)
+            """.trimIndent(),
+        )
+        // Duplicate remote_id rows -> MAX(id) = 11 should survive.
+        dbV10.execSQL(
+            """
+            INSERT INTO transactions (id, amount_cents, type, category, note, occurred_at, wallet_id, created_at, remote_id, operation_id, sync_status)
+            VALUES (10, 10000, 'EXPENSE', 'FOOD', 'Older remote dup', 1000, 1, 1000, 'rem-dup', 'op-old-rem', 'SYNCED')
+            """.trimIndent(),
+        )
+        dbV10.execSQL(
+            """
+            INSERT INTO transactions (id, amount_cents, type, category, note, occurred_at, wallet_id, created_at, remote_id, operation_id, sync_status)
+            VALUES (11, 12000, 'EXPENSE', 'FOOD', 'Newer remote dup', 1100, 1, 1100, 'rem-dup', 'op-new-rem', 'SYNCED')
+            """.trimIndent(),
+        )
+        // Duplicate operation_id rows -> MAX(id) = 21 should survive.
+        dbV10.execSQL(
+            """
+            INSERT INTO transactions (id, amount_cents, type, category, note, occurred_at, wallet_id, created_at, remote_id, operation_id, sync_status)
+            VALUES (20, 20000, 'EXPENSE', 'FOOD', 'Older op dup', 2000, 1, 2000, 'rem-20', 'op-dup', 'PENDING')
+            """.trimIndent(),
+        )
+        dbV10.execSQL(
+            """
+            INSERT INTO transactions (id, amount_cents, type, category, note, occurred_at, wallet_id, created_at, remote_id, operation_id, sync_status)
+            VALUES (21, 22000, 'EXPENSE', 'FOOD', 'Newer op dup', 2100, 1, 2100, 'rem-21', 'op-dup', 'PENDING')
+            """.trimIndent(),
+        )
+        // Multiple LOCAL_ONLY rows with NULL remote_id and operation_id -> both preserved.
+        dbV10.execSQL(
+            """
+            INSERT INTO transactions (id, amount_cents, type, category, note, occurred_at, wallet_id, created_at, remote_id, operation_id, sync_status)
+            VALUES (30, 30000, 'EXPENSE', 'FOOD', 'Local 1', 3000, 1, 3000, NULL, NULL, 'LOCAL_ONLY')
+            """.trimIndent(),
+        )
+        dbV10.execSQL(
+            """
+            INSERT INTO transactions (id, amount_cents, type, category, note, occurred_at, wallet_id, created_at, remote_id, operation_id, sync_status)
+            VALUES (31, 31000, 'EXPENSE', 'FOOD', 'Local 2', 3100, 1, 3100, NULL, NULL, 'LOCAL_ONLY')
+            """.trimIndent(),
+        )
+        dbV10.execSQL("PRAGMA user_version = 10")
+        dbV10.close()
+
+        val upgraded = Room.databaseBuilder(context, NotePayDatabase::class.java, dbName)
+            .addMigrations(NotePayDatabase.MIGRATION_10_11)
+            .allowMainThreadQueries()
+            .build()
+
+        assertThat(upgraded.transactionDao().getById(10L)).isNull()
+        assertThat(upgraded.transactionDao().getById(11L)?.note).isEqualTo("Newer remote dup")
+        assertThat(upgraded.transactionDao().getById(20L)).isNull()
+        assertThat(upgraded.transactionDao().getById(21L)?.note).isEqualTo("Newer op dup")
+        assertThat(upgraded.transactionDao().getById(30L)?.note).isEqualTo("Local 1")
+        assertThat(upgraded.transactionDao().getById(31L)?.note).isEqualTo("Local 2")
+
+        val writableDb = upgraded.openHelper.writableDatabase
+        assertFailsWith<SQLiteConstraintException> {
+            writableDb.execSQL(
+                """
+                INSERT INTO transactions (amount_cents, type, category, note, occurred_at, wallet_id, created_at, remote_id, operation_id)
+                VALUES (5000, 'EXPENSE', 'FOOD', 'Dup remote', 4000, 1, 4000, 'rem-dup', 'op-unique-1')
+                """.trimIndent(),
+            )
+        }
+        assertFailsWith<SQLiteConstraintException> {
+            writableDb.execSQL(
+                """
+                INSERT INTO transactions (amount_cents, type, category, note, occurred_at, wallet_id, created_at, remote_id, operation_id)
+                VALUES (5000, 'EXPENSE', 'FOOD', 'Dup op', 4100, 1, 4100, 'rem-unique-1', 'op-dup')
+                """.trimIndent(),
+            )
+        }
+        // Inserting another LOCAL_ONLY row with NULL sync keys remains allowed.
+        writableDb.execSQL(
+            """
+            INSERT INTO transactions (id, amount_cents, type, category, note, occurred_at, wallet_id, created_at, remote_id, operation_id)
+            VALUES (32, 32000, 'EXPENSE', 'FOOD', 'Local 3', 3200, 1, 3200, NULL, NULL)
+            """.trimIndent(),
+        )
+        assertThat(upgraded.transactionDao().getById(32L)?.note).isEqualTo("Local 3")
+
+        upgraded.close()
+        context.deleteDatabase(dbName)
+    }
+
+    private fun createV10Schema(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `wallets` (
+                `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                `name` TEXT NOT NULL,
+                `initial_balance_cents` INTEGER NOT NULL,
+                `icon_key` TEXT NOT NULL,
+                `color_key` TEXT NOT NULL,
+                `is_active` INTEGER NOT NULL,
+                `budget_limit_cents` INTEGER,
+                `linked_package_name` TEXT,
+                `bank_bin` TEXT,
+                `account_number` TEXT,
+                `account_name` TEXT,
+                `created_at` INTEGER NOT NULL,
+                `wallet_type` TEXT NOT NULL DEFAULT 'CASH',
+                `account_nature` TEXT NOT NULL DEFAULT 'ASSET',
+                `currency_code` TEXT NOT NULL DEFAULT 'VND',
+                `credit_limit_cents` INTEGER,
+                `is_archived` INTEGER NOT NULL DEFAULT 0,
+                `purpose` TEXT NOT NULL DEFAULT 'PERSONAL',
+                `target_amount_cents` INTEGER,
+                `target_date_epoch_day` INTEGER,
+                `include_in_total_balance` INTEGER NOT NULL DEFAULT 1,
+                `remote_id` TEXT,
+                `is_shared` INTEGER NOT NULL DEFAULT 0,
+                `sync_status` TEXT NOT NULL DEFAULT 'LOCAL_ONLY',
+                `shared_role` TEXT,
+                `updated_at_epoch_ms` INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent(),
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_wallets_is_active` ON `wallets` (`is_active`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_wallets_is_archived` ON `wallets` (`is_archived`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_wallets_remote_id` ON `wallets` (`remote_id`)")
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `transactions` (
+                `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                `amount_cents` INTEGER NOT NULL,
+                `type` TEXT NOT NULL,
+                `category` TEXT NOT NULL,
+                `note` TEXT NOT NULL,
+                `occurred_at` INTEGER NOT NULL,
+                `wallet_id` INTEGER NOT NULL,
+                `created_at` INTEGER NOT NULL,
+                `is_auto_capture` INTEGER NOT NULL DEFAULT 0,
+                `is_internal_transfer` INTEGER NOT NULL DEFAULT 0,
+                `transfer_group_id` TEXT,
+                `remote_id` TEXT,
+                `operation_id` TEXT,
+                `sync_status` TEXT NOT NULL DEFAULT 'LOCAL_ONLY',
+                `created_by_user_id` TEXT,
+                `created_by_name` TEXT,
+                `updated_at_epoch_ms` INTEGER NOT NULL DEFAULT 0,
+                `deleted_at_epoch_ms` INTEGER,
+                FOREIGN KEY(`wallet_id`) REFERENCES `wallets`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+            )
+            """.trimIndent(),
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_transactions_wallet_id` ON `transactions` (`wallet_id`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_transactions_occurred_at` ON `transactions` (`occurred_at`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_transactions_remote_id` ON `transactions` (`remote_id`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_transactions_operation_id` ON `transactions` (`operation_id`)")
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `bill_splits` (
+                `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                `transaction_id` INTEGER NOT NULL,
+                `debtor_name` TEXT NOT NULL,
+                `amount_cents` INTEGER NOT NULL,
+                `is_paid` INTEGER NOT NULL,
+                `memo_code` TEXT NOT NULL,
+                `paid_at` INTEGER,
+                `created_at` INTEGER NOT NULL,
+                FOREIGN KEY(`transaction_id`) REFERENCES `transactions`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+            )
+            """.trimIndent(),
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_bill_splits_transaction_id` ON `bill_splits` (`transaction_id`)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS `subscriptions` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `name` TEXT NOT NULL, `amount_cents` INTEGER NOT NULL, `category` TEXT NOT NULL, `next_due_date` INTEGER NOT NULL, `repeat_months` INTEGER NOT NULL, `remind_days_before` INTEGER NOT NULL, `note` TEXT NOT NULL, `is_active` INTEGER NOT NULL, `created_at` INTEGER NOT NULL)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS `debts` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `person_name` TEXT NOT NULL, `phone_number` TEXT, `type` TEXT NOT NULL, `original_amount_cents` INTEGER NOT NULL, `wallet_id` INTEGER, `created_at` INTEGER NOT NULL, `due_date` INTEGER, `note` TEXT NOT NULL, `is_settled` INTEGER NOT NULL, FOREIGN KEY(`wallet_id`) REFERENCES `wallets`(`id`) ON UPDATE NO ACTION ON DELETE SET NULL)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_debts_person_name` ON `debts` (`person_name`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_debts_wallet_id` ON `debts` (`wallet_id`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_debts_is_settled` ON `debts` (`is_settled`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_debts_due_date` ON `debts` (`due_date`)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS `debt_payments` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `debt_id` INTEGER NOT NULL, `amount_cents` INTEGER NOT NULL, `wallet_id` INTEGER, `paid_at` INTEGER NOT NULL, `note` TEXT NOT NULL, `transaction_id` INTEGER, FOREIGN KEY(`debt_id`) REFERENCES `debts`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE, FOREIGN KEY(`transaction_id`) REFERENCES `transactions`(`id`) ON UPDATE NO ACTION ON DELETE SET NULL)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_debt_payments_debt_id` ON `debt_payments` (`debt_id`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_debt_payments_transaction_id` ON `debt_payments` (`transaction_id`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_debt_payments_paid_at` ON `debt_payments` (`paid_at`)")
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `sync_outbox` (
+                `operation_id` TEXT NOT NULL,
+                `entity_type` TEXT NOT NULL,
+                `entity_id` TEXT NOT NULL,
+                `wallet_remote_id` TEXT NOT NULL,
+                `action` TEXT NOT NULL,
+                `payload_json` TEXT NOT NULL,
+                `status` TEXT NOT NULL DEFAULT 'PENDING',
+                `retry_count` INTEGER NOT NULL DEFAULT 0,
+                `last_error` TEXT,
+                `created_at_epoch_ms` INTEGER NOT NULL,
+                `updated_at_epoch_ms` INTEGER NOT NULL,
+                PRIMARY KEY(`operation_id`)
+            )
+            """.trimIndent(),
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_sync_outbox_status_created_at_epoch_ms` ON `sync_outbox` (`status`, `created_at_epoch_ms`)",
+        )
+        db.execSQL("CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY, identity_hash TEXT)")
+        db.execSQL("INSERT OR REPLACE INTO room_master_table (id, identity_hash) VALUES (42, '9330b7d0fed214dad522f9f0e22989bf')")
     }
 }

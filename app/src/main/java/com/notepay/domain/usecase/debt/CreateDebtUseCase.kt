@@ -29,9 +29,8 @@ class CreateDebtUseCase @Inject constructor(
         transactionNote: String = "",
     ): Result<Long> = try {
         withContext(ioDispatcher) {
-            val debtId = debtRepository.upsertDebt(debt)
-
-            if (syncWithWallet && debt.walletId != null && debt.walletId > 0L) {
+            val walletId = debt.walletId?.takeIf { syncWithWallet && it > 0L }
+            if (walletId != null) {
                 val isLend = debt.type == DebtType.LEND
                 val txType = if (isLend) TransactionType.EXPENSE else TransactionType.INCOME
                 val category = if (isLend) Category.BILL else Category.INCOME_OTHER
@@ -43,12 +42,17 @@ class CreateDebtUseCase @Inject constructor(
                     category = category,
                     note = transactionNote,
                     occurredAt = debt.createdAt,
-                    walletId = debt.walletId,
+                    walletId = walletId,
                     createdAt = Clock.System.now(),
                 )
-                addTransactionUseCase(transaction)
+                val debtId = debtRepository.createDebtAtomically(debt) {
+                    addTransactionUseCase.invokeInTransaction(transaction)
+                }
+                addTransactionUseCase.afterTransactionCommitted(transaction)
+                Result.success(debtId)
+            } else {
+                Result.success(debtRepository.upsertDebt(debt))
             }
-            Result.success(debtId)
         }
     } catch (cancellation: CancellationException) {
         throw cancellation

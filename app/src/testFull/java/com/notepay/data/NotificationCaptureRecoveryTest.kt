@@ -229,6 +229,12 @@ class NotificationCaptureRecoveryTest {
             override suspend fun retryTransactionSync(wallet: Wallet, transactionId: Long): Boolean = false
 
             override suspend fun deleteSharedTransaction(wallet: Wallet, txId: Long, nowEpochMs: Long): Boolean = false
+
+            override suspend fun deleteSharedTransactionInTransaction(
+                wallet: Wallet,
+                txId: Long,
+                nowEpochMs: Long,
+            ): Boolean = false
         }
         val sharedAddTransaction = AddTransactionUseCase(
             transactionRepo = transactionRepository,

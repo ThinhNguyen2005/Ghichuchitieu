@@ -20,13 +20,7 @@ class SettleBillSplitsUseCase @Inject constructor(
         splitIds: List<Long>,
         paidAt: Instant = Clock.System.now(),
     ): Result<Int> = try {
-        val unpaid = splitIds.distinct().mapNotNull { splitId ->
-            billSplitRepository.getById(splitId)?.takeUnless { it.isPaid }
-        }
-        unpaid.forEach { split ->
-            billSplitRepository.markAsPaid(split.id, paidAt)
-        }
-        Result.success(unpaid.size)
+        Result.success(billSplitRepository.settleSplitsAtomically(splitIds, paidAt))
     } catch (cancellation: CancellationException) {
         throw cancellation
     } catch (error: Throwable) {

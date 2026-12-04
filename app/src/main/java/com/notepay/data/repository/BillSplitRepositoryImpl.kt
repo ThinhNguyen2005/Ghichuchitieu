@@ -11,6 +11,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 import kotlin.time.Instant
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -52,6 +53,20 @@ class BillSplitRepositoryImpl @Inject constructor(
 
     override suspend fun markAsPaid(id: Long, paidAt: Instant) {
         dao.markAsPaid(id, paidAt.toEpochMilliseconds())
+    }
+
+    override suspend fun settleSplitsAtomically(
+        splitIds: List<Long>,
+        paidAt: Instant,
+    ): Int {
+        val distinctIds = splitIds.distinct()
+        if (distinctIds.isEmpty()) return 0
+        val paidAtMs = paidAt.toEpochMilliseconds()
+        return withContext(dispatcher) {
+            database.withTransaction {
+                distinctIds.sumOf { id -> dao.markAsPaid(id, paidAtMs) }
+            }
+        }
     }
 
     override suspend fun markSplitsPaidAtomically(

@@ -12,8 +12,13 @@ interface DebtRepository {
     fun observeById(id: Long): Flow<DebtWithHistory?>
     suspend fun getById(id: Long): DebtWithHistory?
     suspend fun upsertDebt(debt: Debt): Long
+    suspend fun createDebtAtomically(debt: Debt, beforeCommit: suspend () -> Unit): Long
     suspend fun deleteDebt(id: Long)
     suspend fun recordPayment(payment: DebtPayment): Long
+    suspend fun recordPaymentAtomically(
+        payment: DebtPayment,
+        createLinkedTransaction: suspend () -> Long,
+    ): Long
     suspend fun deletePayment(id: Long)
     suspend fun markSettled(debtId: Long, isSettled: Boolean)
     suspend fun getDebtsDueInRange(startMillis: Long, endMillis: Long): List<Debt>

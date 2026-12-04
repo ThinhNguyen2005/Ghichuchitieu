@@ -161,7 +161,7 @@ class SharedWalletSyncCoordinator @Inject constructor(
         return scheduled
     }
 
-    override suspend fun deleteSharedTransaction(
+    override suspend fun deleteSharedTransactionInTransaction(
         wallet: Wallet,
         txId: Long,
         nowEpochMs: Long,
@@ -175,17 +175,34 @@ class SharedWalletSyncCoordinator @Inject constructor(
                 "Permission denied: role=${wallet.sharedRole} cannot delete transaction $txId",
             )
         }
-        transactionDao.markSoftDeleted(
-            id = txId,
+        val nextUpdatedAt = maxOf(nowEpochMs, entity.updatedAtEpochMs + 1L)
+        val effectiveOpId = entity.operationId?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
+        val updatedEntity = entity.copy(
+            operationId = effectiveOpId,
             deletedAtEpochMs = nowEpochMs,
-            updatedAtEpochMs = nowEpochMs,
+            updatedAtEpochMs = nextUpdatedAt,
             syncStatus = SyncStatus.PENDING.name,
         )
-        val updatedEntity = transactionDao.getById(txId)
+        transactionDao.upsert(updatedEntity)
         val remoteWalletId = wallet.remoteId?.takeIf { it.isNotBlank() }
-        if (updatedEntity != null && remoteWalletId != null) {
+        if (remoteWalletId != null) {
             outboxProcessor.enqueueTransactionSoftDelete(remoteWalletId, updatedEntity, nowEpochMs)
-            SharedWalletSyncWorker.enqueueOneTime(context)
+        }
+        return true
+    }
+
+    override suspend fun deleteSharedTransaction(
+        wallet: Wallet,
+        txId: Long,
+        nowEpochMs: Long,
+    ): Boolean {
+        if (!wallet.isShared) return false
+        val shouldSync = database.withTransaction {
+            deleteSharedTransactionInTransaction(wallet, txId, nowEpochMs) &&
+                !wallet.remoteId.isNullOrBlank()
+        }
+        if (shouldSync) {
+            scheduleSync()
         }
         return true
     }

@@ -26,7 +26,7 @@ import com.notepay.data.local.entity.SyncOutboxEntity
         DebtPaymentEntity::class,
         SyncOutboxEntity::class,
     ],
-    version = 10,
+    version = 11,
     exportSchema = true,
 )
 abstract class NotePayDatabase : RoomDatabase() {
@@ -205,6 +205,40 @@ abstract class NotePayDatabase : RoomDatabase() {
                 )
                 db.execSQL(
                     "CREATE INDEX IF NOT EXISTS `index_sync_outbox_status_created_at_epoch_ms` ON `sync_outbox` (`status`, `created_at_epoch_ms`)",
+                )
+            }
+        }
+        val MIGRATION_10_11 = object : androidx.room.migration.Migration(10, 11) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    DELETE FROM `transactions`
+                    WHERE `remote_id` IS NOT NULL
+                      AND `id` NOT IN (
+                          SELECT MAX(`id`) FROM `transactions`
+                          WHERE `remote_id` IS NOT NULL
+                          GROUP BY `remote_id`
+                      )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    DELETE FROM `transactions`
+                    WHERE `operation_id` IS NOT NULL
+                      AND `id` NOT IN (
+                          SELECT MAX(`id`) FROM `transactions`
+                          WHERE `operation_id` IS NOT NULL
+                          GROUP BY `operation_id`
+                      )
+                    """.trimIndent(),
+                )
+                db.execSQL("DROP INDEX IF EXISTS `index_transactions_remote_id`")
+                db.execSQL("DROP INDEX IF EXISTS `index_transactions_operation_id`")
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS `index_transactions_remote_id` ON `transactions` (`remote_id`)",
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS `index_transactions_operation_id` ON `transactions` (`operation_id`)",
                 )
             }
         }

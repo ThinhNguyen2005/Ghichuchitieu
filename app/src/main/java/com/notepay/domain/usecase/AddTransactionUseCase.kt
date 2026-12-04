@@ -50,23 +50,28 @@ class AddTransactionUseCase internal constructor(
     private suspend fun invoke(transaction: Transaction, pendingAutoCapture: Boolean): Result<Long> = try {
         Result.success(
             withContext(dispatcher) {
-                if (pendingAutoCapture && transaction.id == 0L && !transaction.operationId.isNullOrBlank()) {
-                    transactionRepo.getByOperationId(transaction.operationId)?.takeIf {
-                        it.isAutoCapture && it.walletId == transaction.walletId
+                val normalized = if (!pendingAutoCapture && transaction.id == 0L) {
+                    transaction.copy(remoteId = null, operationId = null, deletedAtEpochMs = null)
+                } else {
+                    transaction
+                }
+                if (pendingAutoCapture && normalized.id == 0L && !normalized.operationId.isNullOrBlank()) {
+                    transactionRepo.getByOperationId(normalized.operationId)?.takeIf {
+                        it.isAutoCapture && it.walletId == normalized.walletId
                     }?.let { return@withContext it.id }
                 }
-                val wallet = walletRepo.getById(transaction.walletId)
-                    ?: error("Wallet ${transaction.walletId} not found")
-                val existing = if (transaction.id != 0L && wallet.isShared) {
-                    transactionRepo.getById(transaction.id)
+                val wallet = walletRepo.getById(normalized.walletId)
+                    ?: error("Wallet ${normalized.walletId} not found")
+                val existing = if (normalized.id != 0L && wallet.isShared) {
+                    transactionRepo.getById(normalized.id)
                 } else {
                     null
                 }
                 val prepared = sharedWalletCoordinator?.prepareTransactionForUpsert(
                     wallet = wallet,
-                    incoming = transaction,
+                    incoming = normalized,
                     existing = existing,
-                ) ?: transaction
+                ) ?: normalized
 
                 val id = if (wallet.isShared && sharedWalletCoordinator != null) {
                     sharedWalletCoordinator.saveSharedTransaction(wallet) {
@@ -82,15 +87,7 @@ class AddTransactionUseCase internal constructor(
                 } else {
                     transactionRepo.upsert(prepared)
                 }
-                if (prepared.type == TransactionType.EXPENSE) {
-                    try {
-                        budgetAlertNotifier?.checkAndNotify(prepared.walletId)
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (_: Exception) {
-                        // Budget alerts run after the transaction commit.
-                    }
-                }
+                notifyBudgetAlertSafely(prepared)
                 id
             },
         )
@@ -119,6 +116,25 @@ class AddTransactionUseCase internal constructor(
     fun scheduleSharedSyncIfNeeded(wallet: Wallet) {
         if (wallet.isShared) {
             sharedWalletCoordinator?.scheduleSync()
+        }
+    }
+
+    suspend fun afterTransactionCommitted(transaction: Transaction) = withContext(dispatcher) {
+        val wallet = walletRepo.getById(transaction.walletId)
+        if (wallet?.isShared == true) {
+            sharedWalletCoordinator?.scheduleSync()
+        }
+        notifyBudgetAlertSafely(transaction)
+    }
+
+    private suspend fun notifyBudgetAlertSafely(transaction: Transaction) {
+        if (transaction.type != TransactionType.EXPENSE) return
+        try {
+            budgetAlertNotifier?.checkAndNotify(transaction.walletId)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Budget alerts run after the transaction commit.
         }
     }
 
