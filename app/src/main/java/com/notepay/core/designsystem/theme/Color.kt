@@ -486,6 +486,22 @@ val StreakBlazeFlame = Color(0xFFFF5E1A)
 val StreakInfernoFlame = Color(0xFFFF3D00)
 val StreakFlameCore = Color(0xFFFFDF6B)
 val StreakInfernoDarkFlame = Color(0xFFFF7A29)
+val StreakFlameWhiteCore = Color(0xFFFFF8DC)
+val StreakFlameSpark = Color(0xFFE84A00)
+val StreakFlameBlaze = Color(0xFFD92B00)
+val StreakFlameInferno = Color(0xFFB81400)
+val StreakFlameMidAmber = Color(0xFFFF9E00)
+
+// Google Sign-In button brand tokens
+val GoogleButtonDarkBg = Color(0xFF131314)
+val GoogleButtonLightBg = Color(0xFFFFFFFF)
+val GoogleButtonDarkText = Color(0xFFE3E3E3)
+val GoogleButtonLightText = Color(0xFF1F1F1F)
+val GoogleButtonDarkBorder = Color(0xFF8E918F)
+val GoogleButtonLightBorder = Color(0xFF747775)
+
+// High-contrast dark ink on light category accents
+val CategoryIconDarkInk = Color(0xFF1B1B1F)
 
 // ==========================================
 // Theme Resolvers (mặc định "sand")

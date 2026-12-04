@@ -79,7 +79,12 @@ import com.notepay.R
 import com.notepay.core.designsystem.component.effect.iosCardShadow
 import com.notepay.core.designsystem.theme.AppTheme
 import com.notepay.core.designsystem.theme.StreakBlazeFlame
+import com.notepay.core.designsystem.theme.StreakFlameBlaze
 import com.notepay.core.designsystem.theme.StreakFlameCore
+import com.notepay.core.designsystem.theme.StreakFlameInferno
+import com.notepay.core.designsystem.theme.StreakFlameMidAmber
+import com.notepay.core.designsystem.theme.StreakFlameSpark
+import com.notepay.core.designsystem.theme.StreakFlameWhiteCore
 import com.notepay.core.designsystem.theme.StreakInfernoDarkFlame
 import com.notepay.core.designsystem.theme.StreakInfernoFlame
 import com.notepay.core.designsystem.theme.StreakSparkFlame
@@ -101,8 +106,6 @@ internal fun streakTierFor(days: Int): StreakTier = when {
     days >= 3 -> StreakTier.BLAZE
     else -> StreakTier.SPARK
 }
-
-private val FlameWhiteCore = Color(0xFFFFF8DC)
 
 private data class StreakMotionValues(
     val dancePhase: State<Float>,
@@ -377,9 +380,9 @@ private fun AnimatedFlameMark(
     val corePath = remember { Path() }
 
     val baseOuterColor = when (tier) {
-        StreakTier.SPARK -> Color(0xFFE84A00)
-        StreakTier.BLAZE -> Color(0xFFD92B00)
-        StreakTier.INFERNO -> Color(0xFFB81400)
+        StreakTier.SPARK -> StreakFlameSpark
+        StreakTier.BLAZE -> StreakFlameBlaze
+        StreakTier.INFERNO -> StreakFlameInferno
     }
 
     Canvas(
@@ -486,7 +489,7 @@ private fun DrawScope.drawFlameLayers(
     drawPath(
         path = midPath,
         brush = Brush.verticalGradient(
-            colors = listOf(StreakFlameCore, Color(0xFFFF9E00), flameColor),
+            colors = listOf(StreakFlameCore, StreakFlameMidAmber, flameColor),
             startY = midTipY,
             endY = midBaseY,
         ),
@@ -504,7 +507,7 @@ private fun DrawScope.drawFlameLayers(
     drawPath(
         path = corePath,
         brush = Brush.verticalGradient(
-            colors = listOf(FlameWhiteCore, Color.White, StreakFlameCore),
+            colors = listOf(StreakFlameWhiteCore, Color.White, StreakFlameCore),
             startY = coreTipY,
             endY = coreBaseY,
         ),

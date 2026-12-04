@@ -120,7 +120,7 @@ class BillSplitViewModel @Inject constructor(
                 )
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 _feedback.emit(
                     UiFeedback(
                         str(R.string.feedback_bill_split_create_failed),
@@ -146,7 +146,7 @@ class BillSplitViewModel @Inject constructor(
                 )
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 _feedback.emit(
                     UiFeedback(
                         str(R.string.feedback_bill_split_mark_failed),
@@ -169,7 +169,7 @@ class BillSplitViewModel @Inject constructor(
                 )
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 _feedback.emit(
                     UiFeedback(
                         str(R.string.feedback_bill_split_delete_failed),
@@ -204,7 +204,7 @@ class BillSplitViewModel @Inject constructor(
                 )
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 _feedback.emit(
                     UiFeedback(
                         str(R.string.feedback_vietqr_failed),

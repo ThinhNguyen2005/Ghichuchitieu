@@ -5,6 +5,7 @@ import com.notepay.domain.model.SharedWalletMember
 import com.notepay.domain.model.SharedWalletRole
 import com.notepay.domain.model.SyncSummary
 import com.notepay.domain.model.Wallet
+import kotlinx.coroutines.flow.Flow
 
 /**
  * Contract for shared wallets management, offline-first outbox synchronization,
@@ -14,6 +15,8 @@ interface SharedWalletRepository {
     val isCloudConfigured: Boolean
 
     fun currentUserId(): String?
+
+    fun observePendingSyncCount(): Flow<Int>
 
     suspend fun createSharedWallet(
         name: String,

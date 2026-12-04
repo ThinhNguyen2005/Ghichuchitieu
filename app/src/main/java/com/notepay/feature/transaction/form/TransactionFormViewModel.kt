@@ -7,7 +7,6 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.notepay.R
 import com.notepay.ai.LocalTransactionImageScanner
-import com.notepay.core.designsystem.feedback.FeedbackDuration
 import com.notepay.core.designsystem.feedback.FeedbackType
 import com.notepay.core.designsystem.feedback.UiFeedback
 import com.notepay.core.navigation.Route
@@ -15,18 +14,14 @@ import com.notepay.di.IoDispatcher
 import com.notepay.domain.model.Category
 import com.notepay.domain.model.Transaction
 import com.notepay.domain.model.TransactionType
-import com.notepay.domain.model.Wallet
 import com.notepay.domain.money.Money
 import com.notepay.domain.repository.CategoryRepository
 import com.notepay.domain.repository.TransactionRepository
 import com.notepay.domain.repository.WalletRepository
-import com.notepay.domain.shared.SharedWalletPermissionDeniedException
 import com.notepay.domain.shared.SharedWalletPermissionGuard
 import com.notepay.domain.usecase.AddTransactionUseCase
 import com.notepay.domain.usecase.SuggestCategoryUseCase
-import com.notepay.feature.assets.main.assetsPeriodAt
 import com.notepay.feature.transaction.component.CalcKey
-import com.notepay.feature.transaction.form.calculator.AmountParser
 import com.notepay.feature.transaction.form.calculator.CalculatorEngine
 import com.notepay.feature.transaction.form.calculator.CalculatorError
 import com.notepay.feature.transaction.form.calculator.CalculatorState
@@ -45,13 +40,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.datetime.LocalDate
-import kotlinx.datetime.LocalDateTime
-import kotlinx.datetime.LocalTime
-import kotlinx.datetime.TimeZone
-import kotlinx.datetime.number
-import kotlinx.datetime.toInstant
-import kotlinx.datetime.toLocalDateTime
 import java.util.UUID
 import javax.inject.Inject
 import kotlin.time.Instant
@@ -92,6 +80,19 @@ class TransactionFormViewModel @Inject constructor(
     val feedback = _feedback.asSharedFlow()
     private val _savedTransaction = MutableStateFlow<TransactionFormSaveResult?>(null)
     val savedTransaction = _savedTransaction.asStateFlow()
+
+    private val persistenceDelegate = TransactionFormPersistenceDelegate(
+        scope = viewModelScope,
+        ioDispatcher = ioDispatcher,
+        context = context,
+        addTransactionUseCase = addTransactionUseCase,
+        transactionRepository = transactionRepository,
+        suggestCategoryUseCase = suggestCategoryUseCase,
+        imageScanner = imageScanner,
+        state = _state,
+        emitFeedback = { _feedback.emit(it) },
+        onSavedResult = { _savedTransaction.value = it },
+    )
 
     init {
         loadWallets()
@@ -371,66 +372,7 @@ class TransactionFormViewModel @Inject constructor(
 
     // ── OCR image scan ────────────────────────────────────────────────────────
 
-    private fun scanImage(uri: Uri) {
-        if (_state.value.isImageScanning) return
-        val startedFromCategoryStep = !isEditMode && _state.value.step == TransactionFormStep.SELECT_CATEGORY
-        _state.update {
-            it.copy(
-                isImageScanning = true,
-                imageScanMessage = context.getString(R.string.image_scan_reading_device),
-                step = if (startedFromCategoryStep) TransactionFormStep.DETAILS else it.step,
-            )
-        }
-        viewModelScope.launch(ioDispatcher) {
-            try {
-                val result = imageScanner.scan(uri)
-                val parsed = result.amountInput?.let(AmountParser::parse)
-                _state.update { current ->
-                    val updatedErrors = parsed?.let { TransactionFormValidator.amountErrors(current.errors, it) } ?: current.errors
-                    val scannedLong = parsed?.amount?.amountInCents?.div(100L) ?: 0L
-                    val newCalcState = if (scannedLong > 0) CalculatorState(currentOperand = scannedLong.toString()) else current.calcState
-                    val resolvedNote = if (current.note.isBlank() && !result.note.isNullOrBlank()) result.note else current.note
-                    val resolvedSuggestion = if (!current.isCategoryExplicitlySelected && resolvedNote.isNotBlank()) {
-                        suggestCategoryUseCase.suggestDetailed(resolvedNote, current.type == TransactionType.INCOME)
-                    } else null
-                    val shouldAutoConfirmCategory = startedFromCategoryStep && !current.isCategoryExplicitlySelected
-                    current.copy(
-                        amountInput = parsed?.input ?: current.amountInput,
-                        amount = parsed?.amount ?: current.amount,
-                        note = resolvedNote,
-                        category = resolvedSuggestion?.category ?: current.category,
-                        isCategoryExplicitlySelected = current.isCategoryExplicitlySelected || shouldAutoConfirmCategory,
-                        suggestedCategory = resolvedSuggestion?.category ?: current.suggestedCategory,
-                        errors = updatedErrors,
-                        isImageScanning = false,
-                        imageScanMessage = result.message,
-                        calcState = newCalcState,
-                    )
-                }
-                val scanFeedback = when {
-                    parsed?.amount != null -> UiFeedback(message = result.message, type = FeedbackType.Success)
-                    result.isAiKeyOrQuotaError -> UiFeedback(
-                        message = result.message,
-                        type = FeedbackType.Error,
-                        actionLabel = context.getString(R.string.action_open_ai_settings),
-                        duration = FeedbackDuration.Long,
-                    )
-                    else -> UiFeedback(message = result.message, type = FeedbackType.Warning)
-                }
-                _feedback.emit(scanFeedback)
-            } catch (e: Exception) {
-                if (e is CancellationException) throw e
-                val readError = context.getString(R.string.image_scan_read_error)
-                _state.update {
-                    it.copy(
-                        isImageScanning = false,
-                        imageScanMessage = readError,
-                    )
-                }
-                _feedback.emit(UiFeedback(message = readError, type = FeedbackType.Error))
-            }
-        }
-    }
+    private fun scanImage(uri: Uri) = persistenceDelegate.scanImage(uri = uri, isEditMode = isEditMode)
 
     // ── Create custom category ────────────────────────────────────────────────
 
@@ -508,206 +450,20 @@ class TransactionFormViewModel @Inject constructor(
                 return
             }
         }
-        if (isEditMode) saveEdit() else saveNew()
-    }
-
-    private fun saveNew() {
-        val current = _state.value
-        if (current.isSaving) return
-        if (!hasValidCategoryForSave(current)) {
-            _feedback.tryEmit(
-                UiFeedback(context.getString(R.string.transaction_validation_category), type = FeedbackType.Error),
+        if (isEditMode) {
+            persistenceDelegate.saveEdit(
+                current = _state.value,
+                original = originalTransaction,
+                onRetrySave = ::save,
             )
-            return
-        }
-        val errors = TransactionFormValidator.validate(current.amount, current.walletId, current.note)
-        if (errors.isNotEmpty()) {
-            _state.update { it.copy(errors = errors) }
-            val amountMissing = current.amount == null || current.amount.amountInCents <= 0L
-            val messageRes = when {
-                amountMissing && current.walletId == null -> R.string.transaction_validation_amount_wallet
-                amountMissing -> R.string.transaction_validation_amount
-                current.walletId == null -> R.string.transaction_validation_wallet
-                else -> R.string.transaction_validation_form
-            }
-            _feedback.tryEmit(UiFeedback(context.getString(messageRes), type = FeedbackType.Error))
-            return
-        }
-        val amount = current.amount ?: return
-        val walletId = current.walletId ?: return
-
-        _state.update { it.copy(isSaving = true, errors = emptySet()) }
-        viewModelScope.launch(ioDispatcher) {
-            val transaction = Transaction(
-                amount = amount,
-                type = current.type,
-                category = current.category,
-                note = current.note.trim(),
-                occurredAt = current.occurredAt,
-                walletId = walletId,
-            )
-            val result = addTransactionUseCase(transaction)
-            val savedId = result.getOrNull()
-            val targetWallet = current.availableWallets.firstOrNull { it.id == walletId }
-            if (savedId != null) {
-                publishSaved(
-                    savedId,
-                    transaction,
-                    targetWallet = targetWallet,
-                    isShared = targetWallet?.isShared == true,
-                    successMessage = R.string.feedback_transaction_created,
-                )
-            } else {
-                _state.update { it.copy(isSaving = false) }
-                val isPermissionError = result.exceptionOrNull() is SharedWalletPermissionDeniedException
-                val errMsgRes = if (isPermissionError) {
-                    R.string.shared_wallet_viewer_cannot_write
-                } else {
-                    R.string.feedback_transaction_save_failed
-                }
-                _feedback.emit(
-                    UiFeedback(
-                        message = context.getString(errMsgRes),
-                        actionLabel = if (!isPermissionError) context.getString(R.string.action_retry) else null,
-                        type = FeedbackType.Error,
-                        duration = if (!isPermissionError) FeedbackDuration.Long else FeedbackDuration.Short,
-                        onAction = if (!isPermissionError) {
-                            { onEvent(TransactionFormUiEvent.Save) }
-                        } else {
-                            null
-                        },
-                    ),
-                )
-            }
-        }
-    }
-
-    private fun saveEdit() {
-        val current = _state.value
-        if (current.isSaving) return
-        val tx = originalTransaction ?: return
-        if (tx.isInternalTransfer) {
-            _feedback.tryEmit(UiFeedback(context.getString(R.string.error_transfer_read_only), type = FeedbackType.Error))
-            return
-        }
-
-        val cents = if (current.isAutoCapture) {
-            tx.amount.amountInCents
         } else {
-            current.amount?.amountInCents ?: 0L
-        }
-        if (cents <= 0) {
-            _feedback.tryEmit(UiFeedback(context.getString(R.string.error_amount_positive), type = FeedbackType.Error))
-            return
-        }
-
-        _state.update { it.copy(isSaving = true) }
-        viewModelScope.launch(ioDispatcher) {
-            try {
-                // Giữ nguyên giờ cũ, chỉ đổi ngày nếu user thay đổi
-                val newOccurredAt: Instant = run {
-                    val oldLocal = tx.occurredAt.toLocalDateTime(TimeZone.currentSystemDefault())
-                    val newLocal = current.occurredAt.toLocalDateTime(TimeZone.currentSystemDefault())
-                    LocalDateTime(
-                        date = LocalDate(newLocal.year, newLocal.month.number, newLocal.day),
-                        time = LocalTime(oldLocal.hour, oldLocal.minute, oldLocal.second, oldLocal.nanosecond),
-                    ).toInstant(TimeZone.currentSystemDefault())
-                }
-                val updated = tx.copy(
-                    amount = Money(cents),
-                    category = current.category,
-                    note = if (current.isAutoCapture) tx.note else current.note,
-                    occurredAt = newOccurredAt,
-                )
-                val targetWallet = current.availableWallets.firstOrNull { it.id == tx.walletId }
-                val isShared = targetWallet?.isShared == true
-                if (isShared) {
-                    addTransactionUseCase(updated).getOrThrow()
-                } else {
-                    transactionRepository.upsert(updated)
-                }
-                publishSaved(
-                    tx.id,
-                    updated,
-                    targetWallet = targetWallet,
-                    isShared = isShared,
-                    successMessage = R.string.feedback_transaction_updated,
-                )
-            } catch (e: CancellationException) {
-                _state.update { it.copy(isSaving = false) }
-                throw e
-            } catch (e: SharedWalletPermissionDeniedException) {
-                _state.update { it.copy(isSaving = false) }
-                _feedback.emit(UiFeedback(context.getString(R.string.shared_wallet_viewer_cannot_write), type = FeedbackType.Error))
-            } catch (e: Exception) {
-                _state.update { it.copy(isSaving = false) }
-                _feedback.emit(
-                    UiFeedback(
-                        message = context.getString(R.string.feedback_transaction_update_failed),
-                        actionLabel = context.getString(R.string.action_retry),
-                        type = FeedbackType.Error,
-                        duration = FeedbackDuration.Long,
-                        onAction = { onEvent(TransactionFormUiEvent.Save) },
-                    ),
-                )
-            }
-        }
-    }
-
-    private suspend fun publishSaved(
-        transactionId: Long,
-        transaction: Transaction,
-        targetWallet: Wallet?,
-        isShared: Boolean,
-        successMessage: Int,
-    ) {
-        runCatching {
-            suggestCategoryUseCase.learn(
-                note = transaction.note,
-                categoryId = transaction.category.id,
-                isIncome = transaction.type == TransactionType.INCOME,
+            val currentState = _state.value
+            persistenceDelegate.saveNew(
+                current = currentState,
+                hasValidCategory = hasValidCategoryForSave(currentState),
+                onRetrySave = ::save,
             )
         }
-        val followUpWarning = computeBudgetFollowUpWarning(transaction, targetWallet)
-        _savedTransaction.value = TransactionFormSaveResult(
-            transactionId = transactionId,
-            feedback = UiFeedback(
-                message = context.getString(if (isShared) R.string.feedback_transaction_pending_sync else successMessage),
-                type = if (isShared) FeedbackType.Pending else FeedbackType.Success,
-            ),
-            followUpWarning = followUpWarning,
-        )
-    }
-
-    private suspend fun computeBudgetFollowUpWarning(
-        transaction: Transaction,
-        wallet: Wallet?,
-    ): UiFeedback? {
-        if (transaction.type != TransactionType.EXPENSE) return null
-        val budgetCents = wallet?.budgetLimit?.amountInCents?.takeIf { it > 0L } ?: return null
-        return runCatching {
-            val period = assetsPeriodAt(kotlin.time.Clock.System.now(), TimeZone.currentSystemDefault())
-            val stats = transactionRepository
-                .observeWalletStats(period.monthStartMillis, period.monthEndMillis)
-                .first()
-                .firstOrNull { it.walletId == wallet.id }
-                ?: return null
-            val spentCents = stats.currentMonthExpense.amountInCents
-            val pct = ((spentCents * 100L) / budgetCents).toInt()
-            when {
-                pct >= 100 -> UiFeedback(
-                    message = context.getString(R.string.budget_followup_exceeded_format, wallet.name, pct),
-                    type = FeedbackType.Warning,
-                    duration = FeedbackDuration.Long,
-                )
-                pct >= 80 -> UiFeedback(
-                    message = context.getString(R.string.budget_followup_warning_format, wallet.name, pct),
-                    type = FeedbackType.Warning,
-                    duration = FeedbackDuration.Long,
-                )
-                else -> null
-            }
-        }.getOrNull()
     }
 
     private fun defaultCategoryFor(type: TransactionType): Category =

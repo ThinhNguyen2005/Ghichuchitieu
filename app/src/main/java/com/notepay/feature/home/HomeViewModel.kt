@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.notepay.R
 import com.notepay.ai.LegacyAiModelCleaner
+import com.notepay.core.common.suspendRunCatching
 import com.notepay.core.designsystem.feedback.FeedbackDuration
 import com.notepay.core.designsystem.feedback.FeedbackType
 import com.notepay.core.designsystem.feedback.UiFeedback
@@ -72,7 +73,7 @@ class HomeViewModel @Inject constructor(
     fun deleteTransaction(transactionId: Long) {
         viewModelScope.launch {
             val snapshot = state.value.recentTransactions.firstOrNull { it.id == transactionId }
-                ?: runCatching { transactionRepo.getById(transactionId) }.getOrNull()
+                ?: suspendRunCatching { transactionRepo.getById(transactionId) }.getOrNull()
             try {
                 val result = deleteTransactionUseCase(transactionId)
                 if (result.isSuccess) {

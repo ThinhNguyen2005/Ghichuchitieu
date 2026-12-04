@@ -1,5 +1,7 @@
 package com.notepay.feature.transaction.component
 
+import com.notepay.core.designsystem.theme.CategoryIconDarkInk
+
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -132,7 +134,7 @@ private fun Category.accentColor(): Color =
     if (isCustom) Color(colorArgb) else uiGroup().accentColor()
 
 private fun preferredContentOnAccent(accent: Color): Color =
-    if (accent.luminance() > 0.52f) Color(0xFF1B1B1F) else Color.White
+    if (accent.luminance() > 0.52f) CategoryIconDarkInk else Color.White
 
 // ─── CategoryGridPicker chính ─────────────────────────────────────────────────
 

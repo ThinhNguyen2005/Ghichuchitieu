@@ -1,7 +1,22 @@
 package com.notepay.data.datastore
 
 import com.google.common.truth.Truth.assertThat
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStoreFile
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import com.notepay.data.security.JvmAesGcmSecretCipher
+import com.notepay.data.security.SecretCipher
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.test.runTest
 import org.junit.Before
 import org.junit.Test
@@ -14,11 +29,18 @@ import org.robolectric.annotation.Config
 @Config(sdk = [34])
 class AiSettingsDataStoreTest {
     private lateinit var dataStore: AiSettingsDataStore
+    private lateinit var cipher: JvmAesGcmSecretCipher
+    private lateinit var rawStore: DataStore<Preferences>
 
     @Before
     fun setup() {
         val context = RuntimeEnvironment.getApplication()
-        dataStore = AiSettingsDataStore(context)
+        cipher = JvmAesGcmSecretCipher()
+        rawStore = PreferenceDataStoreFactory.create(
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+            produceFile = { context.preferencesDataStoreFile("notepay_ai_settings_${System.nanoTime()}") },
+        )
+        dataStore = AiSettingsDataStore(cipher, rawStore)
     }
 
     @Test
@@ -44,5 +66,130 @@ class AiSettingsDataStoreTest {
             dataStore.setGeminiApiKey(input)
             assertThat(dataStore.geminiApiKey.first()).isEqualTo(expected)
         }
+    }
+
+    @Test
+    fun `setGeminiApiKey stores encrypted value`() = runTest {
+        dataStore.setGeminiApiKey("AIzaSyD-12345")
+        val stored = rawStore.data.first()[stringPreferencesKey("gemini_api_key")]
+
+        assertThat(stored).startsWith("enc:v1:")
+        assertThat(stored).doesNotContain("AIzaSyD-12345")
+        assertThat(dataStore.geminiApiKey.first()).isEqualTo("AIzaSyD-12345")
+    }
+
+    @Test
+    fun `legacy plaintext key is emitted without changing disk`() = runTest {
+        rawStore.edit { it[stringPreferencesKey("gemini_api_key")] = "AIzaLegacy" }
+        dataStore = AiSettingsDataStore(cipher, rawStore)
+
+        assertThat(dataStore.geminiApiKey.first()).isEqualTo("AIzaLegacy")
+        assertThat(rawStore.data.first()[stringPreferencesKey("gemini_api_key")]).isEqualTo("AIzaLegacy")
+    }
+
+    @Test
+    fun `legacy key migration is idempotent`() = runTest {
+        rawStore.edit { it[stringPreferencesKey("gemini_api_key")] = "AIzaLegacy" }
+        var encryptCount = 0
+        val countingCipher = object : SecretCipher by cipher {
+            override fun encrypt(plainText: String): String {
+                encryptCount++
+                return cipher.encrypt(plainText)
+            }
+        }
+        dataStore = AiSettingsDataStore(countingCipher, rawStore)
+
+        dataStore.migrateLegacyApiKeyIfNeeded()
+        dataStore.migrateLegacyApiKeyIfNeeded()
+
+        assertThat(encryptCount).isEqualTo(1)
+        assertThat(rawStore.data.first()[stringPreferencesKey("gemini_api_key")]).startsWith("enc:v1:")
+        assertThat(dataStore.geminiApiKey.first()).isEqualTo("AIzaLegacy")
+    }
+
+    @Test
+    fun `failed legacy migration preserves plaintext key`() = runTest {
+        rawStore.edit { it[stringPreferencesKey("gemini_api_key")] = "AIzaLegacy" }
+        val failingCipher = object : SecretCipher by cipher {
+            override fun encrypt(plainText: String): String = error("Keystore unavailable")
+        }
+        dataStore = AiSettingsDataStore(failingCipher, rawStore)
+
+        dataStore.migrateLegacyApiKeyIfNeeded()
+
+        assertThat(dataStore.geminiApiKey.first()).isEqualTo("AIzaLegacy")
+        assertThat(rawStore.data.first()[stringPreferencesKey("gemini_api_key")]).isEqualTo("AIzaLegacy")
+    }
+
+    @Test
+    fun `migration does not overwrite a newer saved key`() = runTest {
+        rawStore.edit { it[stringPreferencesKey("gemini_api_key")] = "AIzaLegacy" }
+        val encryptionStarted = CountDownLatch(1)
+        val releaseEncryption = CountDownLatch(1)
+        val blockingCipher = object : SecretCipher by cipher {
+            override fun encrypt(plainText: String): String {
+                if (plainText == "AIzaLegacy") {
+                    encryptionStarted.countDown()
+                    check(releaseEncryption.await(5, TimeUnit.SECONDS))
+                }
+                return cipher.encrypt(plainText)
+            }
+        }
+        val migratingStore = AiSettingsDataStore(blockingCipher, rawStore)
+        val migration = launch(Dispatchers.IO) { migratingStore.migrateLegacyApiKeyIfNeeded() }
+        assertThat(encryptionStarted.await(5, TimeUnit.SECONDS)).isTrue()
+
+        migratingStore.setGeminiApiKey("AIzaNew")
+        releaseEncryption.countDown()
+        migration.join()
+
+        assertThat(migratingStore.geminiApiKey.first()).isEqualTo("AIzaNew")
+    }
+
+    @Test
+    fun `encryption failure preserves previously saved key`() = runTest {
+        dataStore.setGeminiApiKey("AIzaOld")
+        val failingCipher = object : SecretCipher by cipher {
+            override fun encrypt(plainText: String): String = error("Keystore unavailable")
+        }
+        val failingStore = AiSettingsDataStore(failingCipher, rawStore)
+
+        val result = runCatching { failingStore.setGeminiApiKey("AIzaNew") }
+
+        assertThat(result.isFailure).isTrue()
+        assertThat(dataStore.geminiApiKey.first()).isEqualTo("AIzaOld")
+    }
+
+    @Test
+    fun `unreadable versioned value is not exposed or overwritten`() = runTest {
+        rawStore.edit { it[stringPreferencesKey("gemini_api_key")] = "enc:v2:opaque" }
+
+        assertThat(dataStore.geminiApiKey.first()).isNull()
+        assertThat(rawStore.data.first()[stringPreferencesKey("gemini_api_key")]).isEqualTo("enc:v2:opaque")
+    }
+
+    @Test
+    fun `concurrent key saves persist in request order`() = runTest {
+        val firstEncryptionStarted = CountDownLatch(1)
+        val releaseFirstEncryption = CountDownLatch(1)
+        val orderedCipher = object : SecretCipher by cipher {
+            override fun encrypt(plainText: String): String {
+                if (plainText == "AIzaFirst") {
+                    firstEncryptionStarted.countDown()
+                    check(releaseFirstEncryption.await(5, TimeUnit.SECONDS))
+                }
+                return cipher.encrypt(plainText)
+            }
+        }
+        val orderedStore = AiSettingsDataStore(orderedCipher, rawStore)
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val first = launch(dispatcher) { orderedStore.setGeminiApiKey("AIzaFirst") }
+        assertThat(firstEncryptionStarted.await(5, TimeUnit.SECONDS)).isTrue()
+        val second = launch(dispatcher) { orderedStore.setGeminiApiKey("AIzaSecond") }
+        releaseFirstEncryption.countDown()
+
+        first.join()
+        second.join()
+        assertThat(orderedStore.geminiApiKey.first()).isEqualTo("AIzaSecond")
     }
 }

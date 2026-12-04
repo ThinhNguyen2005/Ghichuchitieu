@@ -25,7 +25,14 @@
 # Compose
 -keep class androidx.compose.runtime.** { *; }
 -keep class com.notepay.service.NotePayNotificationListenerService { *; }
--keep class com.notepay.** { *; }
+-keep class com.notepay.data.local.entity.** { *; }
+-keep class com.notepay.data.local.model.** { *; }
+-keep class * extends android.content.BroadcastReceiver { *; }
+-assumenosideeffects class android.util.Log {
+    public static int v(...);
+    public static int d(...);
+    public static int i(...);
+}
 -keepattributes InnerClasses,EnclosingMethod,Signature
 
 # ML Kit & Firebase ComponentRegistrars (Required for reflection-based discovery)

@@ -71,20 +71,19 @@ class CloudGeminiAdvisor internal constructor(
     private fun sanitizeAiErrorMessage(e: Exception?): String {
         if (e is GeminiApiException) {
             if (e.isInvalidApiKey()) {
-                return "Google Gemini API Key không hợp lệ. Vui lòng kiểm tra lại mã API key."
+                return context.getString(R.string.ai_error_invalid_api_key)
             }
             if (e.httpStatus == 404 || e.apiStatus == "NOT_FOUND") {
-                return "Mô hình AI cũ không còn khả dụng trên Google Cloud. Hệ thống đã tự động chuyển sang ${AiSettingsDataStore.DEFAULT_MODEL}. Vui lòng thử lại."
+                return context.getString(R.string.ai_error_model_deprecated_fallback, AiSettingsDataStore.DEFAULT_MODEL)
             }
         }
-        val raw = e?.message.orEmpty()
+        val raw = e?.message.orEmpty().lowercase()
         return when {
-            raw.contains("GrpcError") || raw.contains("404") || raw.contains("no longer available") ->
-                "Mô hình AI cũ không còn khả dụng trên Google Cloud. Hệ thống đã tự động chuyển sang ${AiSettingsDataStore.DEFAULT_MODEL}. Vui lòng thử lại."
-            raw.contains("API_KEY_INVALID") || raw.contains("API key not valid") ->
-                "Google Gemini API Key không hợp lệ. Vui lòng kiểm tra lại mã API key."
-            raw.isNotBlank() -> raw
-            else -> context.getString(R.string.ai_cloud_empty_response)
+            raw.contains("grpcerror") || raw.contains("404") || raw.contains("no longer available") ->
+                context.getString(R.string.ai_error_model_deprecated_fallback, AiSettingsDataStore.DEFAULT_MODEL)
+            raw.contains("api_key_invalid") || raw.contains("api key not valid") ->
+                context.getString(R.string.ai_error_invalid_api_key)
+            else -> context.getString(R.string.ai_test_failure)
         }
     }
 
@@ -102,7 +101,7 @@ class CloudGeminiAdvisor internal constructor(
                     restClient.generateContent(
                         modelName = modelName,
                         apiKey = cleanKey,
-                        prompt = "Chào bạn, hãy trả lời đúng 2 từ: Sẵn sàng.",
+                        prompt = context.getString(R.string.ai_connection_test_prompt),
                         temperature = 0.2,
                         maxOutputTokens = TEST_MAX_OUTPUT_TOKENS,
                         timeoutMillis = TIMEOUT_MILLIS.toInt(),
@@ -125,7 +124,7 @@ class CloudGeminiAdvisor internal constructor(
         }
 
         val friendlyMessage = sanitizeAiErrorMessage(lastException)
-        Result.failure(Exception(friendlyMessage, lastException))
+        Result.failure(IllegalStateException(friendlyMessage))
     }
 
     suspend fun generate(input: BudgetAdvisorInput): BudgetAdvisorResult = withContext(ioDispatcher) {
@@ -179,7 +178,7 @@ class CloudGeminiAdvisor internal constructor(
                 }
             }
         }
-        throw IllegalStateException(sanitizeAiErrorMessage(lastException), lastException)
+        throw IllegalStateException(sanitizeAiErrorMessage(lastException))
     }
 
     suspend fun extractReceiptInfo(ocrText: String): SmartReceiptExtractionResult? = withContext(ioDispatcher) {

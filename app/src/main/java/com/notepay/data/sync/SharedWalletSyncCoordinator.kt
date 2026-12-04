@@ -12,6 +12,7 @@ import com.notepay.domain.model.Wallet
 import com.notepay.domain.repository.AuthRepository
 import com.notepay.domain.shared.SharedWalletPermissionDeniedException
 import com.notepay.domain.shared.SharedWalletPermissionGuard
+import com.notepay.domain.shared.SharedTransactionSyncPort
 import com.notepay.worker.SharedWalletSyncWorker
 import dagger.hilt.android.qualifiers.ApplicationContext
 import io.github.jan.supabase.auth.auth
@@ -32,16 +33,16 @@ class SharedWalletSyncCoordinator @Inject constructor(
     private val authRepository: AuthRepository,
     private val supabaseClientProvider: SupabaseClientProvider,
     private val database: NotePayDatabase,
-) {
+) : SharedTransactionSyncPort {
     fun currentEffectiveUserId(): String? =
         supabaseClientProvider.client?.auth?.currentUserOrNull()?.id
             ?: authRepository.currentUser?.uid
 
-    fun prepareTransactionForUpsert(
+    override fun prepareTransactionForUpsert(
         wallet: Wallet,
         incoming: Transaction,
         existing: Transaction?,
-        nowEpochMs: Long = System.currentTimeMillis(),
+        nowEpochMs: Long,
     ): Transaction {
         if (!wallet.isShared) return incoming
 
@@ -80,7 +81,7 @@ class SharedWalletSyncCoordinator @Inject constructor(
         )
     }
 
-    suspend fun saveSharedTransaction(wallet: Wallet, write: suspend () -> Long): Long {
+    override suspend fun saveSharedTransaction(wallet: Wallet, write: suspend () -> Long): Long {
         val remoteWalletId = requireNotNull(wallet.remoteId?.takeIf { it.isNotBlank() })
         val id = database.withTransaction {
             val savedId = write()
@@ -92,7 +93,7 @@ class SharedWalletSyncCoordinator @Inject constructor(
         return id
     }
 
-    suspend fun retryTransactionSync(wallet: Wallet, transactionId: Long): Boolean {
+    override suspend fun retryTransactionSync(wallet: Wallet, transactionId: Long): Boolean {
         val remoteWalletId = requireNotNull(wallet.remoteId?.takeIf { wallet.isShared && it.isNotBlank() })
         val scheduled = database.withTransaction {
             val entity = transactionDao.getById(transactionId) ?: return@withTransaction false
@@ -110,10 +111,10 @@ class SharedWalletSyncCoordinator @Inject constructor(
         return scheduled
     }
 
-    suspend fun deleteSharedTransaction(
+    override suspend fun deleteSharedTransaction(
         wallet: Wallet,
         txId: Long,
-        nowEpochMs: Long = System.currentTimeMillis(),
+        nowEpochMs: Long,
     ): Boolean {
         if (!wallet.isShared) return false
         val entity = transactionDao.getById(txId) ?: return true

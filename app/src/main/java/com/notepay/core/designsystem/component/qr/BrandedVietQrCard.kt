@@ -23,6 +23,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.notepay.R
+import com.notepay.core.common.suspendRunCatching
 import com.notepay.core.designsystem.component.effect.iosCardShadow
 import com.notepay.core.designsystem.theme.AppTheme
 import com.notepay.core.designsystem.util.VietQrCardData
@@ -42,7 +43,7 @@ fun BrandedVietQrCard(
     val context = LocalContext.current
     val cardBitmap by produceState<Bitmap?>(initialValue = null, data) {
         value = withContext(Dispatchers.Default) {
-            runCatching {
+            suspendRunCatching {
                 VietQrCardRenderer.renderCardBitmap(context = context, data = data, cardWidthPx = 900)
             }.getOrNull()
         }

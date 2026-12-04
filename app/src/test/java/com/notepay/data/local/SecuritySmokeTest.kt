@@ -1,8 +1,8 @@
 package com.notepay.data.local
 
-import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import com.notepay.BuildConfig
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -11,7 +11,7 @@ import org.robolectric.annotation.Config
 import com.google.common.truth.Truth.assertThat
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], manifest = Config.NONE)
+@Config(sdk = [34])
 class SecuritySmokeTest {
 
     @Test
@@ -19,14 +19,11 @@ class SecuritySmokeTest {
         val context = RuntimeEnvironment.getApplication()
         val packageManager = context.packageManager
         val packageInfo = packageManager.getPackageInfo(
-            context.packageName, 
+            context.packageName,
             PackageManager.GET_PERMISSIONS
         )
 
         val requestedPermissions = packageInfo.requestedPermissions ?: emptyArray()
-        
-        // Print ra console các permission được tìm thấy (để debug)
-        println("Found permissions: ${requestedPermissions.joinToString()}")
 
         // Cả bản play và full đều có INTERNET
         assertThat(requestedPermissions.toList()).contains("android.permission.INTERNET")
@@ -47,8 +44,42 @@ class SecuritySmokeTest {
         val isBackupAllowed = (appInfo.flags and ApplicationInfo.FLAG_ALLOW_BACKUP) != 0
         assertThat(isBackupAllowed).isFalse()
 
-        // usesCleartextTraffic phải bằng false (ở API 23+ qua networkSecurityConfig hoặc default)
-        // Chúng ta kiểm tra qua flag trên ApplicationInfo hoặc kiểm tra trực tiếp cấu hình
-        // Tuy nhiên, verify ở manifest là đủ
+        assertThat(appInfo.flags and ApplicationInfo.FLAG_USES_CLEARTEXT_TRAFFIC).isEqualTo(0)
+        val packageInfo = context.packageManager.getPackageInfo(
+            context.packageName,
+            PackageManager.GET_PROVIDERS
+        )
+        val internalProviders = packageInfo.providers.orEmpty()
+            .filter { provider -> provider.packageName == context.packageName }
+
+        assertThat(internalProviders.map { it.name }).containsAtLeast(
+            "androidx.core.content.FileProvider",
+            "androidx.startup.InitializationProvider"
+        )
+        assertThat(internalProviders.all { provider -> !provider.exported }).isTrue()
+    }
+
+    @Test
+    fun verifyFullFlavorNotificationComponents() {
+        if (BuildConfig.FLAVOR != "full") return
+
+        val context = RuntimeEnvironment.getApplication()
+        val packageInfo = context.packageManager.getPackageInfo(
+            context.packageName,
+            PackageManager.GET_RECEIVERS or PackageManager.GET_SERVICES,
+        )
+
+        val actionReceivers = packageInfo.receivers.orEmpty().filter { receiver ->
+            receiver.name == "com.notepay.service.NotificationActionReceiver"
+        }
+        assertThat(actionReceivers).hasSize(1)
+        assertThat(actionReceivers.single().exported).isFalse()
+
+        val notificationListeners = packageInfo.services.orEmpty().filter { service ->
+            service.name == "com.notepay.service.NotePayNotificationListenerService"
+        }
+        assertThat(notificationListeners).hasSize(1)
+        assertThat(notificationListeners.single().permission)
+            .isEqualTo("android.permission.BIND_NOTIFICATION_LISTENER_SERVICE")
     }
 }

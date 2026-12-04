@@ -1,8 +1,8 @@
 package com.notepay.ai
 
 import android.content.Context
-import android.util.Log
 import com.notepay.R
+import com.notepay.core.common.AppLogger
 import com.notepay.domain.analytics.AdvisorAvailability
 import com.notepay.domain.analytics.AdvisorProvider
 import com.notepay.domain.analytics.BudgetAdvisorInput
@@ -49,11 +49,9 @@ class OnDeviceBudgetAdvisor @Inject constructor(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Throwable) {
-                if (com.notepay.BuildConfig.DEBUG) {
-                    Log.e(TAG, "Cloud Gemini analysis fell back: ${error.message}", error)
-                }
+                AppLogger.e(TAG, "Cloud Gemini analysis fell back", error, includeExceptionTypeOnly = true)
                 return (geminiFallback ?: geminiNano.generate(input)).copy(
-                    providerMessage = context.getString(R.string.ai_cloud_fallback, error.message ?: context.getString(R.string.ai_cloud_network_error)),
+                    providerMessage = context.getString(R.string.ai_cloud_fallback),
                 )
             }
         }

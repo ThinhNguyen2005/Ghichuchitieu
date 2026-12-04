@@ -1,6 +1,8 @@
 package com.notepay.di
 
 import com.notepay.data.repository.TransactionRepositoryImpl
+import com.notepay.data.security.AndroidKeystoreSecretCipher
+import com.notepay.data.security.SecretCipher
 import com.notepay.data.repository.WalletRepositoryImpl
 import com.notepay.data.repository.CategoryRepositoryImpl
 import com.notepay.data.repository.BillSplitRepositoryImpl
@@ -53,4 +55,8 @@ abstract class RepositoryModule {
     @Binds
     @Singleton
     abstract fun bindAuthRepository(impl: com.notepay.data.repository.AuthRepositoryImpl): com.notepay.domain.repository.AuthRepository
+
+    @Binds
+    @Singleton
+    abstract fun bindSecretCipher(impl: AndroidKeystoreSecretCipher): SecretCipher
 }

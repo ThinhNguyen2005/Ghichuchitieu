@@ -82,7 +82,6 @@ import com.notepay.core.designsystem.component.effect.NotePayModalBottomSheet
 import com.notepay.core.designsystem.feedback.FeedbackType
 import com.notepay.core.designsystem.feedback.NotePayStatusBanner
 import com.notepay.core.designsystem.feedback.UiFeedback
-import com.notepay.data.datastore.AiSettingsDataStore
 import com.notepay.core.designsystem.theme.AppTheme
 import kotlinx.coroutines.launch
 
@@ -96,12 +95,14 @@ fun AiSettingsScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val testState by viewModel.testState.collectAsStateWithLifecycle()
+    val apiKeySaveState by viewModel.apiKeySaveState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val resources = LocalResources.current
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboard.current
     val apiKeySavedMsg = stringResource(R.string.feedback_ai_api_key_saved)
     val apiKeyClearedMsg = stringResource(R.string.feedback_ai_api_key_cleared)
+    val apiKeySaveFailureMsg = stringResource(R.string.ai_key_save_failure)
 
     var apiKeyInput by remember { mutableStateOf("") }
     var isApiKeyVisible by remember { mutableStateOf(false) }
@@ -114,11 +115,30 @@ fun AiSettingsScreen(
         }
     }
 
+    LaunchedEffect(apiKeySaveState, showApiKeySheet) {
+        when (apiKeySaveState) {
+            ApiKeySaveState.Saved -> if (!showApiKeySheet) {
+                onFeedback(UiFeedback(apiKeySavedMsg, type = FeedbackType.Success))
+                viewModel.resetApiKeySaveState()
+            }
+            ApiKeySaveState.Cleared -> if (!showApiKeySheet) {
+                onFeedback(UiFeedback(apiKeyClearedMsg, type = FeedbackType.Info))
+                viewModel.resetApiKeySaveState()
+            }
+            ApiKeySaveState.Failure -> if (!showApiKeySheet) {
+                onFeedback(UiFeedback(apiKeySaveFailureMsg, type = FeedbackType.Error))
+                viewModel.resetApiKeySaveState()
+            }
+            else -> Unit
+        }
+    }
+
     if (showApiKeySheet) {
         ApiKeyBottomSheet(
             apiKeyInput = apiKeyInput,
             isApiKeyVisible = isApiKeyVisible,
             testState = testState,
+            apiKeySaveState = apiKeySaveState,
             onApiKeyChange = {
                 apiKeyInput = it
                 viewModel.setApiKey(it)
@@ -136,24 +156,15 @@ fun AiSettingsScreen(
                     if (clip.isNotBlank()) {
                         apiKeyInput = clip
                         viewModel.setApiKey(clip)
-                        onFeedback(UiFeedback(apiKeySavedMsg, type = FeedbackType.Success))
                     }
                 }
             },
             onClearKey = {
                 apiKeyInput = ""
                 viewModel.setApiKey("")
-                scope.launch {
-                    onFeedback(UiFeedback(apiKeyClearedMsg, type = FeedbackType.Info))
-                }
             },
             onTestKey = { viewModel.testApiKey(apiKeyInput) },
             onDismissRequest = {
-                if (apiKeyInput.isNotBlank() && apiKeyInput != uiState.apiKey.orEmpty()) {
-                    scope.launch {
-                        onFeedback(UiFeedback(apiKeySavedMsg, type = FeedbackType.Success))
-                    }
-                }
                 viewModel.resetTestState()
                 showApiKeySheet = false
             },
@@ -163,6 +174,7 @@ fun AiSettingsScreen(
     if (showModelPickerSheet) {
         ModelPickerBottomSheet(
             selectedModel = uiState.cloudModelName,
+            availableModels = uiState.availableModels,
             onModelSelect = { model ->
                 viewModel.setCloudModelName(model)
                 scope.launch {
@@ -527,6 +539,7 @@ private fun ApiKeyBottomSheet(
     apiKeyInput: String,
     isApiKeyVisible: Boolean,
     testState: ApiKeyTestState,
+    apiKeySaveState: ApiKeySaveState,
     onApiKeyChange: (String) -> Unit,
     onToggleVisibility: () -> Unit,
     onPasteFromClipboard: () -> Unit,
@@ -657,6 +670,7 @@ private fun ApiKeyBottomSheet(
 
             // Test feedback banner
             val isTestSuccess = testState is ApiKeyTestState.Success
+            val isSaveFailure = apiKeySaveState == ApiKeySaveState.Failure
             val isTestFailure = testState is ApiKeyTestState.Failure
             val testMessage = when (testState) {
                 is ApiKeyTestState.Success -> stringResource(R.string.ai_test_success)
@@ -668,10 +682,10 @@ private fun ApiKeyBottomSheet(
                 else -> ""
             }
             NotePayStatusBanner(
-                visible = isTestSuccess || isTestFailure,
-                message = testMessage,
-                type = if (isTestSuccess) FeedbackType.Success else FeedbackType.Error,
-                actionLabel = if (isTestFailure && apiKeyInput.isNotBlank()) {
+                visible = isTestSuccess || isTestFailure || isSaveFailure,
+                message = if (isSaveFailure) stringResource(R.string.ai_key_save_failure) else testMessage,
+                type = if (isTestSuccess && !isSaveFailure) FeedbackType.Success else FeedbackType.Error,
+                actionLabel = if (!isSaveFailure && isTestFailure && apiKeyInput.isNotBlank()) {
                     stringResource(R.string.action_retry)
                 } else {
                     null
@@ -687,6 +701,7 @@ private fun ApiKeyBottomSheet(
 @Composable
 private fun ModelPickerBottomSheet(
     selectedModel: String,
+    availableModels: List<String>,
     onModelSelect: (String) -> Unit,
     onDismissRequest: () -> Unit,
 ) {
@@ -708,7 +723,7 @@ private fun ModelPickerBottomSheet(
                 modifier = Modifier.padding(bottom = 8.dp),
             )
 
-            AiSettingsDataStore.AVAILABLE_MODELS.forEach { model ->
+            availableModels.forEach { model ->
                 val isSelected = model == selectedModel
                 Row(
                     modifier = Modifier

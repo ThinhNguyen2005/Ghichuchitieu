@@ -1,6 +1,7 @@
 package com.notepay.feature.stats.main
 
 import android.content.Context
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.notepay.R
@@ -8,7 +9,6 @@ import com.notepay.ai.OnDeviceBudgetAdvisor
 import com.notepay.core.designsystem.feedback.FeedbackDuration
 import com.notepay.core.designsystem.feedback.FeedbackType
 import com.notepay.core.designsystem.feedback.UiFeedback
-import com.notepay.core.designsystem.formatter.PresentationDateFormatter
 import com.notepay.core.designsystem.util.localizedName
 import com.notepay.data.datastore.AdvisorFeedbackStore
 import com.notepay.domain.analytics.AdvisorAvailability
@@ -17,11 +17,9 @@ import com.notepay.domain.analytics.AdvisorProvider
 import com.notepay.domain.analytics.BudgetAdvisorInput
 import com.notepay.domain.analytics.CategoryExpenseShare
 import com.notepay.domain.analytics.LongTermTrendAnalyzer
-import com.notepay.domain.analytics.PeriodBarData
 import com.notepay.domain.analytics.SpendingForecastEngine
 import com.notepay.domain.analytics.SpendingPrediction
 import com.notepay.domain.analytics.StatsAdviceInput
-import com.notepay.domain.analytics.StatsChartCalculator
 import com.notepay.domain.analytics.StatsInsightsCalculator
 import com.notepay.domain.analytics.StatsPeriod
 import com.notepay.domain.analytics.StatsRange
@@ -32,7 +30,6 @@ import com.notepay.domain.analytics.customPeriod
 import com.notepay.domain.analytics.periodFor
 import com.notepay.domain.analytics.shift
 import com.notepay.domain.model.Category
-import com.notepay.domain.model.Subscription
 import com.notepay.domain.model.Transaction
 import com.notepay.domain.model.TransactionType
 import com.notepay.domain.money.Money
@@ -41,7 +38,6 @@ import com.notepay.domain.repository.TransactionRepository
 import com.notepay.domain.repository.WalletRepository
 import com.notepay.domain.usecase.DetectSubscriptionUseCase
 import com.notepay.feature.stats.main.component.StatsInsightsUiMapper
-import com.notepay.feature.transaction.form.calculator.AmountParser
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
@@ -58,17 +54,12 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.datetime.DatePeriod
 import kotlinx.datetime.LocalDate
-import kotlinx.datetime.LocalDateTime
 import kotlinx.datetime.TimeZone
-import kotlinx.datetime.minus
 import kotlinx.datetime.number
-import kotlinx.datetime.toInstant
 import kotlinx.datetime.toLocalDateTime
 import javax.inject.Inject
 import kotlin.time.Clock
-import kotlin.time.Instant
 
 /**
  * Trạng thái màn hình Thống kê.
@@ -86,6 +77,7 @@ class StatsViewModel @Inject constructor(
     private val advisorFeedbackStore: AdvisorFeedbackStore,
     @param:ApplicationContext private val context: Context,
     private val budgetAdvisor: OnDeviceBudgetAdvisor,
+    savedStateHandle: SavedStateHandle = SavedStateHandle(),
 ) : ViewModel() {
 
     private val zone = TimeZone.currentSystemDefault()
@@ -516,9 +508,9 @@ class StatsViewModel @Inject constructor(
 
     /** Select a historical trend bar without navigating away from the statistics screen. */
     fun selectMonth(year: Int, month: Int) {
-        val candidate = MonthYear(year, month)
-        val latest = MonthYear(today.year, today.month.number)
-        if (candidate.year > latest.year || (candidate.year == latest.year && candidate.month > latest.month)) return
+        val latestYear = today.year
+        val latestMonth = today.month.number
+        if (year > latestYear || (year == latestYear && month > latestMonth)) return
         _currentPeriod.value = periodFor(LocalDate(year, month, 1), StatsRange.MONTH)
         _selectedCategory.value = null
     }
@@ -547,163 +539,52 @@ class StatsViewModel @Inject constructor(
      * Nhãn kỳ đang xem dưới dạng tài nguyên, không phải chuỗi đã dịch: đổi ngôn ngữ lúc app đang
      * chạy sẽ cập nhật ngay mà không cần chờ một lần phát state mới.
      */
-    private fun rangeLabel(period: StatsPeriod): StatsUiText {
-        val anchor = period.start ?: today
-        val endInclusive = period.endExclusive?.minus(DatePeriod(days = 1)) ?: today
-        return when (period.range) {
-            StatsRange.MONTH -> StatsUiText.Resource(
-                R.string.stats_date_month_format,
-                listOf(anchor.month.number, anchor.year),
-            )
-            StatsRange.WEEK -> StatsUiText.Resource(
-                R.string.stats_date_week_format,
-                listOf(anchor.day, anchor.month.number, endInclusive.day, endInclusive.month.number),
-            )
-            StatsRange.YEAR -> StatsUiText.Resource(
-                R.string.stats_date_year_format,
-                listOf(anchor.year),
-            )
-            StatsRange.ALL -> StatsUiText.Resource(R.string.stats_date_all_time)
-            StatsRange.CUSTOM -> StatsUiText.Resource(
-                R.string.stats_date_range_format,
-                listOf(formatDate(anchor), formatDate(endInclusive)),
-            )
-        }
-    }
+    private fun rangeLabel(period: StatsPeriod): StatsUiText =
+        StatsChartMetricsBuilder.rangeLabel(period = period, today = today, zone = zone)
 
-    private fun formatDate(date: LocalDate): String {
-        val instant = LocalDateTime(date.year, date.month.number, date.day, 0, 0).toInstant(zone)
-        return PresentationDateFormatter.formatDate(instant, zone)
-    }
+    private val subscriptionFormDelegate = StatsSubscriptionFormDelegate(
+        scope = viewModelScope,
+        context = context,
+        subscriptionRepo = subscriptionRepo,
+        emitFeedback = { _feedback.emit(it) },
+        savedStateHandle = savedStateHandle,
+    )
 
-    private val _addSubForm = MutableStateFlow(StatsAddSubscriptionFormState())
-    val addSubForm: StateFlow<StatsAddSubscriptionFormState> = _addSubForm.asStateFlow()
+    val addSubForm: StateFlow<StatsAddSubscriptionFormState> = subscriptionFormDelegate.addSubForm
 
     /** Nhận thẳng model gợi ý: tránh truyền nhầm thứ tự 4 tham số rời (hai tham số Long cạnh nhau). */
-    fun showAddSubscription(subscription: DetectedSubscription) {
-        _addSubForm.value = StatsAddSubscriptionFormState(
-            name = subscription.name,
-            amountInput = (subscription.amount.amountInCents / 100).toString(),
-            category = subscription.category.id,
-            nextDueEpochMs = subscription.possibleNextDueDate,
-            isVisible = true,
-        )
-    }
+    fun showAddSubscription(subscription: DetectedSubscription) =
+        subscriptionFormDelegate.show(subscription)
 
-    fun updateSubFormName(name: String) {
-        _addSubForm.update { it.copy(name = name) }
-    }
+    fun updateSubFormName(name: String) = subscriptionFormDelegate.updateName(name)
 
-    fun updateSubFormAmount(amountInput: String) {
-        _addSubForm.update { it.copy(amountInput = amountInput) }
-    }
+    fun updateSubFormAmount(amountInput: String) = subscriptionFormDelegate.updateAmount(amountInput)
 
-    fun updateSubFormRepeatMonths(months: Int) {
-        _addSubForm.update { it.copy(repeatMonths = months) }
-    }
+    fun updateSubFormRepeatMonths(months: Int) = subscriptionFormDelegate.updateRepeatMonths(months)
 
-    fun updateSubFormRemindDays(days: Int) {
-        _addSubForm.update { it.copy(remindDaysBefore = days) }
-    }
+    fun updateSubFormRemindDays(days: Int) = subscriptionFormDelegate.updateRemindDays(days)
 
-    fun updateSubFormNote(note: String) {
-        _addSubForm.update { it.copy(note = note) }
-    }
+    fun updateSubFormNote(note: String) = subscriptionFormDelegate.updateNote(note)
 
-    fun updateSubFormCategory(categoryId: String) {
-        _addSubForm.update { it.copy(category = categoryId) }
-    }
+    fun updateSubFormCategory(categoryId: String) = subscriptionFormDelegate.updateCategory(categoryId)
 
-    fun updateSubFormNextDueDate(dateMs: Long) {
-        _addSubForm.update { it.copy(nextDueEpochMs = dateMs) }
-    }
+    fun updateSubFormNextDueDate(dateMs: Long) = subscriptionFormDelegate.updateNextDueDate(dateMs)
 
-    fun dismissSubForm() {
-        _addSubForm.value = StatsAddSubscriptionFormState()
-    }
+    fun dismissSubForm() = subscriptionFormDelegate.dismiss()
 
-    fun saveSubscription() {
-        val form = _addSubForm.value
-        if (!form.canSave) return
-        // Dùng chung bộ phân tích số tiền với form Giao dịch: sai định dạng thì không lưu,
-        // tránh tạo Subscription với amount <= 0 (ràng buộc require trong domain model).
-        val amount = AmountParser.parse(form.amountInput).amount ?: return
-
-        val subscription = Subscription(
-            name = form.name.trim(),
-            amount = amount,
-            category = form.category,
-            nextDueDate = Instant.fromEpochMilliseconds(form.nextDueEpochMs),
-            repeatMonths = form.repeatMonths,
-            remindDaysBefore = form.remindDaysBefore,
-            note = form.note,
-        )
-        persistSubscription(subscription, dismissOnSuccess = true)
-    }
-
-    private fun persistSubscription(subscription: Subscription, dismissOnSuccess: Boolean) {
-        viewModelScope.launch {
-            try {
-                subscriptionRepo.upsert(subscription)
-                if (dismissOnSuccess) dismissSubForm()
-                _feedback.emit(
-                    UiFeedback(
-                        message = context.getString(R.string.feedback_subscription_saved),
-                        type = FeedbackType.Success,
-                    ),
-                )
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                _feedback.emit(
-                    UiFeedback(
-                        message = context.getString(R.string.feedback_subscription_save_failed),
-                        actionLabel = context.getString(R.string.action_retry),
-                        type = FeedbackType.Error,
-                        duration = FeedbackDuration.Long,
-                        onAction = { persistSubscription(subscription, dismissOnSuccess = false) },
-                    ),
-                )
-            }
-        }
-    }
+    fun saveSubscription() = subscriptionFormDelegate.save()
 
     private fun buildPeriodBarPoints(
         transactions: List<Transaction>,
         type: TransactionType,
         period: StatsPeriod?,
         selectedCategory: Category?,
-    ): List<PeriodBarPoint> = StatsChartCalculator.buildPeriodBars(
+    ): List<PeriodBarPoint> = StatsChartMetricsBuilder.buildPeriodBarPoints(
         transactions = transactions,
         type = type,
         period = period,
         selectedCategory = selectedCategory,
         today = today,
         zone = zone,
-    ).map { it.toUiPoint() }
-
-    private fun PeriodBarData.toUiPoint(): PeriodBarPoint = PeriodBarPoint(
-        key = key,
-        bucketKind = bucketKind,
-        indexValue = indexValue,
-        monthValue = monthValue,
-        amount = Money(amountInCents),
-        isCurrentBucket = isCurrentBucket,
     )
-
-    private data class MonthYear(val year: Int, val month: Int)
-}
-
-data class StatsAddSubscriptionFormState(
-    val name: String = "",
-    val amountInput: String = "",
-    val repeatMonths: Int = 1,
-    val remindDaysBefore: Int = 3,
-    val note: String = "",
-    val category: String = "subscription",
-    val nextDueEpochMs: Long = Clock.System.now().toEpochMilliseconds(),
-    val isVisible: Boolean = false
-) {
-    val isValidAmount: Boolean get() = AmountParser.parse(amountInput).amount != null
-    val canSave: Boolean get() = name.isNotBlank() && isValidAmount
 }

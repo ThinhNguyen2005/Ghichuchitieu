@@ -3,7 +3,9 @@ package com.notepay.di
 import com.notepay.data.remote.supabase.SharedTransactionRemoteGateway
 import com.notepay.data.remote.supabase.SupabaseSharedTransactionGateway
 import com.notepay.data.repository.SharedWalletRepositoryImpl
+import com.notepay.data.sync.SharedWalletSyncCoordinator
 import com.notepay.domain.repository.SharedWalletRepository
+import com.notepay.domain.shared.SharedTransactionSyncPort
 import dagger.Binds
 import dagger.Module
 import dagger.Provides
@@ -27,6 +29,12 @@ abstract class SupabaseModule {
     abstract fun bindSharedWalletRepository(
         impl: SharedWalletRepositoryImpl,
     ): SharedWalletRepository
+
+    @Binds
+    @Singleton
+    abstract fun bindSharedTransactionSyncPort(
+        impl: SharedWalletSyncCoordinator,
+    ): SharedTransactionSyncPort
 
     companion object {
         @Provides

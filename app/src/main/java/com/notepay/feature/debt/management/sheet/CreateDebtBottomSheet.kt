@@ -49,6 +49,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -105,18 +106,18 @@ fun CreateDebtBottomSheet(
         }
     }
 
-    var selectedType by remember { mutableStateOf(DebtType.LEND) }
-    var personName by remember { mutableStateOf("") }
-    var phoneNumber by remember { mutableStateOf("") }
-    var amountText by remember { mutableStateOf("") }
-    var note by remember { mutableStateOf("") }
-    var selectedWalletId by remember {
+    var selectedType by rememberSaveable { mutableStateOf(DebtType.LEND) }
+    var personName by rememberSaveable { mutableStateOf("") }
+    var phoneNumber by rememberSaveable { mutableStateOf("") }
+    var amountText by rememberSaveable { mutableStateOf("") }
+    var note by rememberSaveable { mutableStateOf("") }
+    var selectedWalletId by rememberSaveable {
         mutableStateOf(wallets.firstOrNull { it.isActive }?.id ?: wallets.firstOrNull()?.id)
     }
-    var syncWithWallet by remember { mutableStateOf(false) }
+    var syncWithWallet by rememberSaveable { mutableStateOf(false) }
 
-    var showDatePicker by remember { mutableStateOf(false) }
-    var selectedDueDateMillis by remember { mutableStateOf<Long?>(null) }
+    var showDatePicker by rememberSaveable { mutableStateOf(false) }
+    var selectedDueDateMillis by rememberSaveable { mutableStateOf<Long?>(null) }
 
     val rawAmount = amountText.filter { it.isDigit() }.toLongOrNull() ?: 0L
     val isAmountValid = rawAmount > 0L

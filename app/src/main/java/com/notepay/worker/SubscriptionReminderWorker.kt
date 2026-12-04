@@ -11,8 +11,9 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.notepay.R
-import com.notepay.domain.repository.SubscriptionRepository
+import com.notepay.core.common.AppLogger
 import com.notepay.core.designsystem.formatter.MoneyFormatter
+import com.notepay.domain.repository.SubscriptionRepository
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 import kotlinx.coroutines.flow.firstOrNull
@@ -119,11 +120,9 @@ class SubscriptionReminderWorker @AssistedInject constructor(
                     ExistingPeriodicWorkPolicy.KEEP,
                     request,
                 )
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 // WorkManager might not be initialized (e.g., in Robolectric tests or unsupported environments)
-                if (com.notepay.BuildConfig.DEBUG) {
-                    android.util.Log.w(WORK_NAME, "Failed to initialize or schedule WorkManager: ${e.message}")
-                }
+                AppLogger.w(WORK_NAME, "Failed to initialize or schedule WorkManager")
             }
         }
     }

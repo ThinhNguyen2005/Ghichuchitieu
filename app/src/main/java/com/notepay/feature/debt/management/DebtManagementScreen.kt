@@ -100,7 +100,7 @@ fun DebtManagementScreen(
     val debtCreatedMsg = stringResource(R.string.debt_create_success)
     val viewDebtLabel = stringResource(R.string.action_view_debt)
 
-    var showCreateSheet by remember { mutableStateOf(false) }
+    var showCreateSheet by rememberSaveable { mutableStateOf(false) }
     var isSearchActive by remember { mutableStateOf(false) }
 
     LaunchedEffect(initialShowCreate) {

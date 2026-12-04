@@ -1,16 +1,13 @@
 package com.notepay.feature.assets.main
 
 import android.content.Context
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.notepay.R
-import com.notepay.core.designsystem.feedback.FeedbackType
+import com.notepay.core.common.suspendRunCatching
 import com.notepay.core.designsystem.feedback.UiFeedback
 import com.notepay.data.remote.CurrencyRateRepository
 import com.notepay.data.remote.CurrencyRateSnapshot
-import com.notepay.domain.model.CurrencyConverter
-import com.notepay.domain.model.TransactionNotePolicy
-import com.notepay.domain.money.Money
 import com.notepay.domain.repository.TransactionRepository
 import com.notepay.domain.repository.WalletRepository
 import com.notepay.domain.usecase.TransferBetweenWalletsUseCase
@@ -23,12 +20,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -42,19 +37,43 @@ class QuickTransferViewModel @Inject constructor(
     transactionRepository: TransactionRepository,
     private val transferBetweenWalletsUseCase: TransferBetweenWalletsUseCase,
     private val currencyRateRepository: CurrencyRateRepository,
+    savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
 
-    private val _form = MutableStateFlow(TransferFormState())
-    val form: StateFlow<TransferFormState> = _form.asStateFlow()
+    internal constructor(
+        context: Context,
+        walletRepository: WalletRepository,
+        transactionRepository: TransactionRepository,
+        transferBetweenWalletsUseCase: TransferBetweenWalletsUseCase,
+        currencyRateRepository: CurrencyRateRepository,
+    ) : this(
+        context = context,
+        walletRepository = walletRepository,
+        transactionRepository = transactionRepository,
+        transferBetweenWalletsUseCase = transferBetweenWalletsUseCase,
+        currencyRateRepository = currencyRateRepository,
+        savedStateHandle = SavedStateHandle(),
+    )
 
     private val _ratesSnapshot = MutableStateFlow<CurrencyRateSnapshot?>(null)
 
     private val _feedback = MutableSharedFlow<UiFeedback>(extraBufferCapacity = 1)
     val feedback = _feedback.asSharedFlow()
 
+    private val transferController = TransferFormController(
+        scope = viewModelScope,
+        context = context,
+        transferBetweenWalletsUseCase = transferBetweenWalletsUseCase,
+        walletsProvider = { wallets.value },
+        onFeedback = { _feedback.tryEmit(it) },
+        savedStateHandle = savedStateHandle,
+    )
+
+    val form: StateFlow<TransferFormState> = transferController.form
+
     init {
         viewModelScope.launch {
-            _ratesSnapshot.value = runCatching { currencyRateRepository.getVndRates() }.getOrNull()
+            _ratesSnapshot.value = suspendRunCatching { currencyRateRepository.getVndRates() }.getOrNull()
         }
     }
 
@@ -66,29 +85,8 @@ class QuickTransferViewModel @Inject constructor(
                 transactionRepository.observeWalletStats(period.monthStartMillis, period.monthEndMillis),
                 _ratesSnapshot,
             ) { allWallets, statsList, ratesSnapshot ->
-                val statsByWallet = statsList.associateBy { it.walletId }
-                val rates = ratesSnapshot?.rates
-                allWallets
-                    .filter { !it.isArchived }
-                    .map { wallet ->
-                        val stats = statsByWallet[wallet.id]
-                        val netBalance = wallet.initialBalance +
-                            (stats?.allTimeIncome ?: Money.ZERO) -
-                            (stats?.allTimeExpense ?: Money.ZERO)
-                        val convertedCents = CurrencyConverter.convertToVndCents(
-                            amountCents = netBalance.amountInCents,
-                            fromCurrency = wallet.currencyCode,
-                            rates = rates,
-                        )
-                        WalletAssetItem(
-                            wallet = wallet,
-                            balance = netBalance,
-                            convertedBalanceVnd = Money(convertedCents),
-                            monthlyIncome = stats?.currentMonthIncome ?: Money.ZERO,
-                            monthlyExpense = stats?.currentMonthExpense ?: Money.ZERO,
-                            transactionCount = stats?.txCount ?: 0,
-                        )
-                    }
+                AssetsPortfolioAggregator
+                    .buildWalletItems(allWallets.filterNot { it.isArchived }, statsList, ratesSnapshot?.rates)
             }
         }
         .catch { error ->
@@ -101,102 +99,17 @@ class QuickTransferViewModel @Inject constructor(
             initialValue = emptyList(),
         )
 
-    fun open(fromWalletId: Long? = null) {
-        if (_form.value.isSubmitting) return
-        val currentWallets = wallets.value
-        val fromId = fromWalletId ?: currentWallets.firstOrNull()?.wallet?.id
-        val toId = currentWallets.firstOrNull { it.wallet.id != fromId }?.wallet?.id
-        _form.value = TransferFormState(
-            isVisible = true,
-            fromWalletId = fromId,
-            toWalletId = toId,
-        )
-    }
+    fun open(fromWalletId: Long? = null) = transferController.open(fromWalletId)
 
-    fun close() {
-        _form.update { state ->
-            if (state.isSubmitting) state else state.copy(isVisible = false)
-        }
-    }
+    fun close() = transferController.close()
 
-    fun onFromWalletChanged(walletId: Long) {
-        val walletIds = wallets.value.map { it.wallet.id }
-        _form.update { state ->
-            if (state.isSubmitting) return@update state
-            val nextTo = if (state.toWalletId == walletId) {
-                walletIds.firstOrNull { it != walletId }
-            } else {
-                state.toWalletId
-            }
-            state.copy(fromWalletId = walletId, toWalletId = nextTo, submitError = null)
-        }
-    }
+    fun onFromWalletChanged(walletId: Long) = transferController.onFromWalletChanged(walletId)
 
-    fun onToWalletChanged(walletId: Long) {
-        _form.update { state ->
-            if (state.isSubmitting) state else state.copy(toWalletId = walletId, submitError = null)
-        }
-    }
+    fun onToWalletChanged(walletId: Long) = transferController.onToWalletChanged(walletId)
 
-    fun onAmountChanged(input: String) {
-        _form.update { state ->
-            if (state.isSubmitting) {
-                state
-            } else {
-                state.copy(amountInput = input.filter(Char::isDigit), submitError = null)
-            }
-        }
-    }
+    fun onAmountChanged(input: String) = transferController.onAmountChanged(input)
 
-    fun onNoteChanged(note: String) {
-        _form.update { state ->
-            if (state.isSubmitting) state else state.copy(note = note)
-        }
-    }
+    fun onNoteChanged(note: String) = transferController.onNoteChanged(note)
 
-    fun executeTransfer() {
-        val current = _form.value
-        if (current.isSubmitting) return
-        when (val validation = validateTransfer(current.fromWalletId, current.toWalletId, current.amountInput, wallets.value)) {
-            is TransferValidation.Invalid -> Unit
-            is TransferValidation.Valid -> submitTransfer(validation, current.note)
-        }
-    }
-
-    private fun submitTransfer(transfer: TransferValidation.Valid, rawNote: String) {
-        val noteText = rawNote.ifBlank { context.getString(R.string.transfer_note_default) }
-        _form.update { it.copy(isSubmitting = true, submitError = null) }
-        viewModelScope.launch {
-            try {
-                val result = transferBetweenWalletsUseCase(
-                    fromWalletId = transfer.from.wallet.id,
-                    toWalletId = transfer.to.wallet.id,
-                    amount = transfer.amount,
-                    outgoingNote = TransactionNotePolicy.truncate(
-                        context.getString(R.string.transfer_note_to, transfer.to.wallet.name, noteText),
-                    ),
-                    incomingNote = TransactionNotePolicy.truncate(
-                        context.getString(R.string.transfer_note_from, transfer.from.wallet.name, noteText),
-                    ),
-                )
-                if (result.isSuccess) {
-                    _form.value = TransferFormState()
-                    _feedback.tryEmit(
-                        UiFeedback(
-                            message = context.getString(R.string.feedback_transfer_success),
-                            type = FeedbackType.Success,
-                        ),
-                    )
-                } else {
-                    _form.update { it.copy(submitError = TransferError.Failed) }
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                _form.update { it.copy(submitError = TransferError.Failed) }
-            } finally {
-                _form.update { it.copy(isSubmitting = false) }
-            }
-        }
-    }
+    fun executeTransfer() = transferController.executeTransfer()
 }

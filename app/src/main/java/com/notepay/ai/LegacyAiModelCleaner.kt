@@ -3,6 +3,7 @@ package com.notepay.ai
 import android.content.Context
 import com.notepay.di.IoDispatcher
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -29,6 +30,8 @@ class LegacyAiModelCleaner @Inject constructor(
                 .edit {
                     clear()
                 }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (_: Throwable) {
             // Best effort cleanup
         }

@@ -2,7 +2,7 @@ package com.notepay.feature.transaction.list
 
 import android.content.ContentResolver
 import android.net.Uri
-import android.util.Log
+import com.notepay.core.common.AppLogger
 import com.notepay.domain.export.sanitizeAndEscapeCsvField
 import com.notepay.domain.model.Transaction
 import com.notepay.domain.model.TransactionType
@@ -106,11 +106,11 @@ internal suspend fun writeCsvToUri(
         true
     } catch (cancelled: CancellationException) {
         throw cancelled
-    } catch (e: IOException) {
-        Log.w(Tag, "Không ghi được tệp CSV", e)
+    } catch (_: IOException) {
+        AppLogger.w(Tag, "Không ghi được tệp CSV")
         false
-    } catch (e: SecurityException) {
-        Log.w(Tag, "Không có quyền ghi URI đã chọn", e)
+    } catch (_: SecurityException) {
+        AppLogger.w(Tag, "Không có quyền ghi URI đã chọn")
         false
     }
 }

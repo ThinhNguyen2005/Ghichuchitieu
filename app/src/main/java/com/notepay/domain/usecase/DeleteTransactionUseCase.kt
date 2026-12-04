@@ -1,29 +1,27 @@
 package com.notepay.domain.usecase
 
-import com.notepay.data.sync.SharedWalletSyncCoordinator
 import com.notepay.di.IoDispatcher
 import com.notepay.domain.repository.TransactionRepository
 import com.notepay.domain.repository.WalletRepository
+import com.notepay.domain.shared.SharedTransactionSyncPort
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
-class DeleteTransactionUseCase @Inject constructor(
+class DeleteTransactionUseCase internal constructor(
     private val transactionRepo: TransactionRepository,
-    private val walletRepo: WalletRepository?,
-    private val sharedWalletCoordinator: SharedWalletSyncCoordinator?,
     @param:IoDispatcher private val dispatcher: CoroutineDispatcher,
+    private val walletRepo: WalletRepository? = null,
+    private val sharedWalletCoordinator: SharedTransactionSyncPort? = null,
 ) {
-    internal constructor(
+    @Inject
+    constructor(
         transactionRepo: TransactionRepository,
-        dispatcher: CoroutineDispatcher,
-    ) : this(
-        transactionRepo = transactionRepo,
-        walletRepo = null,
-        sharedWalletCoordinator = null,
-        dispatcher = dispatcher,
-    )
+        walletRepo: WalletRepository,
+        sharedWalletCoordinator: SharedTransactionSyncPort,
+        @IoDispatcher dispatcher: CoroutineDispatcher,
+    ) : this(transactionRepo, dispatcher, walletRepo, sharedWalletCoordinator)
 
     suspend operator fun invoke(id: Long): Result<Unit> = try {
         Result.success(

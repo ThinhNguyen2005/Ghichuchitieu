@@ -1,6 +1,7 @@
 package com.notepay.ai
 
 import com.google.common.truth.Truth.assertThat
+import com.notepay.R
 import com.notepay.domain.analytics.AdvisorAvailability
 import com.notepay.domain.analytics.AdvisorProvider
 import com.notepay.domain.analytics.BudgetAdvisorInput
@@ -75,16 +76,19 @@ class OnDeviceBudgetAdvisorTest {
     }
 
     @Test
-    fun `generate falls back safely when Cloud AI network fails`() = runTest {
+    fun `generate uses a generic message when Cloud AI fails`() = runTest {
+        val sensitiveFailureDetail = "Network unavailable"
         coEvery { geminiNano.isGeminiNanoAvailable() } returns false
         coEvery { cloudAdvisor.isConfigured() } returns true
-        coEvery { cloudAdvisor.generate(input) } throws java.io.IOException("Network unavailable")
+        coEvery { cloudAdvisor.generate(input) } throws java.io.IOException(sensitiveFailureDetail)
         coEvery { geminiNano.generate(input) } returns statisticalResult
 
         val result = advisor.generate(input)
 
         assertThat(result.provider).isEqualTo(AdvisorProvider.STATISTICAL_FALLBACK)
-        assertThat(result.providerMessage).contains("Network unavailable")
+        assertThat(result.providerMessage)
+            .isEqualTo(RuntimeEnvironment.getApplication().getString(R.string.ai_cloud_fallback))
+        assertThat(result.providerMessage).doesNotContain(sensitiveFailureDetail)
     }
 
     @Test

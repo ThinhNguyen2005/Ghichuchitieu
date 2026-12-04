@@ -50,6 +50,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -117,7 +118,7 @@ fun SubscriptionScreen(
     }
     // 0 = Lịch (default), 1 = Nhắc nhở
     val selectedTab by viewModel.selectedTab.collectAsStateWithLifecycle()
-    var showAddSheet by remember { mutableStateOf(false) }
+    var showAddSheet by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(initialShowCreate) {
         if (initialShowCreate) {
@@ -308,7 +309,7 @@ fun SubscriptionScreen(
                 showAddSheet = false
             },
             onDismiss = {
-                viewModel.hideAddDialog()
+                viewModel.dismissAddDialog()
                 showAddSheet = false
             },
         )

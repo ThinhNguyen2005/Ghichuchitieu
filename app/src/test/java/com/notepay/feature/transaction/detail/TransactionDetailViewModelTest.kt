@@ -8,12 +8,12 @@ import com.notepay.MainDispatcherRule
 import com.notepay.R
 import com.notepay.core.designsystem.feedback.FeedbackType
 import com.notepay.core.navigation.Route
-import com.notepay.data.sync.SharedWalletSyncCoordinator
 import com.notepay.domain.TestData
 import com.notepay.domain.model.SharedWalletRole
 import com.notepay.domain.model.SyncStatus
 import com.notepay.domain.repository.TransactionRepository
 import com.notepay.domain.repository.WalletRepository
+import com.notepay.domain.shared.SharedTransactionSyncPort
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
@@ -42,7 +42,7 @@ class TransactionDetailViewModelTest {
         val walletRepo = mockk<WalletRepository> {
             coEvery { getById(2L) } returns wallet
         }
-        val coordinator = mockk<SharedWalletSyncCoordinator>()
+        val coordinator = mockk<SharedTransactionSyncPort>()
         coEvery { coordinator.retryTransactionSync(wallet, 7L) } throws IllegalStateException("offline timeout") andThen true
 
         val context = mockk<Context>(relaxed = true) {

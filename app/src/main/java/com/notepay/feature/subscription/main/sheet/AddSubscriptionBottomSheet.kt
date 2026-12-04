@@ -51,6 +51,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -103,11 +104,11 @@ fun AddSubscriptionBottomSheet(
     val currencyTransformation = remember { VietnamCurrencyVisualTransformation() }
     val performHaptic = rememberNotePayHaptic()
 
-    var showDatePicker by remember { mutableStateOf(false) }
-    var showCategorySheet by remember { mutableStateOf(false) }
-    var attemptedSubmit by remember { mutableStateOf(false) }
-    var nameTouched by remember { mutableStateOf(false) }
-    var amountTouched by remember { mutableStateOf(false) }
+    var showDatePicker by rememberSaveable { mutableStateOf(false) }
+    var showCategorySheet by rememberSaveable { mutableStateOf(false) }
+    var attemptedSubmit by rememberSaveable { mutableStateOf(false) }
+    var nameTouched by rememberSaveable { mutableStateOf(false) }
+    var amountTouched by rememberSaveable { mutableStateOf(false) }
     var nameErrorTrigger by remember { mutableIntStateOf(0) }
     var amountErrorTrigger by remember { mutableIntStateOf(0) }
 
