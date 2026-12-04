@@ -513,6 +513,8 @@
         <item quantity="one">Received +%1$s | %2$d invoice cleared</item>
         <item quantity="other">Received +%1$s | %2$d invoices cleared</item>
     </plurals>
+    <string name="notif_debt_repayment_note">%1$s repaid (%2$s)</string>
+    <string name="notif_debt_repayment_bulk_note">%1$s repaid %2$d splits (%3$s)</string>
     <string name="notif_budget_exceeded_title">⚠️ Warning: Spending limit exceeded!</string>
     <string name="notif_budget_warning_title">⚠️ Reminder: Spending limit nearly reached!</string>
     <string name="notif_budget_exceeded_content">You spent %1$s over the %2$s limit (%3$d%%)</string>
@@ -748,6 +750,7 @@ Would you like to add it to recurring bills so NotePay can track it automaticall
     <string name="assets_transfer_note_hint">Enter transfer reason…</string>
     <string name="assets_transfer_confirm_btn">Confirm transfer</string>
     <string name="assets_transfer_need_two_wallets">You need at least 2 wallets to transfer</string>
+    <string name="assets_transfer_fx_preview">Estimated conversion: %1$s → %2$s</string>
     <string name="assets_allocation_other">Others</string>
     <string name="tx_empty_title">No transactions found</string>
     <string name="tx_empty_subtitle">Try changing the filter criteria or time period</string>
@@ -1123,6 +1126,8 @@ Would you like to add it to recurring bills so NotePay can track it automaticall
     <string name="feedback_transfer_invalid_amount">Please enter a valid amount</string>
     <string name="feedback_transfer_success">Transfer completed successfully!</string>
     <string name="feedback_transfer_failed">Couldn\'t complete the transfer, please try again</string>
+    <string name="feedback_transfer_missing_rate">No valid exchange rate available between these currencies</string>
+    <string name="feedback_transfer_permission_denied">You have view-only access to this shared wallet and cannot transfer funds</string>
     <string name="transfer_note_default">Internal transfer</string>
     <string name="transfer_note_to">Transfer to %1$s: %2$s</string>
     <string name="transfer_note_from">Received from %1$s: %2$s</string>

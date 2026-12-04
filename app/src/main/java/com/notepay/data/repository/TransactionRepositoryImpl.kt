@@ -19,13 +19,13 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.withContext
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.LocalDateTime
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.number
 import kotlinx.datetime.toInstant
 import android.content.Context
+import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -134,19 +134,80 @@ class TransactionRepositoryImpl @Inject constructor(
         return id
     }
 
-    override suspend fun upsertTransferPair(outgoing: Transaction, incoming: Transaction) =
-        withContext(dispatcher) {
-            require(outgoing.id == 0L && incoming.id == 0L) { "Transfers must be new transactions" }
-            requireValidTransferPair(outgoing, incoming)
-            database.withTransaction {
-                require(dao.getByTransferGroupId(requireNotNull(outgoing.transferGroupId)).isEmpty()) {
-                    "Transfer group ID already exists"
-                }
-                dao.upsert(mapper.toEntity(outgoing))
-                dao.upsert(mapper.toEntity(incoming))
+    override suspend fun upsertTransferPair(
+        outgoing: Transaction,
+        incoming: Transaction,
+    ): Pair<Long, Long> {
+        require(outgoing.id == 0L && incoming.id == 0L) { "Transfers must be new transactions" }
+        val ids = database.withTransaction {
+            val allowCrossCurrency = isCrossCurrencyTransfer(outgoing.walletId, incoming.walletId)
+            requireValidTransferPair(outgoing, incoming, allowCrossCurrency)
+            require(dao.getByTransferGroupId(requireNotNull(outgoing.transferGroupId)).isEmpty()) {
+                "Transfer group ID already exists"
             }
-            notifyWidgetsSafely()
+            val outgoingId = dao.upsert(mapper.toEntity(outgoing))
+            val incomingId = dao.upsert(mapper.toEntity(incoming))
+            outgoingId to incomingId
         }
+        notifyWidgetsSafely()
+        return ids
+    }
+
+    override suspend fun linkAsInternalTransferPair(
+        existingTxId: Long,
+        counterTransaction: Transaction,
+    ): Result<Pair<Long, Long>> = try {
+        val ids = database.withTransaction {
+            val existingEntity = requireNotNull(
+                dao.getById(existingTxId)?.takeIf { it.deletedAtEpochMs == null },
+            ) {
+                "Existing transaction $existingTxId not found"
+            }
+            val existing = mapper.toDomain(existingEntity)
+            require(!existing.isInternalTransfer && existing.transferGroupId == null) {
+                "Transaction $existingTxId is already linked as an internal transfer"
+            }
+            require(counterTransaction.id == 0L) {
+                "Counter transaction must be a new transaction"
+            }
+            require(counterTransaction.walletId > 0L && counterTransaction.walletId != existing.walletId) {
+                "Counter transaction must target a different positive wallet ID"
+            }
+            require(counterTransaction.type != existing.type) {
+                "Counter transaction must have the opposite type"
+            }
+            require(counterTransaction.amount.amountInCents > 0L && existing.amount.amountInCents > 0L) {
+                "Transfer amounts must be positive"
+            }
+
+            val groupId = UUID.randomUUID().toString()
+            val updatedExisting = existing.copy(
+                isInternalTransfer = true,
+                transferGroupId = groupId,
+            )
+            val linkedCounter = counterTransaction.copy(
+                isInternalTransfer = true,
+                transferGroupId = groupId,
+            )
+            val (outgoing, incoming) = if (updatedExisting.type == TransactionType.EXPENSE) {
+                updatedExisting to linkedCounter
+            } else {
+                linkedCounter to updatedExisting
+            }
+            val allowCrossCurrency = isCrossCurrencyTransfer(outgoing.walletId, incoming.walletId)
+            requireValidTransferPair(outgoing, incoming, allowCrossCurrency)
+
+            dao.upsert(mapper.toEntity(updatedExisting))
+            val counterId = dao.upsert(mapper.toEntity(linkedCounter))
+            existingTxId to counterId
+        }
+        notifyWidgetsSafely()
+        Result.success(ids)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: Throwable) {
+        Result.failure(error)
+    }
 
     override suspend fun delete(id: Long) {
         database.withTransaction {
@@ -160,7 +221,13 @@ class TransactionRepositoryImpl @Inject constructor(
                 val outgoing = pair.singleOrNull { it.type == TransactionType.EXPENSE.name }
                 val incoming = pair.singleOrNull { it.type == TransactionType.INCOME.name }
                 require(outgoing != null && incoming != null) { "Invalid transfer pair" }
-                requireValidTransferPair(mapper.toDomain(outgoing), mapper.toDomain(incoming))
+                val outgoingDomain = mapper.toDomain(outgoing)
+                val incomingDomain = mapper.toDomain(incoming)
+                val allowCrossCurrency = isCrossCurrencyTransfer(
+                    outgoingWalletId = outgoingDomain.walletId,
+                    incomingWalletId = incomingDomain.walletId,
+                )
+                requireValidTransferPair(outgoingDomain, incomingDomain, allowCrossCurrency)
                 dao.deleteTransferGroup(groupId)
             } else {
                 dao.delete(id)
@@ -169,15 +236,32 @@ class TransactionRepositoryImpl @Inject constructor(
         notifyWidgetsSafely()
     }
 
-    private fun requireValidTransferPair(outgoing: Transaction, incoming: Transaction) {
+    private suspend fun isCrossCurrencyTransfer(
+        outgoingWalletId: Long,
+        incomingWalletId: Long,
+    ): Boolean {
+        val fromWallet = database.walletDao().getById(outgoingWalletId) ?: return false
+        val toWallet = database.walletDao().getById(incomingWalletId) ?: return false
+        return !fromWallet.currencyCode.equals(toWallet.currencyCode, ignoreCase = true)
+    }
+
+    private fun requireValidTransferPair(
+        outgoing: Transaction,
+        incoming: Transaction,
+        allowCrossCurrency: Boolean = false,
+    ) {
         require(outgoing.isInternalTransfer && incoming.isInternalTransfer) { "Transfer flag missing" }
         require(outgoing.walletId > 0L && incoming.walletId > 0L) { "Transfer wallet IDs must be positive" }
-        require(outgoing.amount.amountInCents > 0L) { "Transfer amount must be positive" }
+        require(outgoing.amount.amountInCents > 0L && incoming.amount.amountInCents > 0L) {
+            "Transfer amount must be positive"
+        }
         require(outgoing.type == TransactionType.EXPENSE && incoming.type == TransactionType.INCOME) {
             "Transfer types must be expense and income"
         }
         require(outgoing.walletId != incoming.walletId) { "Transfer wallets must differ" }
-        require(outgoing.amount == incoming.amount) { "Transfer amounts must match" }
+        if (!allowCrossCurrency) {
+            require(outgoing.amount == incoming.amount) { "Transfer amounts must match" }
+        }
         require(outgoing.transferGroupId?.isNotBlank() == true && outgoing.transferGroupId == incoming.transferGroupId) {
             "Transfer group ID must be shared"
         }

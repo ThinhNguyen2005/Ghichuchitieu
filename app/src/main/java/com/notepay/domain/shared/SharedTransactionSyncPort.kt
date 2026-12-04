@@ -14,6 +14,19 @@ interface SharedTransactionSyncPort {
 
     suspend fun saveSharedTransaction(wallet: Wallet, write: suspend () -> Long): Long
 
+    suspend fun saveSharedTransferPair(
+        fromWallet: Wallet,
+        toWallet: Wallet,
+        writePair: suspend () -> Pair<Long, Long>,
+    ): Pair<Long, Long>
+
+    suspend fun enqueueSharedTransactionInTransaction(
+        wallet: Wallet,
+        transactionId: Long,
+    )
+
+    fun scheduleSync()
+
     suspend fun retryTransactionSync(wallet: Wallet, transactionId: Long): Boolean
 
     suspend fun deleteSharedTransaction(

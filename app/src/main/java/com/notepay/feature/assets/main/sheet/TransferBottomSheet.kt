@@ -1,5 +1,7 @@
 package com.notepay.feature.assets.main.sheet
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -42,22 +44,26 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.notepay.R
 import com.notepay.core.designsystem.component.effect.BottomSheetGlass
 import com.notepay.core.designsystem.feedback.FeedbackType
 import com.notepay.core.designsystem.feedback.NotePayStatusBanner
-import com.notepay.core.designsystem.formatter.MoneyFormatter
 import com.notepay.core.designsystem.theme.AppTheme
 import com.notepay.core.designsystem.util.VietnamCurrencyVisualTransformation
 import com.notepay.core.navigation.NotePayAnimatedVisibility
 import com.notepay.core.navigation.rememberNotePayHaptic
 import com.notepay.core.navigation.shakeOnError
+import com.notepay.domain.model.CurrencyConverter
+import com.notepay.feature.assets.main.TransferError
 import com.notepay.feature.assets.main.TransferFormState
 import com.notepay.feature.assets.main.TransferValidation
 import com.notepay.feature.assets.main.WalletAssetItem
 import com.notepay.feature.assets.main.validateTransfer
+import java.math.BigDecimal
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -70,6 +76,7 @@ internal fun TransferBottomSheet(
     onAmountChange: (String) -> Unit,
     onNoteChange: (String) -> Unit,
     onConfirm: () -> Unit,
+    rates: Map<String, BigDecimal>? = null,
 ) {
     val performHaptic = rememberNotePayHaptic()
     var amountTouched by remember { mutableStateOf(false) }
@@ -78,14 +85,24 @@ internal fun TransferBottomSheet(
 
     // Một nguồn xác thực duy nhất cho cả nút xác nhận lẫn lỗi từng trường: nút không thể bật
     // khi dữ liệu sai, và lỗi không thể hiện khi dữ liệu đã hợp lệ.
-    val invalid = remember(form.fromWalletId, form.toWalletId, form.amountInput, wallets) {
+    val validation = remember(form.fromWalletId, form.toWalletId, form.amountInput, wallets, rates) {
         validateTransfer(
             fromWalletId = form.fromWalletId,
             toWalletId = form.toWalletId,
             amountInput = form.amountInput,
             wallets = wallets,
+            rates = rates,
         )
-    } as? TransferValidation.Invalid
+    }
+    val valid = validation as? TransferValidation.Valid
+    val invalid = validation as? TransferValidation.Invalid
+    val sourceCurrencyCode = remember(wallets, form.fromWalletId) {
+        wallets.firstOrNull { it.wallet.id == form.fromWalletId }
+            ?.wallet
+            ?.currencyCode
+            ?.uppercase(Locale.ROOT)
+            ?: "VND"
+    }
     val targetWallets = remember(wallets, form.fromWalletId) {
         wallets.filter { it.wallet.id != form.fromWalletId }
     }
@@ -93,6 +110,15 @@ internal fun TransferBottomSheet(
         invalid?.walletError == null -> null
         wallets.size < 2 -> stringResource(R.string.assets_transfer_need_two_wallets)
         else -> stringResource(R.string.feedback_transfer_same_wallet)
+    }
+    val statusErrorMessage = when {
+        invalid?.permissionError != null || form.submitError == TransferError.PermissionDenied ->
+            stringResource(R.string.feedback_transfer_permission_denied)
+        invalid?.rateError != null || form.submitError == TransferError.MissingExchangeRate ->
+            stringResource(R.string.feedback_transfer_missing_rate)
+        form.submitError != null ->
+            stringResource(R.string.feedback_transfer_failed)
+        else -> null
     }
     val isAmountInvalidWhileTyping = invalid?.amountError != null && form.amountInput.isNotBlank()
     val isAmountError = invalid?.amountError != null && (form.amountInput.isNotBlank() || amountTouched)
@@ -189,45 +215,19 @@ internal fun TransferBottomSheet(
 
             Spacer(modifier = Modifier.height(AppTheme.dimensions.spaceLarge))
 
-            // Amount input
-            Text(
-                text = stringResource(R.string.assets_transfer_amount),
-                style = AppTheme.typography.labelMedium,
-                color = AppTheme.colors.textSecondary,
-            )
-            Spacer(modifier = Modifier.height(AppTheme.dimensions.spaceSmall))
-            OutlinedTextField(
-                value = form.amountInput,
+            TransferAmountField(
+                amountInput = form.amountInput,
+                sourceCurrencyCode = sourceCurrencyCode,
+                enabled = !form.isSubmitting,
+                isError = isAmountError,
+                errorTrigger = amountErrorTrigger,
                 onValueChange = {
                     amountTouched = true
                     onAmountChange(it)
                 },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .shakeOnError(amountErrorTrigger),
-                enabled = !form.isSubmitting,
-                shape = AppTheme.shapes.corner16,
-                placeholder = { Text(stringResource(R.string.ui_0), color = AppTheme.colors.textMuted) },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                singleLine = true,
-                // Chưa gõ gì thì chưa có gì sai: chỉ báo lỗi khi đã chạm hoặc có ký tự mà
-                // không đổi được thành số tiền hợp lệ.
-                isError = isAmountError,
-                supportingText = {
-                    NotePayAnimatedVisibility(visible = isAmountError) {
-                        Text(
-                            text = stringResource(R.string.feedback_transfer_invalid_amount),
-                            style = AppTheme.typography.labelMedium,
-                        )
-                    }
-                },
-                visualTransformation = remember { VietnamCurrencyVisualTransformation() },
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = AppTheme.colors.ink,
-                    unfocusedBorderColor = AppTheme.colors.border,
-                    cursorColor = AppTheme.colors.ink,
-                ),
             )
+
+            TransferFxPreviewRow(valid = valid)
 
             Spacer(modifier = Modifier.height(AppTheme.dimensions.spaceLarge))
 
@@ -254,8 +254,8 @@ internal fun TransferBottomSheet(
             )
 
             NotePayStatusBanner(
-                visible = form.submitError != null,
-                message = stringResource(R.string.feedback_transfer_failed),
+                visible = statusErrorMessage != null,
+                message = statusErrorMessage.orEmpty(),
                 type = FeedbackType.Error,
                 modifier = Modifier
                     .padding(top = AppTheme.dimensions.spaceMedium)
@@ -271,7 +271,7 @@ internal fun TransferBottomSheet(
                 },
                 // Bật nút khi và chỉ khi validateTransfer đã trả về Valid, nên dữ liệu gửi đi
                 // chính là dữ liệu đã qua kiểm tra.
-                enabled = invalid == null && !form.isSubmitting,
+                enabled = valid != null && !form.isSubmitting,
                 modifier = Modifier
                     .fillMaxWidth()
                     .defaultMinSize(minHeight = 56.dp),
@@ -295,6 +295,117 @@ internal fun TransferBottomSheet(
                         fontWeight = FontWeight.Bold,
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TransferAmountField(
+    amountInput: String,
+    sourceCurrencyCode: String,
+    enabled: Boolean,
+    isError: Boolean,
+    errorTrigger: Int,
+    onValueChange: (String) -> Unit,
+) {
+    val isVnd = sourceCurrencyCode == "VND"
+    val isZeroDecimal = sourceCurrencyCode in CurrencyConverter.zeroDecimalCurrencies
+    val vndTransformation = remember { VietnamCurrencyVisualTransformation() }
+    val currencySuffix = remember(sourceCurrencyCode) {
+        if (isVnd) {
+            null
+        } else {
+            val info = CurrencyConverter.getCurrencyInfo(sourceCurrencyCode)
+            if (info.symbol.equals(info.code, ignoreCase = true)) {
+                info.code
+            } else {
+                "${info.symbol} ${info.code}"
+            }
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Text(
+            text = stringResource(R.string.assets_transfer_amount),
+            style = AppTheme.typography.labelMedium,
+            color = AppTheme.colors.textSecondary,
+        )
+        Spacer(modifier = Modifier.height(AppTheme.dimensions.spaceSmall))
+        OutlinedTextField(
+            value = amountInput,
+            onValueChange = onValueChange,
+            modifier = Modifier
+                .fillMaxWidth()
+                .shakeOnError(errorTrigger),
+            enabled = enabled,
+            shape = AppTheme.shapes.corner16,
+            placeholder = { Text(stringResource(R.string.ui_0), color = AppTheme.colors.textMuted) },
+            suffix = currencySuffix?.let { label ->
+                {
+                    Text(
+                        text = label,
+                        style = AppTheme.typography.labelMedium,
+                        color = AppTheme.colors.textSecondary,
+                    )
+                }
+            },
+            keyboardOptions = KeyboardOptions(
+                keyboardType = if (isZeroDecimal) KeyboardType.Number else KeyboardType.Decimal,
+            ),
+            singleLine = true,
+            isError = isError,
+            supportingText = {
+                NotePayAnimatedVisibility(visible = isError) {
+                    Text(
+                        text = stringResource(R.string.feedback_transfer_invalid_amount),
+                        style = AppTheme.typography.labelMedium,
+                    )
+                }
+            },
+            visualTransformation = if (isVnd) vndTransformation else VisualTransformation.None,
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = AppTheme.colors.ink,
+                unfocusedBorderColor = AppTheme.colors.border,
+                cursorColor = AppTheme.colors.ink,
+            ),
+        )
+    }
+}
+
+@Composable
+private fun TransferFxPreviewRow(valid: TransferValidation.Valid?) {
+    val isCrossCurrency = valid != null &&
+        !valid.from.wallet.currencyCode.equals(valid.to.wallet.currencyCode, ignoreCase = true)
+    NotePayAnimatedVisibility(visible = isCrossCurrency) {
+        if (valid != null) {
+            val fromFormatted = CurrencyConverter.formatForeignAmount(
+                amountCents = valid.outgoingAmount.amountInCents,
+                currencyCode = valid.from.wallet.currencyCode,
+            )
+            val toFormatted = CurrencyConverter.formatForeignAmount(
+                amountCents = valid.incomingAmount.amountInCents,
+                currencyCode = valid.to.wallet.currencyCode,
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = AppTheme.dimensions.spaceSmall)
+                    .background(AppTheme.colors.surfaceSunken, AppTheme.shapes.corner12)
+                    .border(0.5.dp, AppTheme.colors.hairline, AppTheme.shapes.corner12)
+                    .padding(
+                        horizontal = AppTheme.dimensions.spaceMedium,
+                        vertical = AppTheme.dimensions.spaceSmall,
+                    ),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = stringResource(R.string.assets_transfer_fx_preview, fromFormatted, toFormatted),
+                    style = AppTheme.typography.labelMedium,
+                    color = AppTheme.colors.textSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }
@@ -331,7 +442,10 @@ private fun WalletChoiceRow(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = MoneyFormatter.format(item.balance),
+                            text = CurrencyConverter.formatForeignAmount(
+                                amountCents = item.balance.amountInCents,
+                                currencyCode = item.wallet.currencyCode,
+                            ),
                             style = AppTheme.typography.labelMedium,
                             color = if (isSelected) AppTheme.colors.onInkMuted else AppTheme.colors.textMuted,
                             maxLines = 1,

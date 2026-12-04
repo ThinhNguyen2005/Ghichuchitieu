@@ -1,14 +1,17 @@
 package com.notepay.feature.assets
 
 import com.google.common.truth.Truth.assertThat
+import com.notepay.domain.model.SharedWalletRole
 import com.notepay.domain.model.Wallet
 import com.notepay.domain.money.Money
 import com.notepay.feature.assets.main.TransferError
 import com.notepay.feature.assets.main.TransferValidation
 import com.notepay.feature.assets.main.WalletAssetItem
+import com.notepay.feature.assets.main.parseCurrencyAmount
 import com.notepay.feature.assets.main.parseWholeVnd
 import com.notepay.feature.assets.main.validateTransfer
 import org.junit.Test
+import java.math.BigDecimal
 
 class TransferValidationTest {
 
@@ -31,6 +34,8 @@ class TransferValidationTest {
         assertThat(valid.from.wallet.id).isEqualTo(1L)
         assertThat(valid.to.wallet.id).isEqualTo(2L)
         assertThat(valid.amount).isEqualTo(Money(500_000))
+        assertThat(valid.outgoingAmount).isEqualTo(Money(500_000))
+        assertThat(valid.incomingAmount).isEqualTo(Money(500_000))
     }
 
     @Test
@@ -58,20 +63,101 @@ class TransferValidationTest {
     }
 
     @Test
-    fun `parseWholeVnd converts positive amounts and rejects invalid or overflowing inputs`() {
+    fun `parseWholeVnd and parseCurrencyAmount support zero-decimal and 2-decimal currencies`() {
         assertThat(parseWholeVnd("5000")).isEqualTo(Money(500_000))
-        listOf("0", "-5", "", "12a", Long.MAX_VALUE.toString()).forEach { raw ->
+        listOf("0", "-5", "", "12a", "12.50", Long.MAX_VALUE.toString()).forEach { raw ->
             assertThat(parseWholeVnd(raw)).isNull()
         }
+
+        assertThat(parseCurrencyAmount("12.50", "USD")).isEqualTo(Money(1_250L))
+        assertThat(parseCurrencyAmount("12,50", "EUR")).isEqualTo(Money(1_250L))
+        assertThat(parseCurrencyAmount("0.50", "USD")).isEqualTo(Money(50L))
+        assertThat(parseCurrencyAmount("12", "USD")).isEqualTo(Money(1_200L))
+        assertThat(parseCurrencyAmount("1500", "JPY")).isEqualTo(Money(150_000L))
+        listOf("12.505", "0.00", "-1.00", "", "99999999999999999.99").forEach { raw ->
+            assertThat(parseCurrencyAmount(raw, "USD")).isNull()
+        }
+        assertThat(parseCurrencyAmount("12.50", "JPY")).isNull()
     }
 
-    private fun asset(id: Long, name: String, balanceVnd: Long): WalletAssetItem = WalletAssetItem(
+    @Test
+    fun `validateTransfer converts cross-currency transfers and rejects missing rates`() {
+        val fxWallets = listOf(
+            asset(id = 1, name = "USD", balanceVnd = 500, currencyCode = "USD"),
+            asset(id = 2, name = "VND", balanceVnd = 100_000, currencyCode = "VND"),
+        )
+        val rates = mapOf("USD" to BigDecimal("0.00004"))
+
+        val validResult = validateTransfer(
+            fromWalletId = 1,
+            toWalletId = 2,
+            amountInput = "12.50",
+            wallets = fxWallets,
+            rates = rates,
+        )
+        assertThat(validResult).isInstanceOf(TransferValidation.Valid::class.java)
+        val valid = validResult as TransferValidation.Valid
+        assertThat(valid.outgoingAmount).isEqualTo(Money(1_250L))
+        assertThat(valid.incomingAmount).isEqualTo(Money(31_250_000L))
+
+        val missingRate = validateTransfer(
+            fromWalletId = 1,
+            toWalletId = 2,
+            amountInput = "12.50",
+            wallets = fxWallets,
+            rates = null,
+        )
+        assertThat(missingRate).isInstanceOf(TransferValidation.Invalid::class.java)
+        assertThat((missingRate as TransferValidation.Invalid).rateError)
+            .isEqualTo(TransferError.MissingExchangeRate)
+    }
+
+    @Test
+    fun `validateTransfer rejects VIEWER shared wallets on source or target`() {
+        val viewerWallet = asset(
+            id = 1,
+            name = "Ví chung (Xem)",
+            balanceVnd = 500_000,
+            isShared = true,
+            sharedRole = SharedWalletRole.VIEWER,
+        )
+        val editorWallet = asset(
+            id = 2,
+            name = "Ví chung (Sửa)",
+            balanceVnd = 500_000,
+            isShared = true,
+            sharedRole = SharedWalletRole.EDITOR,
+        )
+        val personalWallet = asset(id = 3, name = "Cá nhân", balanceVnd = 500_000)
+        val list = listOf(viewerWallet, editorWallet, personalWallet)
+
+        val fromViewer = validateTransfer(1, 3, "50000", list) as TransferValidation.Invalid
+        assertThat(fromViewer.permissionError).isEqualTo(TransferError.PermissionDenied)
+
+        val toViewer = validateTransfer(3, 1, "50000", list) as TransferValidation.Invalid
+        assertThat(toViewer.permissionError).isEqualTo(TransferError.PermissionDenied)
+
+        val fromEditor = validateTransfer(2, 3, "50000", list)
+        assertThat(fromEditor).isInstanceOf(TransferValidation.Valid::class.java)
+    }
+
+    private fun asset(
+        id: Long,
+        name: String,
+        balanceVnd: Long,
+        currencyCode: String = "VND",
+        isShared: Boolean = false,
+        sharedRole: SharedWalletRole? = null,
+    ): WalletAssetItem = WalletAssetItem(
         wallet = Wallet(
             id = id,
             name = name,
             initialBalance = Money(balanceVnd * 100L),
             iconKey = Wallet.ICON_CASH,
             colorKey = Wallet.COLOR_PRIMARY,
+            currencyCode = currencyCode,
+            isShared = isShared,
+            sharedRole = sharedRole,
         ),
         balance = Money(balanceVnd * 100L),
         monthlyIncome = Money.ZERO,

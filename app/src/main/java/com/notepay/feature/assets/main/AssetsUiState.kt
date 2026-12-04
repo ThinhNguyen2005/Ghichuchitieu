@@ -4,6 +4,7 @@ import androidx.compose.runtime.Immutable
 import com.notepay.domain.model.Wallet
 import com.notepay.domain.money.Money
 import com.notepay.domain.usecase.debt.DebtSummary
+import java.math.BigDecimal
 
 /**
  * Một phân đoạn của thanh phân bổ tài sản trên thẻ Ink.
@@ -50,6 +51,7 @@ data class AssetsUiState(
     val netWorthChangePercentage: Float? = null,
     val debtSummary: DebtSummary? = null,
     val hasForeignCurrency: Boolean = false,
+    val rates: Map<String, BigDecimal>? = null,
     val ratesLastUpdated: String? = null,
     val adjustBalanceWallet: WalletAssetItem? = null,
     val excludedWalletCount: Int = 0,

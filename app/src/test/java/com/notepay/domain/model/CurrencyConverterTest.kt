@@ -4,6 +4,7 @@ import com.google.common.truth.Truth.assertThat
 import org.junit.Test
 import java.math.BigDecimal
 import java.math.RoundingMode
+import kotlin.test.assertFailsWith
 
 class CurrencyConverterTest {
 
@@ -12,6 +13,7 @@ class CurrencyConverterTest {
         "USD" to BigDecimal("0.00004"), // 1 USD = 25,000 VND
         "EUR" to BigDecimal("0.000036"),
         "GBP" to BigDecimal("0.00003"),
+        "JPY" to BigDecimal("0.006"), // 1 JPY = 166.666... VND
     )
 
     @Test
@@ -74,5 +76,63 @@ class CurrencyConverterTest {
         val fallbackVndPerGbp = CurrencyConverter.vndPerUnit("GBP", rates = null)
             .setScale(0, RoundingMode.HALF_UP)
         assertThat(fallbackVndPerGbp).isEqualTo(BigDecimal("32500"))
+    }
+
+    @Test
+    fun `convertToVndCents uses BigDecimal precision and throws ArithmeticException on overflow`() {
+        // $19.99 @ 25,000 VND = 499,750 VND = 49,975,000 cents
+        assertThat(CurrencyConverter.convertToVndCents(1_999L, "USD", sampleRates))
+            .isEqualTo(49_975_000L)
+        // Negative balance preserves sign with exact BigDecimal math
+        assertThat(CurrencyConverter.convertToVndCents(-10_000L, "USD", sampleRates))
+            .isEqualTo(-250_000_000L)
+        // Zero and VND pass through
+        assertThat(CurrencyConverter.convertToVndCents(0L, "USD", sampleRates)).isEqualTo(0L)
+        assertThat(CurrencyConverter.convertToVndCents(123_456L, "VND", sampleRates)).isEqualTo(123_456L)
+
+        assertFailsWith<ArithmeticException> {
+            CurrencyConverter.convertToVndCents(Long.MAX_VALUE, "USD", sampleRates)
+        }
+    }
+
+    @Test
+    fun `formatForeignAmount respects zero-decimal currencies JPY and KRW`() {
+        assertThat(CurrencyConverter.formatForeignAmount(150_000L, "JPY")).isEqualTo("¥1,500")
+        assertThat(CurrencyConverter.formatForeignAmount(12_350L, "JPY")).isEqualTo("¥124")
+        assertThat(CurrencyConverter.formatForeignAmount(500_000L, "KRW")).isEqualTo("₩5,000")
+        assertThat(CurrencyConverter.formatForeignAmount(12_350L, "KRW")).isEqualTo("₩124")
+        assertThat(CurrencyConverter.formatForeignAmount(20_500L, "USD")).isEqualTo("$205")
+        assertThat(CurrencyConverter.formatForeignAmount(20_550L, "USD")).isEqualTo("$205.50")
+    }
+
+    @Test
+    fun `convertCentsBetweenOrNull converts cross pairs strictly and rejects missing or invalid rates`() {
+        // Same currency returns identity
+        assertThat(CurrencyConverter.convertCentsBetweenOrNull(1_250L, "USD", "usd", null))
+            .isEqualTo(1_250L)
+        // Non-positive rejected
+        assertThat(CurrencyConverter.convertCentsBetweenOrNull(0L, "USD", "VND", sampleRates)).isNull()
+        assertThat(CurrencyConverter.convertCentsBetweenOrNull(-100L, "USD", "VND", sampleRates)).isNull()
+        // USD -> VND: $10.00 = 250,000 VND
+        assertThat(CurrencyConverter.convertCentsBetweenOrNull(1_000L, "USD", "VND", sampleRates))
+            .isEqualTo(25_000_000L)
+        // VND -> USD: 1,000,000 VND = $40.00
+        assertThat(CurrencyConverter.convertCentsBetweenOrNull(100_000_000L, "VND", "USD", sampleRates))
+            .isEqualTo(4_000L)
+        // USD -> JPY (zero-decimal): $10.00 -> 250,000 VND -> ¥1,500
+        assertThat(CurrencyConverter.convertCentsBetweenOrNull(1_000L, "USD", "JPY", sampleRates))
+            .isEqualTo(150_000L)
+        // Missing / zero / negative rates return null (no fallback)
+        assertThat(CurrencyConverter.convertCentsBetweenOrNull(1_000L, "USD", "VND", null)).isNull()
+        assertThat(
+            CurrencyConverter.convertCentsBetweenOrNull(1_000L, "USD", "VND", mapOf("USD" to BigDecimal.ZERO)),
+        ).isNull()
+        assertThat(
+            CurrencyConverter.convertCentsBetweenOrNull(1_000L, "USD", "SGD", sampleRates),
+        ).isNull()
+        // Tiny amount that rounds to 0 cents returns null
+        assertThat(CurrencyConverter.convertCentsBetweenOrNull(100L, "VND", "USD", sampleRates)).isNull()
+        // Overflow returns null
+        assertThat(CurrencyConverter.convertCentsBetweenOrNull(Long.MAX_VALUE, "USD", "VND", sampleRates)).isNull()
     }
 }

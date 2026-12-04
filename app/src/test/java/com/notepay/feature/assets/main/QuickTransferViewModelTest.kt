@@ -13,6 +13,7 @@ import com.notepay.domain.model.Wallet
 import com.notepay.domain.money.Money
 import com.notepay.domain.repository.TransactionRepository
 import com.notepay.domain.repository.WalletRepository
+import com.notepay.domain.shared.SharedWalletPermissionDeniedException
 import com.notepay.domain.usecase.TransferBetweenWalletsUseCase
 import io.mockk.coEvery
 import io.mockk.coVerify
@@ -27,6 +28,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Rule
 import org.junit.Test
+import java.math.BigDecimal
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class QuickTransferViewModelTest {
@@ -59,6 +61,7 @@ class QuickTransferViewModelTest {
         transferUseCase: TransferBetweenWalletsUseCase = mockk(relaxed = true),
         walletsFlow: Flow<List<Wallet>> = flowOf(listOf(cashWallet, bankWallet)),
         savedStateHandle: SavedStateHandle = SavedStateHandle(),
+        rates: Map<String, BigDecimal> = emptyMap(),
     ): QuickTransferViewModel {
         val walletRepo = mockk<WalletRepository> {
             every { observeAll() } returns walletsFlow
@@ -67,7 +70,7 @@ class QuickTransferViewModelTest {
             every { observeWalletStats(any(), any()) } returns flowOf(emptyList())
         }
         val ratesRepo = mockk<CurrencyRateRepository> {
-            coEvery { getVndRates() } returns CurrencyRateSnapshot("VND", emptyMap(), "", 0L)
+            coEvery { getVndRates() } returns CurrencyRateSnapshot("VND", rates, "", 0L)
         }
         return QuickTransferViewModel(
             context = context,
@@ -105,7 +108,7 @@ class QuickTransferViewModelTest {
     fun `executeTransfer invokes use case and emits success feedback`() = runTest {
         val transferUseCase = mockk<TransferBetweenWalletsUseCase>()
         coEvery {
-            transferUseCase.invoke(any(), any(), any(), any(), any(), any())
+            transferUseCase.invoke(any(), any(), any(), any(), any(), any(), any(), any())
         } returns Result.success(Unit)
         val viewModel = createViewModel(transferUseCase)
         viewModel.wallets.test {
@@ -131,6 +134,8 @@ class QuickTransferViewModelTest {
                     outgoingNote = any(),
                     incomingNote = any(),
                     occurredAt = any(),
+                    incomingAmount = Money.fromMajorUnit(50_000L),
+                    rates = any(),
                 )
             }
             cancelAndIgnoreRemainingEvents()
@@ -141,7 +146,7 @@ class QuickTransferViewModelTest {
     fun `executeTransfer failure keeps sheet open with Failed submitError`() = runTest {
         val transferUseCase = mockk<TransferBetweenWalletsUseCase>()
         coEvery {
-            transferUseCase.invoke(any(), any(), any(), any(), any(), any())
+            transferUseCase.invoke(any(), any(), any(), any(), any(), any(), any(), any())
         } returns Result.failure(IllegalStateException("db err"))
         val viewModel = createViewModel(transferUseCase)
         viewModel.wallets.test {
@@ -156,6 +161,76 @@ class QuickTransferViewModelTest {
 
             assertThat(viewModel.form.value.isVisible).isTrue()
             assertThat(viewModel.form.value.submitError).isEqualTo(TransferError.Failed)
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun `executeTransfer maps SharedWalletPermissionDeniedException to PermissionDenied`() = runTest {
+        val transferUseCase = mockk<TransferBetweenWalletsUseCase>()
+        coEvery {
+            transferUseCase.invoke(any(), any(), any(), any(), any(), any(), any(), any())
+        } returns Result.failure(SharedWalletPermissionDeniedException())
+        val viewModel = createViewModel(transferUseCase)
+        viewModel.wallets.test {
+            var loaded = awaitItem()
+            while (loaded.isEmpty()) {
+                loaded = awaitItem()
+            }
+            viewModel.open()
+            viewModel.onAmountChanged("25000")
+            viewModel.executeTransfer()
+            runCurrent()
+
+            assertThat(viewModel.form.value.isVisible).isTrue()
+            assertThat(viewModel.form.value.submitError).isEqualTo(TransferError.PermissionDenied)
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun `cross-currency USD input sanitizes decimals, converts incomingAmount, and strips decimals on switch to VND`() = runTest {
+        val usdWallet = cashWallet.copy(id = 1L, name = "USD", currencyCode = "USD")
+        val vndWallet = bankWallet.copy(id = 2L, name = "VND", currencyCode = "VND")
+        val rates = mapOf("USD" to BigDecimal("0.00004"))
+        val transferUseCase = mockk<TransferBetweenWalletsUseCase>()
+        coEvery {
+            transferUseCase.invoke(any(), any(), any(), any(), any(), any(), any(), any())
+        } returns Result.success(Unit)
+        val viewModel = createViewModel(
+            transferUseCase = transferUseCase,
+            walletsFlow = flowOf(listOf(usdWallet, vndWallet)),
+            rates = rates,
+        )
+        viewModel.wallets.test {
+            var loaded = awaitItem()
+            while (loaded.isEmpty()) {
+                loaded = awaitItem()
+            }
+            viewModel.open(fromWalletId = 1L)
+            viewModel.onAmountChanged("12,509")
+            assertThat(viewModel.form.value.amountInput).isEqualTo("12.50")
+
+            viewModel.onFromWalletChanged(2L)
+            assertThat(viewModel.form.value.amountInput).isEqualTo("12")
+
+            viewModel.onFromWalletChanged(1L)
+            viewModel.onAmountChanged("12.50")
+            viewModel.executeTransfer()
+            runCurrent()
+
+            coVerify(exactly = 1) {
+                transferUseCase(
+                    fromWalletId = 1L,
+                    toWalletId = 2L,
+                    amount = Money(1_250L),
+                    outgoingNote = any(),
+                    incomingNote = any(),
+                    occurredAt = any(),
+                    incomingAmount = Money(31_250_000L),
+                    rates = rates,
+                )
+            }
             cancelAndIgnoreRemainingEvents()
         }
     }

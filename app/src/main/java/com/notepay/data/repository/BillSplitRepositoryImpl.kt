@@ -1,5 +1,7 @@
 package com.notepay.data.repository
 
+import androidx.room.withTransaction
+import com.notepay.data.local.NotePayDatabase
 import com.notepay.data.local.dao.BillSplitDao
 import com.notepay.data.mapper.BillSplitMapper
 import com.notepay.di.IoDispatcher
@@ -17,7 +19,8 @@ import javax.inject.Singleton
 class BillSplitRepositoryImpl @Inject constructor(
     private val dao: BillSplitDao,
     private val mapper: BillSplitMapper,
-    @param:IoDispatcher private val dispatcher: CoroutineDispatcher
+    private val database: NotePayDatabase,
+    @param:IoDispatcher private val dispatcher: CoroutineDispatcher,
 ) : BillSplitRepository {
 
     override fun observeAll(): Flow<List<BillSplit>> =
@@ -47,6 +50,33 @@ class BillSplitRepositoryImpl @Inject constructor(
     override suspend fun delete(id: Long) =
         dao.delete(id)
 
-    override suspend fun markAsPaid(id: Long, paidAt: Instant) =
+    override suspend fun markAsPaid(id: Long, paidAt: Instant) {
         dao.markAsPaid(id, paidAt.toEpochMilliseconds())
+    }
+
+    override suspend fun markSplitsPaidAtomically(
+        splitIds: List<Long>,
+        paidAt: Instant,
+        onMarkedPaid: suspend () -> Long,
+    ): Long? {
+        val distinctIds = splitIds.distinct()
+        if (distinctIds.isEmpty()) return null
+        val paidAtMs = paidAt.toEpochMilliseconds()
+        return try {
+            database.withTransaction {
+                var updatedCount = 0
+                for (id in distinctIds) {
+                    updatedCount += dao.markAsPaid(id, paidAtMs)
+                }
+                if (updatedCount != distinctIds.size) {
+                    throw SplitAlreadyPaidException()
+                }
+                onMarkedPaid()
+            }
+        } catch (_: SplitAlreadyPaidException) {
+            null
+        }
+    }
+
+    private class SplitAlreadyPaidException : Exception()
 }

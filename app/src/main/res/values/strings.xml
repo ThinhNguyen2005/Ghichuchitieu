@@ -487,6 +487,8 @@
     <plurals name="notif_debt_bulk_content">
         <item quantity="other">Nhận +%1$s | Xóa gộp %2$d hóa đơn</item>
     </plurals>
+    <string name="notif_debt_repayment_note">%1$s trả nợ (%2$s)</string>
+    <string name="notif_debt_repayment_bulk_note">%1$s trả gộp %2$d khoản (%3$s)</string>
     <string name="notif_budget_exceeded_title">⚠️ Cảnh báo: Vượt hạn mức chi tiêu!</string>
     <string name="notif_budget_warning_title">⚠️ Nhắc nhở: Sắp chạm hạn mức chi tiêu!</string>
     <string name="notif_budget_exceeded_content">Bạn đã tiêu %1$s vượt hạn mức %2$s (%3$d%%)</string>
@@ -709,6 +711,7 @@ Bạn có muốn thêm vào danh sách hóa đơn định kỳ để NotePay t�
     <string name="assets_transfer_note_hint">Nhập lý do chuyển tiền…</string>
     <string name="assets_transfer_confirm_btn">Xác nhận chuyển</string>
     <string name="assets_transfer_need_two_wallets">Cần ít nhất 2 ví để chuyển tiền</string>
+    <string name="assets_transfer_fx_preview">Quy đổi dự kiến: %1$s → %2$s</string>
     <string name="assets_allocation_other">Khác</string>
     <string name="tx_empty_title">Không tìm thấy giao dịch nào</string>
     <string name="tx_empty_subtitle">Hãy thử thay đổi tiêu chí lọc hoặc khoảng thời gian</string>
@@ -1072,6 +1075,8 @@ Bạn có muốn thêm vào danh sách hóa đơn định kỳ để NotePay t�
     <string name="feedback_transfer_invalid_amount">Vui lòng nhập số tiền hợp lệ</string>
     <string name="feedback_transfer_success">Chuyển tiền thành công!</string>
     <string name="feedback_transfer_failed">Không thể chuyển tiền, vui lòng thử lại</string>
+    <string name="feedback_transfer_missing_rate">Chưa có tỷ giá quy đổi hợp lệ giữa hai loại tiền này</string>
+    <string name="feedback_transfer_permission_denied">Bạn chỉ có quyền xem ví chung này và không thể chuyển tiền</string>
     <string name="transfer_note_default">Chuyển tiền nội bộ</string>
     <string name="transfer_note_to">Chuyển đến %1$s: %2$s</string>
     <string name="transfer_note_from">Nhận từ %1$s: %2$s</string>

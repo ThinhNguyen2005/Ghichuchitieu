@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.math.BigDecimal
 import javax.inject.Inject
 
 /**
@@ -45,6 +46,7 @@ class QuickTransferViewModel @Inject constructor(
     internal data class WalletSnapshot(
         val wallets: List<WalletAssetItem> = emptyList(),
         val isLoaded: Boolean = false,
+        val rates: Map<String, BigDecimal>? = null,
     )
 
     internal constructor(
@@ -74,6 +76,7 @@ class QuickTransferViewModel @Inject constructor(
         walletsProvider = { walletSnapshot.value.wallets },
         onFeedback = { _feedback.tryEmit(it) },
         savedStateHandle = savedStateHandle,
+        ratesProvider = { _ratesSnapshot.value?.rates },
     )
 
     val form: StateFlow<TransferFormState> = transferController.form
@@ -96,6 +99,7 @@ class QuickTransferViewModel @Inject constructor(
                     wallets = AssetsPortfolioAggregator
                         .buildWalletItems(allWallets.filterNot { it.isArchived }, statsList, ratesSnapshot?.rates),
                     isLoaded = true,
+                    rates = ratesSnapshot?.rates,
                 )
             }
         }

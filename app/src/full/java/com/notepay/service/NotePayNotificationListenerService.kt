@@ -12,9 +12,12 @@ import com.notepay.data.datastore.BudgetSettingsStore
 import com.notepay.data.datastore.LearnedCaptureDecision
 import com.notepay.data.datastore.NotificationCaptureStore
 import com.notepay.data.datastore.PendingBankNotification
+import com.notepay.core.common.AppLogger
 import com.notepay.di.IoDispatcher
-import com.notepay.domain.money.Money
+import com.notepay.domain.model.BillSplit
+import com.notepay.domain.model.Category
 import com.notepay.domain.model.Transaction
+import com.notepay.domain.model.TransactionNotePolicy
 import com.notepay.domain.model.TransactionType
 import com.notepay.domain.model.Wallet
 import com.notepay.domain.notification.BankNotificationClassifier
@@ -26,7 +29,6 @@ import com.notepay.domain.notification.ParsedNotification
 import com.notepay.domain.repository.WalletRepository
 import com.notepay.domain.usecase.AddTransactionUseCase
 import com.notepay.domain.usecase.SuggestCategoryUseCase
-import com.notepay.core.designsystem.formatter.MoneyFormatter
 import com.notepay.core.common.util.StringUtils
 import com.notepay.core.designsystem.util.localizedName
 import dagger.hilt.android.AndroidEntryPoint
@@ -103,13 +105,15 @@ class NotePayNotificationListenerService : NotificationListenerService() {
         val type: TransactionType,
         val timestamp: Long,
         val transactionId: Long,
-        val packageName: String
+        val packageName: String,
+        val walletId: Long = 0L,
     )
 
     companion object {
         internal const val CHANNEL_ID = "notepay_local_parse"
         internal const val NOTIFICATION_ID = 99
         private const val NOTIFICATION_DEDUP_WINDOW_MILLIS = 2 * 60 * 1000L
+        internal const val TRANSFER_MATCH_WINDOW_MILLIS = 60_000L
 
         @Volatile
         var isConnected = false
@@ -207,7 +211,9 @@ class NotePayNotificationListenerService : NotificationListenerService() {
             }
 
             val currentTime = System.currentTimeMillis()
-            pendingTransferCache.entries.removeIf { currentTime - it.value.timestamp > 60000 }
+            pendingTransferCache.entries.removeIf {
+                currentTime - it.value.timestamp > TRANSFER_MATCH_WINDOW_MILLIS
+            }
 
             if (tryHandleMatchedTransfer(parsed, walletToUse, wallets, currentTime)) return@launch
             if (tryHandleDebtRepayment(parsed, textToParse, walletToUse, packageName, currentTime)) return@launch
@@ -314,46 +320,41 @@ class NotePayNotificationListenerService : NotificationListenerService() {
         wallets: List<Wallet>,
         currentTime: Long,
     ): Boolean {
-        val matchingKey = pendingTransferCache.entries.firstOrNull { (_, p) ->
-            p.amountCents == parsed.amount.amountInCents &&
-                p.type != parsed.type &&
-                p.packageName != parsed.sourcePackage &&
-                (currentTime - p.timestamp) < 60000
+        val matchingKey = pendingTransferCache.entries.firstOrNull { (_, pending) ->
+            isMatchingPendingTransfer(pending, parsed, walletToUse, currentTime)
         }?.key ?: return false
 
         val matchedTransferPending = pendingTransferCache.remove(matchingKey) ?: return false
-        val currentTx = Transaction(
+        val counterTx = Transaction(
             id = 0L,
             amount = parsed.amount,
             type = parsed.type,
-            category = suggestCategoryUseCase.suggest(parsed.note, parsed.type == TransactionType.INCOME),
+            category = Category.OTHER,
             note = parsed.note,
             occurredAt = Clock.System.now(),
             walletId = walletToUse.id,
             isAutoCapture = true,
-            isInternalTransfer = true,
+            isInternalTransfer = false,
+            transferGroupId = null,
         )
-        addTransaction(currentTx)
-
-        val prevTx = transactionRepository.getById(matchingKey)
-        if (prevTx != null) {
-            transactionRepository.upsert(prevTx.copy(isInternalTransfer = true))
+        val linkResult = transactionRepository.linkAsInternalTransferPair(matchingKey, counterTx)
+        if (linkResult.isFailure) {
+            AppLogger.e("NotePayNotif", "Failed to link internal transfer pair", linkResult.exceptionOrNull())
+            return false
         }
         debugLog("Phát hiện chuyển khoản nội bộ thành công!")
 
         val matchedPrimary = KnownBankApps.getPrimaryPackageName(matchedTransferPending.packageName)
         val sourceWallet = wallets.find {
+            matchedTransferPending.walletId != 0L && it.id == matchedTransferPending.walletId
+        } ?: wallets.find {
             KnownBankApps.getPrimaryPackageName(it.linkedPackageName.orEmpty()) == matchedPrimary
         }
         val sourceWalletName = sourceWallet?.name ?: getString(R.string.notif_source_wallet_fallback)
         val fromWallet = if (parsed.type == TransactionType.EXPENSE) walletToUse.name else sourceWalletName
         val toWallet = if (parsed.type == TransactionType.INCOME) walletToUse.name else sourceWalletName
 
-        showInternalTransferNotification(
-            amountCents = parsed.amount.amountInCents,
-            fromWalletName = fromWallet,
-            toWalletName = toWallet,
-        )
+        showInternalTransferNotification(parsed.amount.amountInCents, fromWallet, toWallet)
         return true
     }
 
@@ -366,135 +367,125 @@ class NotePayNotificationListenerService : NotificationListenerService() {
     ): Boolean {
         if (parsed.type != TransactionType.INCOME) return false
         val unpaidSplits = billSplitRepository.observeUnpaid().firstOrNull() ?: emptyList()
+        if (unpaidSplits.isEmpty()) return false
         val cleanText = StringUtils.removeVietnameseAccents(textToParse.orEmpty()).uppercase(Locale.ROOT)
 
         // 1. Khớp mã đối soát đơn lẻ (Case 3)
         val matchingSplit = unpaidSplits.find { split ->
             val cleanSplitMemo = StringUtils.removeVietnameseAccents(split.memoCode).uppercase(Locale.ROOT)
-            cleanText.contains(cleanSplitMemo)
+            cleanSplitMemo.isNotBlank() && cleanText.contains(cleanSplitMemo)
         }
         if (matchingSplit != null) {
-            handleSingleDebtRepayment(matchingSplit, parsed, walletToUse, packageName, currentTime)
-            return true
+            return handleSingleDebtRepayment(matchingSplit, parsed, walletToUse, packageName, currentTime)
         }
 
         // 2. Khớp mã đối soát gộp: NP <TÊN_NGƯỜI_NỢ> (Case 4)
-        val matchedDebtor = unpaidSplits
+        val matchedBulk = unpaidSplits
             .map { it.debtorName }
             .distinct()
-            .firstOrNull { debtor ->
-                val sanitized = debtor.filter { it.isLetterOrDigit() || it.isWhitespace() }.trim().uppercase()
+            .firstNotNullOfOrNull { debtor ->
+                val sanitized = debtor.filter { it.isLetterOrDigit() || it.isWhitespace() }.trim().uppercase(Locale.ROOT)
                 val cleanMemo = StringUtils.removeVietnameseAccents("NP $sanitized").uppercase(Locale.ROOT)
-                cleanText.contains(cleanMemo)
+                if (sanitized.isNotEmpty() && cleanText.contains(cleanMemo)) debtor to cleanMemo else null
             } ?: return false
 
-        handleBulkDebtRepayment(
-            matchedDebtor = matchedDebtor,
-            unpaidSplits = unpaidSplits,
-            parsed = parsed,
-            walletToUse = walletToUse,
-            packageName = packageName,
-            currentTime = currentTime,
+        return handleBulkDebtRepayment(
+            matchedBulk.first, matchedBulk.second, unpaidSplits, parsed, walletToUse, packageName, currentTime,
+        )
+    }
+
+    private suspend fun handleSingleDebtRepayment(
+        matchingSplit: BillSplit,
+        parsed: ParsedNotification,
+        walletToUse: Wallet,
+        packageName: String,
+        currentTime: Long,
+    ): Boolean {
+        if (parsed.amount.amountInCents < matchingSplit.amount.amountInCents) return false
+        debugLog("Matched single debt repayment")
+        val note = TransactionNotePolicy.truncate(
+            getString(R.string.notif_debt_repayment_note, matchingSplit.debtorName, matchingSplit.memoCode),
+        )
+        persistDebtRepayment(
+            listOf(matchingSplit.id), matchingSplit.transactionId, note, parsed, walletToUse, packageName, currentTime,
+        ) ?: return true
+
+        val currentUnpaidSplits = billSplitRepository.observeUnpaid().firstOrNull() ?: emptyList()
+        val debtorRemainingDebt = currentUnpaidSplits
+            .filter { it.debtorName == matchingSplit.debtorName }
+            .sumOf { it.amount.amountInCents }
+
+        showDebtRepaymentSingleNotification(
+            matchingSplit.debtorName, parsed.amount.amountInCents, debtorRemainingDebt, walletToUse.name,
         )
         return true
     }
 
-    private suspend fun handleSingleDebtRepayment(
-        matchingSplit: com.notepay.domain.model.BillSplit,
+    private suspend fun handleBulkDebtRepayment(
+        matchedDebtor: String,
+        bulkMemoCode: String,
+        unpaidSplits: List<BillSplit>,
         parsed: ParsedNotification,
         walletToUse: Wallet,
         packageName: String,
         currentTime: Long,
-    ) {
-        debugLog("Matched single debt repayment")
-        val parentTx = transactionRepository.getById(matchingSplit.transactionId) ?: return
-        val newAmountCents = (parentTx.amount.amountInCents - matchingSplit.amount.amountInCents).coerceAtLeast(0L)
-        val newNote = appendPaidNote(parentTx.note, matchingSplit.debtorName, matchingSplit.amount)
+    ): Boolean {
+        val debtorSplits = unpaidSplits.filter { it.debtorName == matchedDebtor }
+        val expectedTotalCents = debtorSplits.sumOf { it.amount.amountInCents }
+        if (debtorSplits.isEmpty() || parsed.amount.amountInCents < expectedTotalCents) return false
+        debugLog("Matched bulk debt repayment")
+        val note = TransactionNotePolicy.truncate(
+            getString(R.string.notif_debt_repayment_bulk_note, matchedDebtor, debtorSplits.size, bulkMemoCode),
+        )
+        persistDebtRepayment(
+            debtorSplits.map { it.id }, debtorSplits.first().transactionId, note, parsed, walletToUse, packageName, currentTime,
+        ) ?: return true
 
-        val saveResult = try {
-            Result.success(transactionRepository.upsert(parentTx.copy(amount = Money(newAmountCents), note = newNote)))
+        showDebtRepaymentBulkNotification(matchedDebtor, parsed.amount.amountInCents, debtorSplits.size, walletToUse.name)
+        return true
+    }
+
+    private suspend fun persistDebtRepayment(
+        splitIds: List<Long>,
+        parentTransactionId: Long,
+        note: String,
+        parsed: ParsedNotification,
+        walletToUse: Wallet,
+        packageName: String,
+        currentTime: Long,
+    ): Long? {
+        val parentTx = transactionRepository.getById(parentTransactionId)
+        val now = Clock.System.now()
+        val refundTx = Transaction(
+            id = 0L,
+            amount = parsed.amount,
+            type = TransactionType.INCOME,
+            category = parentTx?.category ?: Category.DEFAULT_INCOME,
+            note = note,
+            occurredAt = now,
+            walletId = walletToUse.id,
+            isAutoCapture = true,
+        )
+        val savedTxId = try {
+            billSplitRepository.markSplitsPaidAtomically(splitIds, now) {
+                addTransaction.invokeInTransaction(refundTx)
+            }
         } catch (cancellation: CancellationException) {
             throw cancellation
         } catch (error: Throwable) {
-            Result.failure(error)
-        }
-        if (saveResult.isSuccess) {
-            billSplitRepository.markAsPaid(matchingSplit.id, Clock.System.now())
-            val savedTxId = saveResult.getOrNull() ?: 0L
-            pendingTransferCache[savedTxId] = PendingTransfer(
-                amountCents = parsed.amount.amountInCents,
-                type = parsed.type,
-                timestamp = currentTime,
-                transactionId = savedTxId,
-                packageName = packageName,
-            )
-            val currentUnpaidSplits = billSplitRepository.observeUnpaid().firstOrNull() ?: emptyList()
-            val debtorRemainingDebt = currentUnpaidSplits
-                .filter { it.debtorName == matchingSplit.debtorName }
-                .sumOf { it.amount.amountInCents }
-
-            showDebtRepaymentSingleNotification(
-                debtorName = matchingSplit.debtorName,
-                paidAmountCents = matchingSplit.amount.amountInCents,
-                remainingDebtCents = debtorRemainingDebt,
-                walletName = walletToUse.name,
-            )
-        } else {
-            val errorMsg = saveResult.exceptionOrNull()?.message
-                ?: getString(R.string.error_sqlite_domain)
+            AppLogger.e("NotePayNotif", "Failed to record debt repayment", error)
+            val errorMsg = error.message ?: getString(R.string.error_sqlite_domain)
             showErrorNotification(getString(R.string.error_record_debt_payment), errorMsg)
+            return null
+        } ?: return null
+
+        addTransaction.scheduleSharedSyncIfNeeded(walletToUse)
+        if (savedTxId > 0L) {
+            pendingTransferCache[savedTxId] = PendingTransfer(
+                parsed.amount.amountInCents, parsed.type, currentTime, savedTxId, packageName, walletToUse.id,
+            )
         }
-    }
-
-    private suspend fun handleBulkDebtRepayment(
-        matchedDebtor: String,
-        unpaidSplits: List<com.notepay.domain.model.BillSplit>,
-        parsed: ParsedNotification,
-        walletToUse: Wallet,
-        packageName: String,
-        currentTime: Long,
-    ) {
-        val debtorSplits = unpaidSplits.filter { it.debtorName == matchedDebtor }
-        debugLog("Matched bulk debt repayment")
-
-        debtorSplits.groupBy { it.transactionId }.forEach { (transactionId, splits) ->
-            splits.forEach { split ->
-                billSplitRepository.markAsPaid(split.id, Clock.System.now())
-            }
-            val parentTx = transactionRepository.getById(transactionId)
-            if (parentTx != null) {
-                var currentAmountCents = parentTx.amount.amountInCents
-                var currentNote = parentTx.note
-                splits.forEach { split ->
-                    currentAmountCents = (currentAmountCents - split.amount.amountInCents).coerceAtLeast(0L)
-                    currentNote = appendPaidNote(currentNote, matchedDebtor, split.amount)
-                }
-                transactionRepository.upsert(parentTx.copy(amount = Money(currentAmountCents), note = currentNote))
-            }
-        }
-
-        pendingTransferCache[currentTime] = PendingTransfer(
-            amountCents = parsed.amount.amountInCents,
-            type = parsed.type,
-            timestamp = currentTime,
-            transactionId = 0L,
-            packageName = packageName,
-        )
-        showDebtRepaymentBulkNotification(
-            debtorName = matchedDebtor,
-            totalAmountCents = debtorSplits.sumOf { it.amount.amountInCents },
-            billCount = debtorSplits.size,
-            walletName = walletToUse.name,
-        )
-    }
-
-    private fun appendPaidNote(existingNote: String, debtorName: String, amount: Money): String {
-        val paidNote = "$debtorName trả ${MoneyFormatter.format(amount)}"
-        return if (existingNote.contains(" trả ")) {
-            "$existingNote, $paidNote"
-        } else {
-            "$existingNote ($paidNote)"
-        }.take(Transaction.MAX_NOTE_LENGTH)
+        return savedTxId
     }
 
     private suspend fun saveStandardAutoTransaction(
@@ -524,13 +515,16 @@ class NotePayNotificationListenerService : NotificationListenerService() {
         if (result.isSuccess) {
             val savedTxId = result.getOrNull() ?: 0L
             debugLog("Transaction saved")
-            pendingTransferCache[savedTxId] = PendingTransfer(
-                amountCents = parsed.amount.amountInCents,
-                type = parsed.type,
-                timestamp = currentTime,
-                transactionId = savedTxId,
-                packageName = packageName,
-            )
+            if (savedTxId > 0L) {
+                pendingTransferCache[savedTxId] = PendingTransfer(
+                    amountCents = parsed.amount.amountInCents,
+                    type = parsed.type,
+                    timestamp = currentTime,
+                    transactionId = savedTxId,
+                    packageName = packageName,
+                    walletId = walletToUse.id,
+                )
+            }
 
             if (parsed.type == TransactionType.INCOME) {
                 showIncomeNotification(
@@ -655,5 +649,18 @@ class NotePayNotificationListenerService : NotificationListenerService() {
             )
         }
     }
+}
+
+private fun isMatchingPendingTransfer(
+    pending: NotePayNotificationListenerService.PendingTransfer,
+    parsed: ParsedNotification,
+    walletToUse: Wallet,
+    currentTime: Long,
+): Boolean {
+    if (pending.amountCents != parsed.amount.amountInCents) return false
+    if (pending.type == parsed.type) return false
+    if (pending.packageName == parsed.sourcePackage) return false
+    if (pending.walletId != 0L && pending.walletId == walletToUse.id) return false
+    return (currentTime - pending.timestamp) < NotePayNotificationListenerService.TRANSFER_MATCH_WINDOW_MILLIS
 }
 
