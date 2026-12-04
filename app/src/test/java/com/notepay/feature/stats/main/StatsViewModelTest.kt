@@ -113,7 +113,10 @@ class StatsViewModelTest {
 
             vm.selectRange(StatsRange.WEEK)
             var weekState = awaitItem()
-            while (weekState.currentPeriod?.range != StatsRange.WEEK) {
+            while (
+                weekState.currentPeriod?.range != StatsRange.WEEK ||
+                weekState.selectedCategory != null
+            ) {
                 weekState = awaitItem()
             }
             assertThat(weekState.periodExpenseBars).hasSize(7)
