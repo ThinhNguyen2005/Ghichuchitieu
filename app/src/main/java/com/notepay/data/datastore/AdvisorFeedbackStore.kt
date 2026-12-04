@@ -45,4 +45,15 @@ class AdvisorFeedbackStore @Inject constructor(
             preferences[intPreferencesKey(adviceId)] = score
         }
     }
+
+    suspend fun replaceAll(feedbacks: Map<String, Int>) {
+        dataStore.edit { preferences ->
+            preferences.clear()
+            feedbacks.forEach { (adviceId, score) ->
+                if (adviceId.isNotBlank()) {
+                    preferences[intPreferencesKey(adviceId)] = score
+                }
+            }
+        }
+    }
 }

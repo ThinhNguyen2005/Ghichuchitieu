@@ -38,7 +38,6 @@ import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material.icons.rounded.AddCard
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -97,7 +96,6 @@ import com.notepay.core.navigation.rememberMainTabBottomClearance
 import com.notepay.core.navigation.shakeOnError
 import com.notepay.domain.model.CurrencyConverter
 import com.notepay.domain.money.CurrencyAmountParser
-import com.notepay.feature.assets.export.ExportReportBottomSheet
 import com.notepay.feature.assets.main.component.AssetsInkHeroCard
 import com.notepay.feature.assets.main.component.WalletAssetCard
 import com.notepay.feature.assets.main.sheet.TransferBottomSheet
@@ -130,7 +128,6 @@ fun AssetsScreen(
     val bottomClearance = rememberMainTabBottomClearance(LocalWindowLayout.current.usesNavigationRail)
 
     var isArchivedExpanded by remember { mutableStateOf(false) }
-    var isExportSheetVisible by remember { mutableStateOf(false) }
     var showSharedWalletHub by remember { mutableStateOf(false) }
 
     LaunchedEffect(viewModel) {
@@ -231,56 +228,17 @@ fun AssetsScreen(
                             NotePayStaggeredEntrance(index = 0) {
                                 Column {
                                     Spacer(modifier = Modifier.windowInsetsPadding(WindowInsets.statusBars))
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Text(
-                                            text = stringResource(R.string.nav_assets),
-                                            style = AppTheme.typography.displaySerif,
-                                            color = AppTheme.colors.textPrimary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .semantics { heading() }
-                                                .padding(vertical = 4.dp),
-                                        )
-                                        Spacer(Modifier.width(AppTheme.dimensions.spaceSmall))
-                                        Surface(
-                                            onClick = { isExportSheetVisible = true },
-                                            shape = AppTheme.shapes.capsule,
-                                            color = AppTheme.colors.surface.copy(
-                                                alpha = if (AppTheme.colors.isLight) 0.92f else 0.86f,
-                                            ),
-                                            border = BorderStroke(0.5.dp, AppTheme.colors.hairline),
-                                            modifier = Modifier
-                                                .defaultMinSize(minHeight = 48.dp)
-                                                .iosCardShadow(shape = AppTheme.shapes.capsule, elevated = false),
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.FileDownload,
-                                                    contentDescription = null,
-                                                    tint = AppTheme.colors.textPrimary,
-                                                    modifier = Modifier.size(18.dp),
-                                                )
-                                                Text(
-                                                    text = stringResource(R.string.export_report_button),
-                                                    style = AppTheme.typography.labelLarge,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = AppTheme.colors.textPrimary,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
-                                            }
-                                        }
-                                    }
+                                    Text(
+                                        text = stringResource(R.string.nav_assets),
+                                        style = AppTheme.typography.displaySerif,
+                                        color = AppTheme.colors.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .semantics { heading() }
+                                            .padding(vertical = 4.dp),
+                                    )
                                     Spacer(modifier = Modifier.height(12.dp))
                                     AssetsInkHeroCard(
                                         totalNetWorth = state.totalNetWorth,
@@ -523,13 +481,6 @@ fun AssetsScreen(
                 onConfirm = { newBalanceCents ->
                     viewModel.submitAdjustBalance(target.wallet.id, newBalanceCents)
                 },
-            )
-        }
-
-        if (isExportSheetVisible) {
-            ExportReportBottomSheet(
-                onDismiss = { isExportSheetVisible = false },
-                onFeedback = onFeedback,
             )
         }
 

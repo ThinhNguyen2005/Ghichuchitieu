@@ -1,31 +1,32 @@
 package com.notepay.feature.backup
 
-import com.notepay.core.designsystem.theme.AppTheme
-
 import android.content.ClipData
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.rounded.Backup
+import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -33,34 +34,40 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.notepay.R
+import com.notepay.core.designsystem.component.effect.AppAtmosphericBackground
+import com.notepay.core.designsystem.component.effect.iosCardShadow
 import com.notepay.core.designsystem.feedback.FeedbackSnackbarHost
 import com.notepay.core.designsystem.feedback.FeedbackType
 import com.notepay.core.designsystem.feedback.NotePayStatusBanner
 import com.notepay.core.designsystem.feedback.UiFeedback
 import com.notepay.core.designsystem.feedback.showFeedback
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalContext
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.notepay.feature.auth.main.AuthViewModel
+import com.notepay.core.designsystem.theme.AppTheme
+import com.notepay.feature.assets.export.ExportReportBottomSheet
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -70,27 +77,24 @@ import java.util.Locale
 fun BackupRestoreScreen(
     onBack: () -> Unit,
     viewModel: BackupRestoreViewModel = hiltViewModel(),
-    authViewModel: AuthViewModel = hiltViewModel(),
 ) {
     val context = LocalContext.current
     val state by viewModel.state.collectAsStateWithLifecycle()
-    val authState by authViewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val shareBackupLabel = stringResource(R.string.backup_share_action)
     val shareTitle = stringResource(R.string.export_share_chooser_title)
     var showConfirmDialog by remember { mutableStateOf(false) }
     var pendingImportUri by remember { mutableStateOf<Uri?>(null) }
+    var isExportReportSheetVisible by rememberSaveable { mutableStateOf(false) }
 
-    // Export launcher
     val exportLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("application/json")
+        contract = ActivityResultContracts.CreateDocument("application/json"),
     ) { uri: Uri? ->
         uri?.let { viewModel.exportToFile(it) }
     }
 
-    // Import launcher
     val importLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
+        contract = ActivityResultContracts.OpenDocument(),
     ) { uri: Uri? ->
         uri?.let {
             pendingImportUri = it
@@ -130,103 +134,160 @@ fun BackupRestoreScreen(
         }
     }
 
-    LaunchedEffect(authViewModel) {
-        authViewModel.feedback.collect { feedback: UiFeedback ->
-            snackbarHostState.showFeedback(feedback)
-        }
-    }
-
-    // Confirm import dialog
     if (showConfirmDialog) {
-        AlertDialog(
-            onDismissRequest = { showConfirmDialog = false },
-            title = { Text(stringResource(R.string.backup_restore_confirm_title)) },
-            text = { Text(stringResource(R.string.backup_restore_confirm_message)) },
-            confirmButton = {
-                TextButton(onClick = {
-                    showConfirmDialog = false
-                    pendingImportUri?.let { viewModel.importFromFile(it) }
-                }) {
-                    Text(stringResource(R.string.backup_restore_action), color = MaterialTheme.colorScheme.error)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showConfirmDialog = false }) {
-                    Text(stringResource(R.string.action_cancel))
-                }
+        BackupRestoreConfirmDialog(
+            onDismiss = { showConfirmDialog = false },
+            onConfirm = {
+                showConfirmDialog = false
+                pendingImportUri?.let { viewModel.importFromFile(it) }
             },
         )
     }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text(stringResource(R.string.settings_backup_restore_title)) },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back))
-                    }
-                },
-            )
-        },
-        snackbarHost = { FeedbackSnackbarHost(snackbarHostState) },
-    ) { padding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            NotePayStatusBanner(
-                visible = state.isExporting,
-                message = stringResource(R.string.backup_pending_export_banner),
-                type = FeedbackType.Pending,
-            )
-            NotePayStatusBanner(
-                visible = state.isImporting,
-                message = stringResource(R.string.backup_pending_import_banner),
-                type = FeedbackType.Pending,
-            )
+    Box(modifier = Modifier.fillMaxSize()) {
+        AppAtmosphericBackground(
+            modifier = Modifier.matchParentSize(),
+            forceSoftBlurOnPhoto = true,
+        )
 
-            // Section: Sao lưu
-            BackupCard(
-                icon = Icons.Rounded.Backup,
-                title = stringResource(R.string.backup_export_title),
-                description = stringResource(R.string.backup_export_description),
-                color = MaterialTheme.colorScheme.primary,
-                isLoading = state.isExporting,
-                onClick = {
-                    val dateFormat = SimpleDateFormat("yyyyMMdd_HHmm", Locale.getDefault())
-                    val fileName = "NotePay_Backup_${dateFormat.format(Date())}.json"
-                    exportLauncher.launch(fileName)
-                },
-            )
+        Scaffold(
+            containerColor = Color.Transparent,
+            topBar = {
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
+                    title = {
+                        Text(
+                            text = stringResource(R.string.settings_backup_restore_title),
+                            style = AppTheme.typography.displaySerif,
+                            color = AppTheme.colors.textPrimary,
+                        )
+                    },
+                    navigationIcon = {
+                        IconButton(onClick = onBack) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = stringResource(R.string.action_back),
+                                tint = AppTheme.colors.textPrimary,
+                            )
+                        }
+                    },
+                )
+            },
+            snackbarHost = { FeedbackSnackbarHost(snackbarHostState) },
+        ) { padding ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding)
+                    .navigationBarsPadding()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                NotePayStatusBanner(
+                    visible = state.isExporting,
+                    message = stringResource(R.string.backup_pending_export_banner),
+                    type = FeedbackType.Pending,
+                )
+                NotePayStatusBanner(
+                    visible = state.isImporting,
+                    message = stringResource(R.string.backup_pending_import_banner),
+                    type = FeedbackType.Pending,
+                )
 
-            // Section: Khôi phục
-            BackupCard(
-                icon = Icons.Rounded.Restore,
-                title = stringResource(R.string.backup_import_title),
-                description = stringResource(R.string.backup_import_description),
-                color = MaterialTheme.colorScheme.error,
-                isLoading = state.isImporting,
-                onClick = {
-                    importLauncher.launch(arrayOf("application/json"))
-                },
-            )
+                BackupSectionTitle(text = stringResource(R.string.backup_section_all_data))
 
-            // Last backup info
-            if (state.lastBackupDate != null) {
+                BackupCard(
+                    icon = Icons.Rounded.Backup,
+                    title = stringResource(R.string.backup_export_title),
+                    description = stringResource(R.string.backup_export_description),
+                    color = MaterialTheme.colorScheme.primary,
+                    isLoading = state.isExporting,
+                    onClick = {
+                        val dateFormat = SimpleDateFormat("yyyyMMdd_HHmm", Locale.getDefault())
+                        exportLauncher.launch("NotePay_Backup_${dateFormat.format(Date())}.json")
+                    },
+                )
+
+                BackupCard(
+                    icon = Icons.Rounded.Restore,
+                    title = stringResource(R.string.backup_import_title),
+                    description = stringResource(R.string.backup_import_description),
+                    color = MaterialTheme.colorScheme.error,
+                    isLoading = state.isImporting,
+                    onClick = {
+                        importLauncher.launch(
+                            arrayOf("application/json", "text/plain", "application/octet-stream"),
+                        )
+                    },
+                )
+
+                if (state.lastBackupDate != null) {
+                    Text(
+                        text = stringResource(R.string.backup_last_backup_format, state.lastBackupDate.orEmpty()),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = AppTheme.colors.textSecondary,
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                    )
+                }
+
                 Spacer(Modifier.height(8.dp))
-                Text(
-                    text = stringResource(R.string.backup_last_backup_format, state.lastBackupDate.orEmpty()),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+
+                BackupSectionTitle(text = stringResource(R.string.backup_section_report_export))
+
+                BackupCard(
+                    icon = Icons.Rounded.FileDownload,
+                    title = stringResource(R.string.backup_export_report_title),
+                    description = stringResource(R.string.backup_export_report_description),
+                    color = MaterialTheme.colorScheme.secondary,
+                    isLoading = false,
+                    onClick = { isExportReportSheetVisible = true },
                 )
             }
         }
     }
+
+    if (isExportReportSheetVisible) {
+        ExportReportBottomSheet(
+            onDismiss = { isExportReportSheetVisible = false },
+            onFeedback = { feedback -> snackbarHostState.showFeedback(feedback) },
+        )
+    }
+}
+
+@Composable
+private fun BackupSectionTitle(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.titleSmall,
+        fontWeight = FontWeight.Bold,
+        color = AppTheme.colors.textSecondary,
+        modifier = Modifier
+            .padding(horizontal = 4.dp, vertical = 2.dp)
+            .semantics { heading() },
+    )
+}
+
+@Composable
+private fun BackupRestoreConfirmDialog(
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.backup_restore_confirm_title)) },
+        text = { Text(stringResource(R.string.backup_restore_confirm_message)) },
+        confirmButton = {
+            TextButton(onClick = onConfirm) {
+                Text(stringResource(R.string.backup_restore_action), color = MaterialTheme.colorScheme.error)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.action_cancel))
+            }
+        },
+    )
 }
 
 @Composable
@@ -238,14 +299,16 @@ private fun BackupCard(
     isLoading: Boolean,
     onClick: () -> Unit,
 ) {
-    Card(
+    Surface(
+        onClick = onClick,
+        enabled = !isLoading,
+        shape = AppTheme.shapes.corner20,
+        color = AppTheme.colors.surface,
+        border = BorderStroke(0.5.dp, AppTheme.colors.hairline),
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(enabled = !isLoading) { onClick() },
-        shape = AppTheme.shapes.corner16,
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainer,
-        ),
+            .defaultMinSize(minHeight = 48.dp)
+            .iosCardShadow(shape = AppTheme.shapes.corner20, elevated = false),
     ) {
         Row(
             modifier = Modifier.padding(20.dp),
@@ -271,13 +334,13 @@ private fun BackupCard(
                     text = title,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface,
+                    color = AppTheme.colors.textPrimary,
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(
                     text = description,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = AppTheme.colors.textSecondary,
                     lineHeight = MaterialTheme.typography.bodySmall.lineHeight * 1.15,
                 )
             }

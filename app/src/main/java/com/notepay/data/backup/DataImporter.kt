@@ -2,11 +2,8 @@ package com.notepay.data.backup
 
 import android.content.Context
 import android.net.Uri
-import androidx.core.content.edit
 import androidx.room.withTransaction
 import com.notepay.R
-import com.notepay.data.datastore.AppSettingsDataStore
-import com.notepay.data.datastore.BudgetSettingsStore
 import com.notepay.data.local.NotePayDatabase
 import com.notepay.data.local.entity.BillSplitEntity
 import com.notepay.data.local.entity.DebtEntity
@@ -31,8 +28,7 @@ import javax.inject.Singleton
 class DataImporter @Inject constructor(
     private val database: NotePayDatabase,
     private val categoryRepository: CategoryRepositoryImpl,
-    private val budgetSettingsStore: BudgetSettingsStore,
-    private val appSettingsDataStore: AppSettingsDataStore,
+    private val preferencesStore: BackupPreferencesStore,
     @param:ApplicationContext private val context: Context,
 ) {
     suspend fun readFromFile(uri: Uri): String {
@@ -77,7 +73,7 @@ class DataImporter @Inject constructor(
         categoryRepository.replaceCustomCategories(customCategories)
 
         if (data.has("preferences")) {
-            importPreferences(data.getJSONObject("preferences"))
+            preferencesStore.importPreferences(data.getJSONObject("preferences"))
         }
     }
 
@@ -349,24 +345,6 @@ class DataImporter @Inject constructor(
             context.getString(R.string.backup_duplicate_custom_categories)
         }
         return categories
-    }
-
-    private suspend fun importPreferences(prefsObj: JSONObject) {
-        appSettingsDataStore.setThemeColor(prefsObj.optString("themeColor", "green"))
-        if (prefsObj.has("monthlyBudgetCents")) {
-            budgetSettingsStore.setMonthlyBudget(prefsObj.optLong("monthlyBudgetCents", 0L).coerceAtLeast(0L))
-        }
-
-        if (prefsObj.has("categoryHabits")) {
-            val habitsObj = prefsObj.getJSONObject("categoryHabits")
-            val habitsPrefs = context.getSharedPreferences("notepay_category_habits", Context.MODE_PRIVATE)
-            habitsPrefs.edit(commit = true) {
-                clear()
-                for (key in habitsObj.keys()) {
-                    putInt(key, habitsObj.getInt(key))
-                }
-            }
-        }
     }
 
     private companion object {

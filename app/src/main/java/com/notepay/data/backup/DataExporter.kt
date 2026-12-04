@@ -3,9 +3,6 @@ package com.notepay.data.backup
 import android.content.Context
 import android.net.Uri
 import com.notepay.R
-import com.notepay.data.datastore.AppSettingsDataStore
-import com.notepay.data.datastore.BudgetSettings
-import com.notepay.data.datastore.BudgetSettingsStore
 import com.notepay.data.local.NotePayDatabase
 import com.notepay.data.local.entity.BillSplitEntity
 import com.notepay.data.local.entity.DebtEntity
@@ -15,8 +12,6 @@ import com.notepay.data.local.entity.TransactionEntity
 import com.notepay.data.local.entity.WalletEntity
 import com.notepay.data.repository.CategoryRepositoryImpl
 import dagger.hilt.android.qualifiers.ApplicationContext
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.flow.first
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
@@ -32,8 +27,7 @@ import javax.inject.Singleton
 class DataExporter @Inject constructor(
     private val database: NotePayDatabase,
     private val categoryRepository: CategoryRepositoryImpl,
-    private val budgetSettingsStore: BudgetSettingsStore,
-    private val appSettingsDataStore: AppSettingsDataStore,
+    private val preferencesStore: BackupPreferencesStore,
     @param:ApplicationContext private val context: Context,
 ) {
     suspend fun exportToJson(): String {
@@ -44,29 +38,7 @@ class DataExporter @Inject constructor(
         val debts = database.debtDao().getAllDebts()
         val debtPayments = database.debtDao().getAllPayments()
         val categories = categoryRepository.getCategories().filter { it.isCustom }
-
-        val themeColor = try {
-            appSettingsDataStore.themeColor.first()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            "green"
-        }
-
-        val habitsPrefs = context.getSharedPreferences("notepay_category_habits", Context.MODE_PRIVATE)
-        val habits = buildMap {
-            for ((k, v) in habitsPrefs.all) {
-                if (v is Int) put(k, v)
-            }
-        }
-
-        val budgetSettings = try {
-            budgetSettingsStore.settings.first()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            BudgetSettings()
-        }
+        val preferences = preferencesStore.exportPreferences()
 
         val dateFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
             timeZone = TimeZone.getTimeZone("UTC")
@@ -83,12 +55,7 @@ class DataExporter @Inject constructor(
                 customCategories = categories.map {
                     CustomCategoryDto(it.id, it.displayName, it.colorArgb, it.iconId, it.isIncome)
                 },
-                preferences = BackupPreferences(
-                    themeColor = themeColor,
-                    themeCustomColor = "#1B7F4F",
-                    monthlyBudgetCents = budgetSettings.monthlyBudgetCents,
-                    categoryHabits = habits,
-                ),
+                preferences = preferences,
             ),
         )
         return backupToJson(backup)
@@ -109,7 +76,7 @@ class DataExporter @Inject constructor(
             put("debts", serializeDebts(backup.data.debts))
             put("debtPayments", serializeDebtPayments(backup.data.debtPayments))
             put("customCategories", serializeCategories(backup.data.customCategories))
-            put("preferences", serializePreferences(backup.data.preferences))
+            put("preferences", preferencesStore.serializePreferences(backup.data.preferences))
         }
         return JSONObject().apply {
             put("version", backup.version)
@@ -237,16 +204,5 @@ class DataExporter @Inject constructor(
                 put("isIncome", c.isIncome)
             })
         }
-    }
-
-    private fun serializePreferences(preferences: BackupPreferences): JSONObject = JSONObject().apply {
-        put("themeColor", preferences.themeColor)
-        put("themeCustomColor", preferences.themeCustomColor)
-        put("monthlyBudgetCents", preferences.monthlyBudgetCents)
-        val habitsObj = JSONObject()
-        for ((k, v) in preferences.categoryHabits) {
-            habitsObj.put(k, v)
-        }
-        put("categoryHabits", habitsObj)
     }
 }

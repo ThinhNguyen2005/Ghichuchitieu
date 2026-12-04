@@ -166,6 +166,7 @@ fun ExportReportBottomSheet(
             ) {
                 ExportDatePreset.entries.forEach { preset ->
                     val labelRes = when (preset) {
+                        ExportDatePreset.ALL_TIME -> R.string.export_preset_all_time
                         ExportDatePreset.THIS_MONTH -> R.string.export_preset_month
                         ExportDatePreset.THIS_QUARTER -> R.string.export_preset_quarter
                         ExportDatePreset.THIS_YEAR -> R.string.export_preset_year

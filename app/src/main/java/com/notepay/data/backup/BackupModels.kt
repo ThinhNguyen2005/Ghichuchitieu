@@ -1,5 +1,6 @@
 package com.notepay.data.backup
 
+import com.notepay.data.datastore.AiSettingsDataStore
 import com.notepay.data.local.entity.BillSplitEntity
 import com.notepay.data.local.entity.DebtEntity
 import com.notepay.data.local.entity.DebtPaymentEntity
@@ -33,14 +34,40 @@ data class CustomCategoryDto(
     val isIncome: Boolean,
 )
 
-data class BackupPreferences(
-    val themeColor: String,
-    val themeCustomColor: String,
-    val monthlyBudgetCents: Long = 0L,
-    val autoCaptureEnabled: Boolean = false,
-    val enabledPackages: Set<String> = emptySet(),
-    val customBankApps: Set<String> = emptySet(),
-    val categoryHabits: Map<String, Int> = emptyMap(),
+data class AutoCaptureBackupData(
+    val autoCaptureEnabled: Boolean,
+    val enabledPackages: Set<String>,
 )
 
-const val BACKUP_VERSION = 2
+data class BackupPreferences(
+    val themeColor: String,
+    val themeCustomColor: String = "#1B7F4F",
+    val themeMode: String = "system",
+    val currencyCode: String = "VND",
+    val currencySymbolPosition: String = "after",
+    val currencyThousandSeparator: String = "dot",
+    val appLanguage: String = "system",
+    val liquidGlassEnabled: Boolean? = null,
+    val hapticFeedbackEnabled: Boolean = true,
+    val dailyReminderEnabled: Boolean = true,
+    val reminderHour: Int = 20,
+    val reminderMinute: Int = 30,
+    val budgetAlertsEnabled: Boolean = true,
+    val weeklyDigestEnabled: Boolean = true,
+    val homeBackgroundPreset: String = "warm_silk",
+    val homeBackgroundBlurEnabled: Boolean = false,
+    val homeSmartTipsDismissed: Boolean = false,
+    val homeBalanceHidden: Boolean = false,
+    val monthlyBudgetCents: Long = 0L,
+    val cloudAiEnabled: Boolean = true,
+    val cloudModelName: String = AiSettingsDataStore.DEFAULT_MODEL,
+    val smartReceiptAiEnabled: Boolean = false,
+    val autoCaptureEnabled: Boolean? = null,
+    val enabledPackages: Set<String>? = null,
+    val categoryHabits: Map<String, Int> = emptyMap(),
+    val categoryHabitStrings: Map<String, String> = emptyMap(),
+    val categoryHabitStringSets: Map<String, Set<String>> = emptyMap(),
+    val advisorFeedbacks: Map<String, Int> = emptyMap(),
+)
+
+const val BACKUP_VERSION = 3

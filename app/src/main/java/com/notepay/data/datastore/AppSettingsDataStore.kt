@@ -326,4 +326,96 @@ class AppSettingsDataStore internal constructor(
             preferences[KEY_HOME_BALANCE_HIDDEN] = hidden
         }
     }
+
+    suspend fun readBackupSnapshot(): AppSettingsBackupSnapshot {
+        val prefs = dataStore.data.first()
+        val storedPreset = prefs[KEY_HOME_BACKGROUND_PRESET] ?: "warm_silk"
+        return AppSettingsBackupSnapshot(
+            themeColor = prefs[KEY_THEME_COLOR] ?: "sand",
+            themeMode = prefs[KEY_THEME_MODE] ?: "system",
+            currencyCode = prefs[KEY_CURRENCY_CODE] ?: "VND",
+            currencySymbolPosition = prefs[KEY_CURRENCY_SYMBOL_POSITION] ?: "after",
+            currencyThousandSeparator = prefs[KEY_CURRENCY_THOUSAND_SEPARATOR] ?: "dot",
+            appLanguage = prefs[KEY_APP_LANGUAGE] ?: "system",
+            liquidGlassEnabled = prefs[KEY_LIQUID_GLASS_ENABLED] ?: OsCompatHelper.supportsLiquidGlass(),
+            hapticFeedbackEnabled = prefs[KEY_HAPTIC_FEEDBACK_ENABLED] ?: true,
+            dailyReminderEnabled = prefs[KEY_DAILY_REMINDER_ENABLED] ?: true,
+            reminderHour = prefs[KEY_DAILY_REMINDER_HOUR] ?: 20,
+            reminderMinute = prefs[KEY_DAILY_REMINDER_MINUTE] ?: 30,
+            budgetAlertsEnabled = prefs[KEY_BUDGET_ALERTS_ENABLED] ?: true,
+            weeklyDigestEnabled = prefs[KEY_WEEKLY_DIGEST_ENABLED] ?: true,
+            // Custom photo paths point to device-local private storage and cannot transfer across devices.
+            homeBackgroundPreset = if (storedPreset == "custom") "warm_silk" else storedPreset,
+            homeBackgroundBlurEnabled = prefs[KEY_HOME_BACKGROUND_BLUR_ENABLED] ?: false,
+            homeSmartTipsDismissed = prefs[KEY_HOME_SMART_TIPS_DISMISSED] ?: false,
+            homeBalanceHidden = prefs[KEY_HOME_BALANCE_HIDDEN] ?: false,
+        )
+    }
+
+    suspend fun restoreBackupSnapshot(patch: AppSettingsBackupPatch) {
+        dataStore.edit { prefs ->
+            patch.themeColor?.let { prefs[KEY_THEME_COLOR] = it }
+            patch.themeMode?.let { prefs[KEY_THEME_MODE] = it }
+            patch.currencyCode?.let { prefs[KEY_CURRENCY_CODE] = it }
+            patch.currencySymbolPosition?.let { prefs[KEY_CURRENCY_SYMBOL_POSITION] = it }
+            patch.currencyThousandSeparator?.let { prefs[KEY_CURRENCY_THOUSAND_SEPARATOR] = it }
+            patch.appLanguage?.let { prefs[KEY_APP_LANGUAGE] = it }
+            patch.liquidGlassEnabled?.let { prefs[KEY_LIQUID_GLASS_ENABLED] = it }
+            patch.hapticFeedbackEnabled?.let { prefs[KEY_HAPTIC_FEEDBACK_ENABLED] = it }
+            patch.dailyReminderEnabled?.let { prefs[KEY_DAILY_REMINDER_ENABLED] = it }
+            patch.reminderHour?.let { prefs[KEY_DAILY_REMINDER_HOUR] = it }
+            patch.reminderMinute?.let { prefs[KEY_DAILY_REMINDER_MINUTE] = it }
+            patch.budgetAlertsEnabled?.let { prefs[KEY_BUDGET_ALERTS_ENABLED] = it }
+            patch.weeklyDigestEnabled?.let { prefs[KEY_WEEKLY_DIGEST_ENABLED] = it }
+            patch.homeBackgroundPreset?.let { preset ->
+                prefs[KEY_HOME_BACKGROUND_PRESET] = preset
+                if (preset != "custom") {
+                    prefs.remove(KEY_HOME_BACKGROUND_IMAGE_PATH)
+                }
+            }
+            patch.homeBackgroundBlurEnabled?.let { prefs[KEY_HOME_BACKGROUND_BLUR_ENABLED] = it }
+            patch.homeSmartTipsDismissed?.let { prefs[KEY_HOME_SMART_TIPS_DISMISSED] = it }
+            patch.homeBalanceHidden?.let { prefs[KEY_HOME_BALANCE_HIDDEN] = it }
+        }
+    }
 }
+
+data class AppSettingsBackupSnapshot(
+    val themeColor: String,
+    val themeMode: String,
+    val currencyCode: String,
+    val currencySymbolPosition: String,
+    val currencyThousandSeparator: String,
+    val appLanguage: String,
+    val liquidGlassEnabled: Boolean,
+    val hapticFeedbackEnabled: Boolean,
+    val dailyReminderEnabled: Boolean,
+    val reminderHour: Int,
+    val reminderMinute: Int,
+    val budgetAlertsEnabled: Boolean,
+    val weeklyDigestEnabled: Boolean,
+    val homeBackgroundPreset: String,
+    val homeBackgroundBlurEnabled: Boolean,
+    val homeSmartTipsDismissed: Boolean,
+    val homeBalanceHidden: Boolean,
+)
+
+data class AppSettingsBackupPatch(
+    val themeColor: String? = null,
+    val themeMode: String? = null,
+    val currencyCode: String? = null,
+    val currencySymbolPosition: String? = null,
+    val currencyThousandSeparator: String? = null,
+    val appLanguage: String? = null,
+    val liquidGlassEnabled: Boolean? = null,
+    val hapticFeedbackEnabled: Boolean? = null,
+    val dailyReminderEnabled: Boolean? = null,
+    val reminderHour: Int? = null,
+    val reminderMinute: Int? = null,
+    val budgetAlertsEnabled: Boolean? = null,
+    val weeklyDigestEnabled: Boolean? = null,
+    val homeBackgroundPreset: String? = null,
+    val homeBackgroundBlurEnabled: Boolean? = null,
+    val homeSmartTipsDismissed: Boolean? = null,
+    val homeBalanceHidden: Boolean? = null,
+)

@@ -1,6 +1,7 @@
 package com.notepay.data.datastore
 
 import android.content.Context
+import androidx.core.content.edit
 import com.notepay.domain.repository.CategoryLearningEntry
 import com.notepay.domain.repository.CategoryLearningMatch
 import com.notepay.domain.repository.CategoryLearningSnapshot
@@ -93,6 +94,38 @@ class CategoryLearningStoreImpl @Inject constructor(
         vocabularySizes[entry.type] = vocabulary.size
     }
 
+    fun exportAll(): CategoryLearningBackup = synchronized(PREFERENCES_LOCK) {
+        val intEntries = mutableMapOf<String, Int>()
+        val stringEntries = mutableMapOf<String, String>()
+        val stringSetEntries = mutableMapOf<String, Set<String>>()
+        for ((key, value) in preferences.all) {
+            when (value) {
+                is Int -> intEntries[key] = value
+                is String -> stringEntries[key] = value
+                is Set<*> -> stringSetEntries[key] = value.filterIsInstance<String>().toSet()
+            }
+        }
+        CategoryLearningBackup(
+            intEntries = intEntries,
+            stringEntries = stringEntries,
+            stringSetEntries = stringSetEntries,
+        )
+    }
+
+    fun replaceAll(backup: CategoryLearningBackup) = synchronized(PREFERENCES_LOCK) {
+        preferences.edit(commit = true) {
+            clear()
+            backup.intEntries.forEach { (key, value) -> putInt(key, value) }
+            backup.stringEntries.forEach { (key, value) -> putString(key, value) }
+            backup.stringSetEntries.forEach { (key, value) -> putStringSet(key, value) }
+        }
+        vocabularySizes.clear()
+        CategoryLearningType.entries.forEach { type ->
+            val typeKey = type.storageKey
+            vocabularySizes[type] = preferences.getStringSet("v2_vocabulary_$typeKey", emptySet()).orEmpty().size
+        }
+    }
+
     private fun exactKey(type: CategoryLearningType, normalizedNote: String): String =
         "v2_exact_${type.storageKey}_${sha256(normalizedNote.replace(Regex("\\d+"), "#"))}"
 
@@ -111,3 +144,9 @@ class CategoryLearningStoreImpl @Inject constructor(
             }
     }
 }
+
+data class CategoryLearningBackup(
+    val intEntries: Map<String, Int> = emptyMap(),
+    val stringEntries: Map<String, String> = emptyMap(),
+    val stringSetEntries: Map<String, Set<String>> = emptyMap(),
+)

@@ -5,17 +5,14 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.PieChart
-import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.CircularProgressIndicator
@@ -54,7 +51,6 @@ import com.notepay.core.designsystem.theme.AppTheme
 import com.notepay.core.navigation.NotePayAnimatedContent
 import com.notepay.core.navigation.rememberMainTabBottomClearance
 import com.notepay.domain.money.Money
-import com.notepay.feature.assets.export.ExportReportBottomSheet
 import com.notepay.feature.stats.main.component.AiInsightsCarousel
 import com.notepay.feature.stats.main.component.BudgetProgressBar
 import com.notepay.feature.stats.main.component.SpendingPredictionCard
@@ -109,7 +105,6 @@ fun StatsScreen(
         }
     }
     var showAmounts by rememberSaveable { mutableStateOf(true) }
-    var isExportSheetVisible by rememberSaveable { mutableStateOf(false) }
 
     val contentState = when {
         state.isLoading -> StatsContentState.LOADING
@@ -127,7 +122,6 @@ fun StatsScreen(
             StatsEditorialHeader(
                 primaryWalletName = state.selectedWallet?.name,
                 showAmounts = showAmounts,
-                onExportClick = { isExportSheetVisible = true },
                 onToggleAmounts = { showAmounts = !showAmounts },
             )
 
@@ -191,20 +185,12 @@ fun StatsScreen(
             onDismiss = viewModel::dismissSubForm,
         )
     }
-
-    if (isExportSheetVisible) {
-        ExportReportBottomSheet(
-            onDismiss = { isExportSheetVisible = false },
-            onFeedback = onFeedback,
-        )
-    }
 }
 
 @Composable
 private fun StatsEditorialHeader(
     primaryWalletName: String?,
     showAmounts: Boolean,
-    onExportClick: () -> Unit,
     onToggleAmounts: () -> Unit,
 ) {
     val pillContainerColor = AppTheme.colors.surface.copy(
@@ -237,28 +223,6 @@ private fun StatsEditorialHeader(
                 )
             }
         }
-
-        Surface(
-            onClick = onExportClick,
-            shape = CircleShape,
-            color = pillContainerColor,
-            contentColor = AppTheme.colors.textPrimary,
-            border = BorderStroke(0.5.dp, AppTheme.colors.hairline),
-            modifier = Modifier
-                .size(AppTheme.dimensions.minTouchTarget)
-                .iosCardShadow(shape = CircleShape, elevated = false),
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = Icons.Rounded.FileDownload,
-                    contentDescription = stringResource(R.string.export_report_action_cd),
-                    tint = AppTheme.colors.textPrimary,
-                    modifier = Modifier.size(20.dp),
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.width(8.dp))
 
         Surface(
             onClick = onToggleAmounts,

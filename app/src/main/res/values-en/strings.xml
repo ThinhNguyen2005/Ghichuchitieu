@@ -302,7 +302,7 @@
     <string name="feedback_copy_account_name">Account holder copied</string>
     <string name="feedback_copy_amount_format">Amount copied: %1$s</string>
     <string name="feedback_copy_memo">Transfer note copied</string>
-<string name="settings_backup_restore_title">Backup &amp; restore</string>
+    <string name="settings_backup_restore_title">Export &amp; Import Data</string>
     <string name="stats_screen_title">Income and expenses</string>
     <string name="stats_cd_hide_amounts">Hide amounts</string>
     <string name="stats_cd_show_amounts">Show amounts</string>
@@ -418,10 +418,10 @@
     <string name="ai_fallback_controlled_content">The current chance of exceeding the limit is about %1$d%%, but the forecast may change over the coming days.</string>
     <string name="ai_fallback_category_action">For the next 7 days, keep an eye on %1$s, which is %2$d%% of total spending.</string>
     <string name="ai_fallback_more_data_action">Record more transactions over the next 7 days to improve forecast confidence.</string>
-    <string name="backup_restore_success">Data restored successfully</string>
-    <string name="backup_export_success">Data backed up successfully</string>
-    <string name="backup_restore_confirm_title">Restore data?</string>
-    <string name="backup_restore_action">Restore</string>
+    <string name="backup_restore_success">All data imported successfully</string>
+    <string name="backup_export_success">All data exported successfully</string>
+    <string name="backup_restore_confirm_title">Import all data?</string>
+    <string name="backup_restore_action">Import</string>
     <string name="backup_file_read_error">Could not read file</string>
     <string name="backup_file_write_error">Could not write file</string>
     <string name="backup_export_error_format">Backup error: %1$s</string>
@@ -436,11 +436,15 @@
     <string name="backup_invalid_custom_categories">Invalid custom categories in the backup.</string>
     <string name="backup_duplicate_custom_categories">Duplicate custom category IDs in the backup.</string>
     <string name="backup_size_limit">Backup file exceeds 20 MB.</string>
-    <string name="backup_export_title">Back up data</string>
-    <string name="backup_export_description">Export all transactions, wallets, categories, and settings to a JSON file for safe storage.</string>
-    <string name="backup_import_title">Restore data</string>
-    <string name="backup_import_description">Import data from a previously saved backup. Current data will be replaced.</string>
-    <string name="backup_restore_confirm_message">Current wallets, transactions, bill splits, subscriptions, and custom categories will be replaced. Settings not included in the backup will be kept.</string>
+    <string name="backup_section_all_data">All data (JSON)</string>
+    <string name="backup_section_report_export">Financial reports</string>
+    <string name="backup_export_title">Export all data</string>
+    <string name="backup_export_description">Export all wallets, transactions, debts, bill splits, subscriptions, categories, category habits, and settings to a JSON file.</string>
+    <string name="backup_import_title">Import all data</string>
+    <string name="backup_import_description">Import all data and settings from an exported JSON file. Current data will be replaced.</string>
+    <string name="backup_restore_confirm_message">All current wallets, transactions, debts, bill splits, subscriptions, custom categories, category habits, and app settings will be replaced by the backup file. Signed-in account and AI API keys will remain unchanged.</string>
+    <string name="backup_export_report_title">Export Excel / CSV report</string>
+    <string name="backup_export_report_description">Export summaries and transaction lists (all time or by period) for Excel or Google Sheets.</string>
     <string name="backup_last_backup_format">Last backup: %1$s</string>
 
     <!-- Common UI labels not covered by the original resource set -->
@@ -887,8 +891,8 @@ Would you like to add it to recurring bills so NotePay can track it automaticall
     <string name="utilities_appearance_language_title">Appearance &amp; Language</string>
     <string name="utilities_appearance_language_subtitle">Light/Dark theme, Vietnamese, English</string>
     <string name="utilities_ai_engine_subtitle">On-device Gemini Nano &amp; Smart Advisor</string>
-    <string name="utilities_backup_restore_title">Backup &amp; Restore</string>
-    <string name="utilities_backup_restore_subtitle">Sync or recover financial data</string>
+    <string name="utilities_backup_restore_title">Export &amp; Import Data</string>
+    <string name="utilities_backup_restore_subtitle">Export/import all data and Excel/CSV reports</string>
     <string name="utilities_app_info_title">About application</string>
     <string name="utilities_app_info_subtitle">NotePay v%1$s</string>
 
@@ -1465,9 +1469,8 @@ Would you like to add it to recurring bills so NotePay can track it automaticall
     <string name="wallet_excluded_from_total_badge">Excluded from total</string>
 
     <string name="export_report_title">Export financial report</string>
-    <string name="export_report_action_cd">Export Excel or CSV report</string>
-    <string name="export_report_button">Export report</string>
     <string name="export_report_period_label">Date range</string>
+    <string name="export_preset_all_time">All time</string>
     <string name="export_preset_month">This month</string>
     <string name="export_preset_quarter">This quarter</string>
     <string name="export_preset_year">This year</string>

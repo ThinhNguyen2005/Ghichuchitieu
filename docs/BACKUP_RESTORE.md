@@ -2,13 +2,14 @@
 
 NotePay xuất bản sao lưu dạng JSON có phiên bản (`version`). Người dùng chọn nơi lưu và chọn file để nhập thông qua Android Storage Access Framework (SAF); ứng dụng chỉ nhận file JSON và giới hạn kích thước đọc là 20 MB.
 
-## Dữ liệu được sao lưu
+## Dữ liệu được sao lưu (v3)
 
-- Ví, giao dịch, chia tiền và đăng ký định kỳ.
+- Toàn bộ các bảng dữ liệu: ví, giao dịch, chia tiền, đăng ký định kỳ, sổ nợ và lịch sử trả nợ.
 - Danh mục tùy chỉnh.
-- Màu giao diện, màu tùy chỉnh và thói quen danh mục.
+- Đầy đủ thống kê và khớp chính xác của thói quen phân loại (`notepay_category_habits`), phản hồi trợ lý chi tiêu.
+- Toàn bộ cài đặt ứng dụng không chứa bí mật: giao diện (chế độ sáng/tối, bảng màu, hình nền preset, làm mờ, ẩn số dư), ngôn ngữ, tiền tệ & định dạng số, hạn mức ngân sách tháng, cài đặt nhắc nhở/cảnh báo, cờ AI không chứa khóa API và danh sách gói ngân hàng auto-capture (trên bản `full`).
 
-Các thiết lập khác không có trong file sao lưu sẽ không bị thay đổi khi khôi phục.
+Các bí mật (Gemini API key, phiên đăng nhập cloud) và đường dẫn ảnh nền cục bộ theo máy không được xuất vào file JSON và được giữ nguyên khi nhập. Các thiết lập khác không có trong file sao lưu cũ (v1/v2) sẽ không bị thay đổi khi khôi phục.
 
 ## Quy trình khôi phục
 
