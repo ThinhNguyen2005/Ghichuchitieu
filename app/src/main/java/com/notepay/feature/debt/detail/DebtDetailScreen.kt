@@ -173,6 +173,9 @@ fun DebtDetailScreen(
                 }
             } else {
                 val debt = item.debt
+                val sortedPayments = remember(item.payments) {
+                    item.payments.sortedByDescending { it.paidAt }
+                }
                 val isLend = debt.type == DebtType.LEND
                 val accentColor = if (isLend) AppTheme.colors.success else AppTheme.colors.error
                 val animatedProgress by animateFloatAsState(
@@ -243,7 +246,7 @@ fun DebtDetailScreen(
                         }
                     } else {
                         items(
-                            items = item.payments.sortedByDescending { it.paidAt },
+                            items = sortedPayments,
                             key = { it.id }
                         ) { payment ->
                             DebtPaymentHistoryItem(

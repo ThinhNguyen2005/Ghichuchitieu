@@ -1,6 +1,5 @@
 package com.notepay.data.local
 
-import android.content.Context
 import androidx.room.Room
 import com.google.common.truth.Truth.assertThat
 import com.notepay.data.local.dao.TransactionDao
@@ -187,5 +186,35 @@ class DatabaseTest {
         val stats = transactionDao.observeWalletStats(0L, 10_000L).first().single()
         assertThat(stats.allTimeExpenseCents).isEqualTo(10_050_000_00L)
         assertThat(stats.monthExpenseCents).isEqualTo(50_000_00L)
+    }
+
+    @Test
+    fun seedCallback_insertsDefaultCashWalletSynchronouslyOnCreate() = runTest {
+        val context = RuntimeEnvironment.getApplication()
+        val seededDb = Room.inMemoryDatabaseBuilder(context, NotePayDatabase::class.java)
+            .addCallback(SeedCallback())
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val wallets = seededDb.walletDao().getAll()
+            assertThat(wallets).hasSize(1)
+            val defaultWallet = wallets.single()
+            assertThat(defaultWallet.name).isEqualTo("Tiền mặt")
+            assertThat(defaultWallet.isActive).isTrue()
+            assertThat(defaultWallet.initialBalanceCents).isEqualTo(0L)
+            assertThat(defaultWallet.walletType).isEqualTo("CASH")
+            assertThat(defaultWallet.accountNature).isEqualTo("ASSET")
+            assertThat(defaultWallet.currencyCode).isEqualTo("VND")
+            assertThat(defaultWallet.purpose).isEqualTo("PERSONAL")
+            assertThat(defaultWallet.includeInTotalBalance).isTrue()
+            assertThat(defaultWallet.isArchived).isFalse()
+            assertThat(defaultWallet.isShared).isFalse()
+            assertThat(defaultWallet.syncStatus).isEqualTo("LOCAL_ONLY")
+
+            val active = seededDb.walletDao().observeActive().first()
+            assertThat(active?.id).isEqualTo(defaultWallet.id)
+        } finally {
+            seededDb.close()
+        }
     }
 }

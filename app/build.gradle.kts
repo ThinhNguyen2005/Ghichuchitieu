@@ -151,10 +151,16 @@ android {
         )
     }
 
+    sourceSets {
+        getByName("debug").assets.directories.add("$projectDir/schemas")
+        getByName("test").assets.directories.add("$projectDir/schemas")
+        getByName("androidTest").assets.directories.add("$projectDir/schemas")
+    }
+
     testOptions {
         unitTests {
             isIncludeAndroidResources = true
-            isReturnDefaultValues = true
+            isReturnDefaultValues = false
             all {
                 it.jvmArgs("-XX:+EnableDynamicAgentLoading", "-Xmx768m")
             }
@@ -210,6 +216,13 @@ composeCompiler {
 
 ksp {
     arg("room.schemaLocation", "$projectDir/schemas")
+}
+
+// Ensure KSP exports updated Room schema JSONs before debug/test assets are merged for MigrationTestHelper.
+tasks.matching {
+    it.name.startsWith("merge") && (it.name.endsWith("DebugAssets") || it.name.endsWith("AndroidTestAssets"))
+}.configureEach {
+    mustRunAfter(tasks.matching { it.name.startsWith("ksp") && it.name.endsWith("Kotlin") })
 }
 
 detekt {
@@ -317,6 +330,7 @@ dependencies {
     // Unit test
     testImplementation(libs.kotlin.test)
     testImplementation(libs.junit)
+    testImplementation(libs.androidx.junit)
     testImplementation(libs.mockk)
     testImplementation(libs.turbine)
     testImplementation(libs.truth)

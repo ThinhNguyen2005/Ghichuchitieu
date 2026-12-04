@@ -176,9 +176,6 @@
     <string name="feedback_vietqr_saved">VietQR settings updated</string>
     <string name="feedback_vietqr_failed">Couldn\'t update VietQR settings</string>
 
-    <!-- Subscription notification channel -->
-    <string name="notif_channel_subscription_desc">Reminders for recurring service renewals</string>
-
     <!-- Errors -->
     <string name="error_wallet_not_found">Wallet not found</string>
     <string name="error_bill_split_not_found">Bill split not found</string>
@@ -1671,6 +1668,13 @@ Would you like to add it to recurring bills so NotePay can track it automaticall
     <string name="feedback_subscription_delete_failed">Could not delete recurring reminder</string>
     <string name="feedback_subscription_restored">Recurring reminder restored</string>
     <string name="feedback_subscription_restore_failed">Could not restore recurring reminder</string>
+    <string name="feedback_subscription_renewed">Recurring reminder renewed to next cycle</string>
+    <string name="feedback_subscription_renew_failed">Could not renew recurring reminder</string>
+    <string name="subscription_mark_paid_renew">Mark paid / Renew</string>
+    <string name="subscription_renew_dialog_title">Confirm renewal</string>
+    <string name="subscription_renew_dialog_message">Renew \"%1$s\" (%2$s) to the next billing cycle?</string>
+    <string name="subscription_renew_record_expense">Record expense in active wallet</string>
+    <string name="subscription_renew_confirm">Renew</string>
     <string name="feedback_advisor_failed">Could not generate insights right now. Please try again.</string>
     <string name="feedback_transaction_sync_retried_success">Transaction synced successfully</string>
     <string name="feedback_transaction_sync_retry_failed">Transaction sync failed. Check connection and try again.</string>

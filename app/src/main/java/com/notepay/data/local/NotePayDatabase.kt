@@ -26,7 +26,7 @@ import com.notepay.data.local.entity.SyncOutboxEntity
         DebtPaymentEntity::class,
         SyncOutboxEntity::class,
     ],
-    version = 11,
+    version = 12,
     exportSchema = true,
 )
 abstract class NotePayDatabase : RoomDatabase() {
@@ -239,6 +239,37 @@ abstract class NotePayDatabase : RoomDatabase() {
                 )
                 db.execSQL(
                     "CREATE UNIQUE INDEX IF NOT EXISTS `index_transactions_operation_id` ON `transactions` (`operation_id`)",
+                )
+            }
+        }
+        val MIGRATION_11_12 = object : androidx.room.migration.Migration(11, 12) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_transactions_transfer_group_id` ON `transactions` (`transfer_group_id`)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_transactions_wallet_id_deleted_at_epoch_ms_occurred_at` " +
+                        "ON `transactions` (`wallet_id`, `deleted_at_epoch_ms`, `occurred_at`)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_transactions_deleted_at_epoch_ms_occurred_at` " +
+                        "ON `transactions` (`deleted_at_epoch_ms`, `occurred_at`)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_bill_splits_is_paid` ON `bill_splits` (`is_paid`)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_bill_splits_memo_code` ON `bill_splits` (`memo_code`)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_subscriptions_is_active_next_due_date` " +
+                        "ON `subscriptions` (`is_active`, `next_due_date`)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_wallets_is_shared` ON `wallets` (`is_shared`)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_debt_payments_wallet_id` ON `debt_payments` (`wallet_id`)",
                 )
             }
         }

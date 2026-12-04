@@ -4,9 +4,14 @@ import android.content.Context
 import com.notepay.core.platform.notification.BudgetAlertNotifier
 import com.notepay.core.platform.notification.NotificationHelper
 import com.notepay.data.datastore.AppSettingsDataStore
+import com.notepay.data.datastore.BudgetSettings
 import com.notepay.data.datastore.BudgetSettingsStore
+import com.notepay.data.remote.CurrencyRateRepository
+import com.notepay.data.remote.CurrencyRateSnapshot
 import com.notepay.domain.TestData
+import com.notepay.domain.model.TransactionType
 import com.notepay.domain.money.Money
+import com.notepay.domain.repository.TransactionRepository
 import com.notepay.domain.repository.WalletRepository
 import com.notepay.domain.usecase.GetMonthlySummaryUseCase
 import io.mockk.coEvery
@@ -18,25 +23,27 @@ import io.mockk.unmockkAll
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
 import kotlinx.datetime.TimeZone
-import kotlinx.datetime.number
-import kotlinx.datetime.toLocalDateTime
-import kotlin.time.Clock
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
+import java.math.BigDecimal
+import kotlin.time.Clock
+import kotlin.time.Instant
 
 class BudgetAlertNotifierTest {
 
-    private val currentMonthKey: String
-        get() {
-            val now = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault())
-            return "%d-%02d".format(now.year, now.month.number)
-        }
+    private val fixedInstant = Instant.parse("2026-09-15T10:00:00Z")
+    private val fixedMonthKey = "2026-09"
+    private val fixedClock = object : Clock {
+        override fun now(): Instant = fixedInstant
+    }
 
     private val appSettingsDataStore = mockk<AppSettingsDataStore>(relaxed = true)
     private val budgetSettingsStore = mockk<BudgetSettingsStore>(relaxed = true)
     private val walletRepository = mockk<WalletRepository>(relaxed = true)
     private val getMonthlySummaryUseCase = mockk<GetMonthlySummaryUseCase>()
+    private val transactionRepository = mockk<TransactionRepository>(relaxed = true)
+    private val currencyRateRepository = mockk<CurrencyRateRepository>(relaxed = true)
     private val context = mockk<Context>(relaxed = true)
 
     private val notifier = BudgetAlertNotifier(
@@ -45,13 +52,17 @@ class BudgetAlertNotifierTest {
         walletRepository = walletRepository,
         getMonthlySummaryUseCase = getMonthlySummaryUseCase,
         context = context,
+        transactionRepository = transactionRepository,
+        currencyRateRepository = currencyRateRepository,
+        clock = fixedClock,
+        timeZone = TimeZone.UTC,
     )
 
     @Before
     fun setUp() {
         mockkObject(NotificationHelper)
         every { NotificationHelper.sendBudgetAlert(any(), any(), any(), any(), any()) } returns Unit
-        coEvery { budgetSettingsStore.settings } returns flowOf(com.notepay.data.datastore.BudgetSettings())
+        coEvery { budgetSettingsStore.settings } returns flowOf(BudgetSettings())
     }
 
     @After
@@ -72,25 +83,13 @@ class BudgetAlertNotifierTest {
     @Test
     fun `checkAndNotify when spending reaches 80 percent sends warning notification and records 80`() = runTest {
         coEvery { appSettingsDataStore.budgetAlertsEnabled } returns flowOf(true)
-        coEvery { appSettingsDataStore.lastNotifiedBudgetMonth } returns flowOf("2026-09")
-        coEvery { appSettingsDataStore.lastNotifiedBudgetThreshold } returns flowOf(0)
+        coEvery { appSettingsDataStore.getBudgetAlertThreshold("wallet_1", fixedMonthKey) } returns 0
 
         val wallet = TestData.wallet(id = 1L, name = "Chính").copy(
             budgetLimit = Money(10_000_000L),
         )
         coEvery { walletRepository.getById(1L) } returns wallet
-
-        val summary = GetMonthlySummaryUseCase.Summary(
-            year = 2026,
-            month = 9,
-            totalIncome = Money.ZERO,
-            totalExpense = Money(8_500_000L), // 85%
-            balance = Money(-8_500_000L),
-            byCategory = emptyMap(),
-            byIncomeCategory = emptyMap(),
-            transactions = emptyList(),
-        )
-        every { getMonthlySummaryUseCase.invoke(any(), any(), 1L) } returns flowOf(summary)
+        every { getMonthlySummaryUseCase.invoke(2026, 9, 1L) } returns flowOf(summaryOf(8_500_000L))
 
         notifier.checkAndNotify(1L)
 
@@ -104,32 +103,20 @@ class BudgetAlertNotifierTest {
             )
         }
         coVerify(exactly = 1) {
-            appSettingsDataStore.recordBudgetAlertNotification(any(), 80)
+            appSettingsDataStore.recordBudgetAlertNotification("wallet_1", fixedMonthKey, 80)
         }
     }
 
     @Test
     fun `checkAndNotify when spending reaches 100 percent sends exceeded alert and records 100`() = runTest {
         coEvery { appSettingsDataStore.budgetAlertsEnabled } returns flowOf(true)
-        coEvery { appSettingsDataStore.lastNotifiedBudgetMonth } returns flowOf(currentMonthKey)
-        coEvery { appSettingsDataStore.lastNotifiedBudgetThreshold } returns flowOf(80)
+        coEvery { appSettingsDataStore.getBudgetAlertThreshold("wallet_1", fixedMonthKey) } returns 80
 
         val wallet = TestData.wallet(id = 1L, name = "Chính").copy(
             budgetLimit = Money(10_000_000L),
         )
         coEvery { walletRepository.getById(1L) } returns wallet
-
-        val summary = GetMonthlySummaryUseCase.Summary(
-            year = 2026,
-            month = 9,
-            totalIncome = Money.ZERO,
-            totalExpense = Money(10_500_000L), // 105%
-            balance = Money(-10_500_000L),
-            byCategory = emptyMap(),
-            byIncomeCategory = emptyMap(),
-            transactions = emptyList(),
-        )
-        every { getMonthlySummaryUseCase.invoke(any(), any(), 1L) } returns flowOf(summary)
+        every { getMonthlySummaryUseCase.invoke(2026, 9, 1L) } returns flowOf(summaryOf(10_500_000L))
 
         notifier.checkAndNotify(1L)
 
@@ -143,32 +130,20 @@ class BudgetAlertNotifierTest {
             )
         }
         coVerify(exactly = 1) {
-            appSettingsDataStore.recordBudgetAlertNotification(any(), 100)
+            appSettingsDataStore.recordBudgetAlertNotification("wallet_1", fixedMonthKey, 100)
         }
     }
 
     @Test
     fun `checkAndNotify when 80 percent already notified does not duplicate alert`() = runTest {
         coEvery { appSettingsDataStore.budgetAlertsEnabled } returns flowOf(true)
-        coEvery { appSettingsDataStore.lastNotifiedBudgetMonth } returns flowOf(currentMonthKey)
-        coEvery { appSettingsDataStore.lastNotifiedBudgetThreshold } returns flowOf(80)
+        coEvery { appSettingsDataStore.getBudgetAlertThreshold("wallet_1", fixedMonthKey) } returns 80
 
         val wallet = TestData.wallet(id = 1L, name = "Chính").copy(
             budgetLimit = Money(10_000_000L),
         )
         coEvery { walletRepository.getById(1L) } returns wallet
-
-        val summary = GetMonthlySummaryUseCase.Summary(
-            year = 2026,
-            month = 9,
-            totalIncome = Money.ZERO,
-            totalExpense = Money(8_800_000L), // 88%
-            balance = Money(-8_800_000L),
-            byCategory = emptyMap(),
-            byIncomeCategory = emptyMap(),
-            transactions = emptyList(),
-        )
-        every { getMonthlySummaryUseCase.invoke(any(), any(), 1L) } returns flowOf(summary)
+        every { getMonthlySummaryUseCase.invoke(2026, 9, 1L) } returns flowOf(summaryOf(8_800_000L))
 
         notifier.checkAndNotify(1L)
 
@@ -176,4 +151,184 @@ class BudgetAlertNotifierTest {
             NotificationHelper.sendBudgetAlert(any(), any(), any(), any(), any())
         }
     }
+
+    @Test
+    fun `checkAndNotify tracks per-wallet thresholds independently`() = runTest {
+        val thresholds = mutableMapOf<Pair<String, String>, Int>()
+        coEvery { appSettingsDataStore.budgetAlertsEnabled } returns flowOf(true)
+        coEvery { appSettingsDataStore.getBudgetAlertThreshold(any(), any()) } answers {
+            thresholds[firstArg<String>() to secondArg<String>()] ?: 0
+        }
+        coEvery { appSettingsDataStore.recordBudgetAlertNotification(any(), any(), any()) } answers {
+            thresholds[firstArg<String>() to secondArg<String>()] = thirdArg()
+        }
+
+        val walletA = TestData.wallet(id = 1L, name = "Wallet A", budgetLimit = Money(10_000_000L))
+        val walletB = TestData.wallet(id = 2L, name = "Wallet B", budgetLimit = Money(5_000_000L))
+        coEvery { walletRepository.getById(1L) } returns walletA
+        coEvery { walletRepository.getById(2L) } returns walletB
+        every { getMonthlySummaryUseCase.invoke(2026, 9, 1L) } returns flowOf(summaryOf(10_500_000L))
+        every { getMonthlySummaryUseCase.invoke(2026, 9, 2L) } returns flowOf(summaryOf(4_250_000L))
+
+        notifier.checkAndNotify(1L)
+        notifier.checkAndNotify(2L)
+
+        coVerify(exactly = 1) {
+            NotificationHelper.sendBudgetAlert(
+                context = any(),
+                isOverspent = true,
+                spentFormatted = any(),
+                limitFormatted = any(),
+                percentage = 105,
+            )
+        }
+        coVerify(exactly = 1) {
+            NotificationHelper.sendBudgetAlert(
+                context = any(),
+                isOverspent = false,
+                spentFormatted = any(),
+                limitFormatted = any(),
+                percentage = 85,
+            )
+        }
+        coVerify(exactly = 1) {
+            appSettingsDataStore.recordBudgetAlertNotification("wallet_1", fixedMonthKey, 100)
+        }
+        coVerify(exactly = 1) {
+            appSettingsDataStore.recordBudgetAlertNotification("wallet_2", fixedMonthKey, 80)
+        }
+    }
+
+    @Test
+    fun `checkAndNotify with global budget aggregates multi-currency active wallets in VND`() = runTest {
+        coEvery { appSettingsDataStore.budgetAlertsEnabled } returns flowOf(true)
+        coEvery { appSettingsDataStore.getBudgetAlertThreshold("global", fixedMonthKey) } returns 0
+        coEvery { budgetSettingsStore.settings } returns flowOf(
+            BudgetSettings(monthlyBudgetCents = 10_000_000_00L), // 10,000,000 VND
+        )
+
+        val vndWallet = TestData.wallet(id = 1L, name = "VND Wallet", budgetLimit = null).copy(
+            currencyCode = "VND",
+            isArchived = false,
+        )
+        val usdWallet = TestData.wallet(id = 2L, name = "USD Wallet", budgetLimit = null).copy(
+            currencyCode = "USD",
+            isActive = false,
+            isArchived = false,
+        )
+        val archivedWallet = TestData.wallet(id = 3L, name = "Old Wallet", budgetLimit = null).copy(
+            currencyCode = "VND",
+            isActive = false,
+            isArchived = true,
+        )
+        coEvery { walletRepository.getById(1L) } returns vndWallet
+        every { walletRepository.observeAll() } returns flowOf(listOf(vndWallet, usdWallet, archivedWallet))
+        coEvery { currencyRateRepository.getVndRatesOrFallback(any()) } returns CurrencyRateSnapshot(
+            baseCode = "VND",
+            rates = mapOf(
+                "VND" to BigDecimal.ONE,
+                "USD" to BigDecimal("0.00004"), // 1 USD = 25,000 VND
+            ),
+            lastUpdatedUtc = "2026-09-15",
+            nextUpdateEpochSeconds = 9_999_999_999L,
+        )
+
+        val transactions = listOf(
+            TestData.transaction(
+                id = 1L,
+                amount = Money(6_000_000_00L), // 6,000,000 VND
+                type = TransactionType.EXPENSE,
+                walletId = 1L,
+                occurredAt = fixedInstant,
+            ),
+            TestData.transaction(
+                id = 2L,
+                amount = Money(100_00L), // $100 -> 2,500,000 VND
+                type = TransactionType.EXPENSE,
+                walletId = 2L,
+                occurredAt = fixedInstant,
+            ),
+            TestData.transaction(
+                id = 3L,
+                amount = Money(5_000_000_00L), // internal transfer: must be excluded
+                type = TransactionType.EXPENSE,
+                walletId = 1L,
+                occurredAt = fixedInstant,
+            ).copy(isInternalTransfer = true),
+            TestData.transaction(
+                id = 4L,
+                amount = Money(9_000_000_00L), // income: must be excluded
+                type = TransactionType.INCOME,
+                walletId = 1L,
+                occurredAt = fixedInstant,
+            ),
+            TestData.transaction(
+                id = 5L,
+                amount = Money(5_000_000_00L), // archived wallet: must be excluded
+                type = TransactionType.EXPENSE,
+                walletId = 3L,
+                occurredAt = fixedInstant,
+            ),
+        )
+        every { transactionRepository.observeByMonth(2026, 9) } returns flowOf(transactions)
+
+        notifier.checkAndNotify(1L)
+
+        coVerify(exactly = 1) {
+            NotificationHelper.sendBudgetAlert(
+                context = any(),
+                isOverspent = false,
+                spentFormatted = any(),
+                limitFormatted = any(),
+                percentage = 85,
+            )
+        }
+        coVerify(exactly = 1) {
+            appSettingsDataStore.recordBudgetAlertNotification("global", fixedMonthKey, 80)
+        }
+    }
+
+    @Test
+    fun `checkAndNotify with global budget falls back to getMonthlySummaryUseCase when transactionRepository is null`() = runTest {
+        val legacyNotifier = BudgetAlertNotifier(
+            appSettingsDataStore = appSettingsDataStore,
+            budgetSettingsStore = budgetSettingsStore,
+            walletRepository = walletRepository,
+            getMonthlySummaryUseCase = getMonthlySummaryUseCase,
+            context = context,
+            clock = fixedClock,
+            timeZone = TimeZone.UTC,
+        )
+        coEvery { appSettingsDataStore.budgetAlertsEnabled } returns flowOf(true)
+        coEvery { appSettingsDataStore.getBudgetAlertThreshold("global", fixedMonthKey) } returns 0
+        coEvery { budgetSettingsStore.settings } returns flowOf(BudgetSettings(monthlyBudgetCents = 10_000_000L))
+        coEvery { walletRepository.getById(1L) } returns TestData.wallet(id = 1L, budgetLimit = null)
+        every { getMonthlySummaryUseCase.invoke(2026, 9, null) } returns flowOf(summaryOf(8_200_000L))
+
+        legacyNotifier.checkAndNotify(1L)
+
+        coVerify(exactly = 1) {
+            NotificationHelper.sendBudgetAlert(
+                context = any(),
+                isOverspent = false,
+                spentFormatted = any(),
+                limitFormatted = any(),
+                percentage = 82,
+            )
+        }
+        coVerify(exactly = 1) {
+            appSettingsDataStore.recordBudgetAlertNotification("global", fixedMonthKey, 80)
+        }
+    }
+
+    private fun summaryOf(expenseCents: Long) = GetMonthlySummaryUseCase.Summary(
+        year = 2026,
+        month = 9,
+        totalIncome = Money.ZERO,
+        totalExpense = Money(expenseCents),
+        balance = Money(-expenseCents),
+        byCategory = emptyMap(),
+        byIncomeCategory = emptyMap(),
+        transactions = emptyList(),
+    )
 }

@@ -12,7 +12,11 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.notepay.core.platform.OsCompatHelper
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.json.Json
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -26,10 +30,13 @@ private val Context.appSettingsDataStore: DataStore<Preferences> by preferencesD
 )
 
 @Singleton
-class AppSettingsDataStore @Inject constructor(
-    @param:ApplicationContext private val context: Context,
+class AppSettingsDataStore internal constructor(
+    private val dataStore: DataStore<Preferences>,
 ) {
-    private val dataStore = context.appSettingsDataStore
+    @Inject
+    constructor(
+        @ApplicationContext context: Context,
+    ) : this(context.appSettingsDataStore)
 
     companion object {
         val KEY_LIQUID_GLASS_ENABLED = booleanPreferencesKey("liquid_glass_enabled")
@@ -42,6 +49,9 @@ class AppSettingsDataStore @Inject constructor(
         val KEY_WEEKLY_DIGEST_ENABLED = booleanPreferencesKey("weekly_digest_enabled")
         val KEY_LAST_NOTIFIED_BUDGET_MONTH = stringPreferencesKey("last_notified_budget_month")
         val KEY_LAST_NOTIFIED_BUDGET_THRESHOLD = intPreferencesKey("last_notified_budget_threshold")
+        val KEY_BUDGET_ALERT_STATE_MAP = stringPreferencesKey("budget_alert_state_map")
+        private const val LEGACY_BUDGET_SCOPE_KEY = "global"
+        private val budgetAlertMapSerializer = MapSerializer(String.serializer(), String.serializer())
 
         val KEY_CURRENCY_CODE = stringPreferencesKey("currency_code")
         val KEY_CURRENCY_SYMBOL_POSITION = stringPreferencesKey("currency_symbol_position")
@@ -96,11 +106,46 @@ class AppSettingsDataStore @Inject constructor(
         preferences[KEY_LAST_NOTIFIED_BUDGET_THRESHOLD] ?: 0
     }
 
-    suspend fun recordBudgetAlertNotification(monthKey: String, threshold: Int) {
-        dataStore.edit { preferences ->
-            preferences[KEY_LAST_NOTIFIED_BUDGET_MONTH] = monthKey
-            preferences[KEY_LAST_NOTIFIED_BUDGET_THRESHOLD] = threshold
+    suspend fun getBudgetAlertThreshold(scopeKey: String, monthKey: String): Int {
+        val preferences = dataStore.data.first()
+        val stateMap = decodeBudgetAlertStateMap(preferences[KEY_BUDGET_ALERT_STATE_MAP])
+        val scopedEntry = stateMap[scopeKey]
+        if (scopedEntry != null) {
+            val separatorIdx = scopedEntry.lastIndexOf(':')
+            if (separatorIdx <= 0) return 0
+            val storedMonth = scopedEntry.substring(0, separatorIdx)
+            return if (storedMonth == monthKey) {
+                scopedEntry.substring(separatorIdx + 1).toIntOrNull() ?: 0
+            } else {
+                0
+            }
         }
+        val isLegacyGlobalMatch = scopeKey == LEGACY_BUDGET_SCOPE_KEY &&
+            preferences[KEY_LAST_NOTIFIED_BUDGET_MONTH] == monthKey
+        return if (isLegacyGlobalMatch) preferences[KEY_LAST_NOTIFIED_BUDGET_THRESHOLD] ?: 0 else 0
+    }
+
+    suspend fun recordBudgetAlertNotification(scopeKey: String, monthKey: String, threshold: Int) {
+        dataStore.edit { preferences ->
+            val updated = decodeBudgetAlertStateMap(preferences[KEY_BUDGET_ALERT_STATE_MAP]).toMutableMap()
+            updated[scopeKey] = "$monthKey:$threshold"
+            preferences[KEY_BUDGET_ALERT_STATE_MAP] = Json.encodeToString(budgetAlertMapSerializer, updated)
+            if (scopeKey == LEGACY_BUDGET_SCOPE_KEY) {
+                preferences[KEY_LAST_NOTIFIED_BUDGET_MONTH] = monthKey
+                preferences[KEY_LAST_NOTIFIED_BUDGET_THRESHOLD] = threshold
+            }
+        }
+    }
+
+    suspend fun recordBudgetAlertNotification(monthKey: String, threshold: Int) {
+        recordBudgetAlertNotification(LEGACY_BUDGET_SCOPE_KEY, monthKey, threshold)
+    }
+
+    private fun decodeBudgetAlertStateMap(raw: String?): Map<String, String> {
+        if (raw.isNullOrBlank()) return emptyMap()
+        return runCatching {
+            Json.decodeFromString(budgetAlertMapSerializer, raw)
+        }.getOrDefault(emptyMap())
     }
 
     /**

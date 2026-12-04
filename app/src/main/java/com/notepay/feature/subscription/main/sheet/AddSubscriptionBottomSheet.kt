@@ -461,7 +461,7 @@ fun AddSubscriptionBottomSheet(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 contentPadding = PaddingValues(end = 4.dp),
                             ) {
-                                items(Subscription.REPEAT_OPTIONS) { months ->
+                                items(Subscription.REPEAT_OPTIONS, key = { it }) { months ->
                                     val label = when (months) {
                                         1 -> stringResource(R.string.subscription_repeat_monthly)
                                         3 -> stringResource(R.string.subscription_repeat_quarterly)
@@ -492,7 +492,7 @@ fun AddSubscriptionBottomSheet(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    items(Subscription.REMIND_OPTIONS) { days ->
+                    items(Subscription.REMIND_OPTIONS, key = { it }) { days ->
                         FilterChip(
                             selected = state.remindDaysBefore == days,
                             onClick = {

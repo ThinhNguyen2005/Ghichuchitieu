@@ -170,9 +170,6 @@
     <string name="feedback_vietqr_saved">Đã cập nhật cấu hình VietQR</string>
     <string name="feedback_vietqr_failed">Không thể cập nhật cấu hình VietQR</string>
 
-    <!-- Subscription notification channel -->
-    <string name="notif_channel_subscription_desc">Thông báo nhắc nhở gia hạn dịch vụ định kỳ</string>
-
     <!-- Errors -->
     <string name="error_wallet_not_found">Không tìm thấy ví</string>
     <string name="error_bill_split_not_found">Không tìm thấy khoản chia tiền</string>
@@ -1630,6 +1627,13 @@ Bạn có muốn thêm vào danh sách hóa đơn định kỳ để NotePay t�
     <string name="feedback_subscription_delete_failed">Không thể xóa nhắc nhở định kỳ</string>
     <string name="feedback_subscription_restored">Đã khôi phục nhắc nhở định kỳ</string>
     <string name="feedback_subscription_restore_failed">Không thể khôi phục nhắc nhở định kỳ</string>
+    <string name="feedback_subscription_renewed">Đã gia hạn nhắc nhở sang kỳ tiếp theo</string>
+    <string name="feedback_subscription_renew_failed">Không thể gia hạn nhắc nhở định kỳ</string>
+    <string name="subscription_mark_paid_renew">Đánh dấu đã thanh toán / Gia hạn</string>
+    <string name="subscription_renew_dialog_title">Xác nhận gia hạn</string>
+    <string name="subscription_renew_dialog_message">Gia hạn \"%1$s\" (%2$s) sang kỳ tiếp theo?</string>
+    <string name="subscription_renew_record_expense">Ghi nhận khoản chi vào ví hiện tại</string>
+    <string name="subscription_renew_confirm">Gia hạn</string>
     <string name="feedback_advisor_failed">Không thể tạo phân tích lúc này. Vui lòng thử lại.</string>
     <string name="feedback_transaction_sync_retried_success">Đã đồng bộ giao dịch thành công</string>
     <string name="feedback_transaction_sync_retry_failed">Đồng bộ giao dịch thất bại. Kiểm tra kết nối và thử lại.</string>

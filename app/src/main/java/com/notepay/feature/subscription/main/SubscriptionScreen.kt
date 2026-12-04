@@ -2,6 +2,7 @@ package com.notepay.feature.subscription.main
 
 import com.notepay.core.designsystem.theme.AppTheme
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -19,6 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.List
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -30,15 +33,19 @@ import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SentimentSatisfied
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -59,7 +66,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.foundation.layout.calculateStartPadding
@@ -67,6 +76,8 @@ import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.ui.unit.Dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.notepay.R
 import com.notepay.core.designsystem.feedback.UiFeedback
@@ -83,6 +94,7 @@ import com.notepay.core.navigation.NotePayAnimatedContent
 import kotlin.time.Clock
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.TimeZone
+import kotlinx.datetime.daysUntil
 import kotlinx.datetime.toLocalDateTime
 
 /**
@@ -113,6 +125,9 @@ fun SubscriptionScreen(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val dialogState by viewModel.dialogState.collectAsStateWithLifecycle()
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        viewModel.refreshTimeWindow()
+    }
     LaunchedEffect(viewModel, onFeedback) {
         viewModel.feedback.collect { feedback ->
             launch { onFeedback(feedback) }
@@ -289,6 +304,7 @@ fun SubscriptionScreen(
                         1 -> ReminderListTab(
                             subscriptions = state.allSubscriptions,
                             query = searchQuery,
+                            onRenew = viewModel::renewSubscription,
                             onDelete = { viewModel.deleteSubscription(it.id) },
                             bottomPadding = bottomPadding,
                         )
@@ -481,11 +497,13 @@ private fun CalendarTab(
 private fun ReminderListTab(
     subscriptions: List<Subscription>,
     query: String,
+    onRenew: (Subscription, Boolean) -> Unit,
     onDelete: (Subscription) -> Unit,
     bottomPadding: Dp,
 ) {
     var filter by remember { mutableStateOf(ReminderFilter.ALL) }
     var pendingDelete by remember { mutableStateOf<Subscription?>(null) }
+    var pendingRenew by remember { mutableStateOf<Subscription?>(null) }
 
     // 1. Ẩn bộ lọc và danh sách khi chưa có nhắc nhở nào
     if (subscriptions.isEmpty()) {
@@ -504,16 +522,18 @@ private fun ReminderListTab(
         return
     }
 
-    val now = Clock.System.now()
-    val filtered = remember(subscriptions, filter, query) {
+    val tz = TimeZone.currentSystemDefault()
+    val todayDate = Clock.System.now().toLocalDateTime(tz).date
+    val filtered = remember(subscriptions, filter, query, todayDate) {
         val normalized = query.trim().lowercase()
         val base = when (filter) {
             ReminderFilter.ALL -> subscriptions
             ReminderFilter.OVERDUE -> subscriptions.filter {
-                it.isActive && (it.nextDueDate - now).inWholeDays < 0
+                it.isActive && todayDate.daysUntil(it.nextDueDate.toLocalDateTime(tz).date) < 0
             }
             ReminderFilter.UPCOMING -> subscriptions.filter {
-                it.isActive && (it.nextDueDate - now).inWholeDays in 0..it.remindDaysBefore.toLong()
+                val daysUntilDue = todayDate.daysUntil(it.nextDueDate.toLocalDateTime(tz).date)
+                it.isActive && daysUntilDue in 0..it.remindDaysBefore
             }
             ReminderFilter.COMPLETED -> subscriptions.filter { !it.isActive }
         }
@@ -532,7 +552,7 @@ private fun ReminderListTab(
                 contentPadding = PaddingValues(start = 16.dp, end = 40.dp, top = 6.dp, bottom = 6.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                items(ReminderFilter.entries) { option ->
+                items(ReminderFilter.entries, key = { it.name }) { option ->
                     val isSelected = filter == option
                     val label = when (option) {
                         ReminderFilter.ALL -> stringResource(R.string.transaction_list_filter_all)
@@ -629,12 +649,24 @@ private fun ReminderListTab(
                     items(filtered, key = { it.id }) { sub ->
                         SubscriptionCard(
                             subscription = sub,
+                            onRenewClick = { pendingRenew = sub },
                             onDelete = { pendingDelete = sub },
                         )
                     }
                 }
             }
         }
+    }
+
+    pendingRenew?.let { sub ->
+        RenewSubscriptionDialog(
+            subscription = sub,
+            onConfirm = { recordExpense ->
+                onRenew(sub, recordExpense)
+                pendingRenew = null
+            },
+            onDismiss = { pendingRenew = null },
+        )
     }
 
     pendingDelete?.let { sub ->
@@ -648,19 +680,97 @@ private fun ReminderListTab(
     }
 }
 
+@Composable
+private fun RenewSubscriptionDialog(
+    subscription: Subscription,
+    onConfirm: (Boolean) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var recordExpense by remember(subscription.id) { mutableStateOf(false) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = AppTheme.shapes.corner24,
+        containerColor = AppTheme.colors.surface,
+        title = {
+            Text(
+                text = stringResource(R.string.subscription_renew_dialog_title),
+                color = AppTheme.colors.textPrimary,
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = stringResource(
+                        R.string.subscription_renew_dialog_message,
+                        subscription.name,
+                        MoneyFormatter.format(subscription.amount),
+                    ),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = AppTheme.colors.textSecondary,
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .clip(AppTheme.shapes.corner12)
+                        .toggleable(
+                            value = recordExpense,
+                            role = Role.Checkbox,
+                            onValueChange = { recordExpense = it },
+                        )
+                        .padding(horizontal = 4.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Checkbox(
+                        checked = recordExpense,
+                        onCheckedChange = null,
+                    )
+                    Text(
+                        text = stringResource(R.string.subscription_renew_record_expense),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = AppTheme.colors.textPrimary,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onConfirm(recordExpense) },
+                modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.subscription_renew_confirm),
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+            ) {
+                Text(text = stringResource(R.string.action_cancel))
+            }
+        },
+    )
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun SubscriptionCard(
     subscription: Subscription,
+    onRenewClick: () -> Unit,
     onDelete: () -> Unit,
 ) {
-    val now = Clock.System.now()
-    val daysLeft = (subscription.nextDueDate - now).inWholeDays
-    val dueDateStr = subscription.nextDueDate
-        .toLocalDateTime(TimeZone.currentSystemDefault()).date.toString()
+    val tz = TimeZone.currentSystemDefault()
+    val todayDate = Clock.System.now().toLocalDateTime(tz).date
+    val dueDate = subscription.nextDueDate.toLocalDateTime(tz).date
+    val daysLeft = todayDate.daysUntil(dueDate)
+    val dueDateStr = dueDate.toString()
 
     val isOverdue = daysLeft < 0
-    val isUpcoming = daysLeft in 0..subscription.remindDaysBefore.toLong()
+    val isUpcoming = daysLeft in 0..subscription.remindDaysBefore
     val isCompleted = !subscription.isActive
 
     val containerColor = when {
@@ -736,15 +846,15 @@ private fun SubscriptionCard(
                             text = when {
                                 isOverdue -> pluralStringResource(
                                     R.plurals.subscription_overdue,
-                                    (-daysLeft).toInt(),
-                                    (-daysLeft).toInt(),
+                                    -daysLeft,
+                                    -daysLeft,
                                 )
-                                daysLeft == 0L -> stringResource(R.string.subscription_due_today)
-                                daysLeft == 1L -> stringResource(R.string.subscription_due_tomorrow)
+                                daysLeft == 0 -> stringResource(R.string.subscription_due_today)
+                                daysLeft == 1 -> stringResource(R.string.subscription_due_tomorrow)
                                 else -> pluralStringResource(
                                     R.plurals.subscription_due_days,
-                                    daysLeft.toInt(),
-                                    daysLeft.toInt(),
+                                    daysLeft,
+                                    daysLeft,
                                 )
                             },
                             style = MaterialTheme.typography.bodySmall,
@@ -783,6 +893,42 @@ private fun SubscriptionCard(
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                if (!isCompleted) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Surface(
+                        onClick = onRenewClick,
+                        shape = AppTheme.shapes.capsule,
+                        color = AppTheme.colors.surface,
+                        contentColor = AppTheme.colors.textPrimary,
+                        border = BorderStroke(0.5.dp, AppTheme.colors.hairline),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.CheckCircle,
+                                contentDescription = null,
+                                tint = AppTheme.colors.success,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = stringResource(R.string.subscription_mark_paid_renew),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = AppTheme.colors.textPrimary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
             }
         }
     }

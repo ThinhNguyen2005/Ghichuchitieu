@@ -11,6 +11,7 @@ import androidx.room.PrimaryKey
         Index(value = ["is_active"]),
         Index(value = ["is_archived"]),
         Index(value = ["remote_id"]),
+        Index(value = ["is_shared"]),
     ],
 )
 data class WalletEntity(

@@ -5,17 +5,17 @@ import com.notepay.domain.model.Transaction
 import com.notepay.domain.model.TransactionType
 import com.notepay.domain.model.Wallet
 import com.notepay.domain.money.Money
-import kotlin.time.Clock
 import kotlin.time.Instant
 
 object TestData {
-    val NOW: Instant = Clock.System.now()
+    val NOW: Instant = Instant.parse("2026-09-15T10:00:00Z")
 
     fun wallet(
         id: Long = 1L,
         name: String = "Tiền mặt",
         initialBalance: Money = Money.ZERO,
         budgetLimit: Money? = null,
+        createdAt: Instant = NOW,
     ) = Wallet(
         id = id,
         name = name,
@@ -24,6 +24,7 @@ object TestData {
         colorKey = Wallet.COLOR_PRIMARY,
         isActive = true,
         budgetLimit = budgetLimit,
+        createdAt = createdAt,
     )
 
     fun transaction(
@@ -34,6 +35,7 @@ object TestData {
         note: String = "Cơm trưa",
         walletId: Long = 1L,
         occurredAt: Instant = NOW,
+        createdAt: Instant = NOW,
     ) = Transaction(
         id = id,
         amount = amount,
@@ -42,5 +44,6 @@ object TestData {
         note = note,
         occurredAt = occurredAt,
         walletId = walletId,
+        createdAt = createdAt,
     )
 }

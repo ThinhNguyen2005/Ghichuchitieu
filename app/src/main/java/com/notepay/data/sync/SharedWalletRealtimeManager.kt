@@ -65,6 +65,13 @@ class SharedWalletRealtimeManager @Inject constructor(
         }
     }
 
+    suspend fun stopForWallet(walletRemoteId: String) {
+        if (walletRemoteId.isBlank()) return
+        mutex.withLock {
+            unsubscribeLocked(walletRemoteId)
+        }
+    }
+
     suspend fun stopAll() {
         mutex.withLock {
             val keys = channels.keys.toList()

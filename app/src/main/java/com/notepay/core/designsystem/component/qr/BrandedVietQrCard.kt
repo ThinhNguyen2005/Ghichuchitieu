@@ -13,6 +13,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -29,6 +30,7 @@ import com.notepay.core.designsystem.theme.AppTheme
 import com.notepay.core.designsystem.util.VietQrCardData
 import com.notepay.core.designsystem.util.VietQrCardRenderer
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 
 /**
@@ -41,11 +43,32 @@ fun BrandedVietQrCard(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    val cardBitmap by produceState<Bitmap?>(initialValue = null, data) {
-        value = withContext(Dispatchers.Default) {
-            suspendRunCatching {
-                VietQrCardRenderer.renderCardBitmap(context = context, data = data, cardWidthPx = 900)
-            }.getOrNull()
+    val renderedCard by produceState<Pair<VietQrCardData, Bitmap>?>(initialValue = null, data) {
+        var rendered: Bitmap? = null
+        try {
+            rendered = withContext(Dispatchers.Default) {
+                val bitmap = suspendRunCatching {
+                    VietQrCardRenderer.renderCardBitmap(context = context, data = data, cardWidthPx = 900)
+                }.getOrNull()
+                if (!isActive) {
+                    bitmap?.takeUnless { it.isRecycled }?.recycle()
+                    null
+                } else {
+                    bitmap
+                }
+            }
+            value = rendered?.let { data to it }
+            awaitDispose {
+                if (value?.second === rendered) {
+                    value = null
+                }
+                rendered?.takeUnless { it.isRecycled }?.recycle()
+            }
+        } finally {
+            if (value?.second === rendered) {
+                value = null
+            }
+            rendered?.takeUnless { it.isRecycled }?.recycle()
         }
     }
 
@@ -59,10 +82,11 @@ fun BrandedVietQrCard(
         border = BorderStroke(0.5.dp, AppTheme.colors.hairline),
         tonalElevation = 0.dp,
     ) {
-        val bmp = cardBitmap
-        if (bmp != null) {
+        val bmp = renderedCard?.takeIf { it.first == data }?.second?.takeUnless { it.isRecycled }
+        val imageBitmap = remember(bmp) { bmp?.asImageBitmap() }
+        if (imageBitmap != null) {
             Image(
-                bitmap = bmp.asImageBitmap(),
+                bitmap = imageBitmap,
                 contentDescription = stringResource(R.string.cd_vietqr_logo),
                 contentScale = ContentScale.FillWidth,
                 modifier = Modifier

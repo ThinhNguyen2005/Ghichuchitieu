@@ -8,26 +8,35 @@ import com.notepay.R
 import com.notepay.core.designsystem.feedback.FeedbackDuration
 import com.notepay.core.designsystem.feedback.FeedbackType
 import com.notepay.core.designsystem.feedback.UiFeedback
+import com.notepay.domain.model.Category
 import com.notepay.domain.model.Subscription
 import com.notepay.domain.model.Transaction
 import com.notepay.domain.model.TransactionType
 import com.notepay.domain.repository.SubscriptionRepository
 import com.notepay.domain.repository.TransactionRepository
+import com.notepay.domain.repository.WalletRepository
+import com.notepay.domain.usecase.AddTransactionUseCase
 import com.notepay.feature.transaction.form.calculator.AmountParser
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.datetime.DateTimeUnit
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.TimeZone
+import kotlinx.datetime.minus
+import kotlinx.datetime.plus
 import kotlinx.datetime.toLocalDateTime
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.days
@@ -62,22 +71,34 @@ data class AddSubscriptionDialogState(
 }
 
 @HiltViewModel
-class SubscriptionViewModel @Inject constructor(
+class SubscriptionViewModel internal constructor(
     private val subscriptionRepository: SubscriptionRepository,
     private val transactionRepository: TransactionRepository,
-    @param:ApplicationContext private val context: Context,
-    private val savedStateHandle: SavedStateHandle,
+    private val context: Context,
+    private val savedStateHandle: SavedStateHandle = SavedStateHandle(),
+    private val addTransactionUseCase: AddTransactionUseCase? = null,
+    private val walletRepository: WalletRepository? = null,
+    private val clock: Clock = Clock.System,
+    private val timeZone: TimeZone = TimeZone.currentSystemDefault(),
 ) : ViewModel() {
 
-    internal constructor(
+    @Inject
+    constructor(
         subscriptionRepository: SubscriptionRepository,
         transactionRepository: TransactionRepository,
-        context: Context,
+        @ApplicationContext context: Context,
+        savedStateHandle: SavedStateHandle,
+        addTransactionUseCase: AddTransactionUseCase,
+        walletRepository: WalletRepository,
     ) : this(
-        subscriptionRepository = subscriptionRepository,
-        transactionRepository = transactionRepository,
-        context = context,
-        savedStateHandle = SavedStateHandle(),
+        subscriptionRepository,
+        transactionRepository,
+        context,
+        savedStateHandle,
+        addTransactionUseCase,
+        walletRepository,
+        Clock.System,
+        TimeZone.currentSystemDefault(),
     )
 
     private val _feedback = MutableSharedFlow<UiFeedback>(extraBufferCapacity = 1)
@@ -88,37 +109,46 @@ class SubscriptionViewModel @Inject constructor(
     val selectedTab = _selectedTab.asStateFlow()
     val dialogState = _dialogState.asStateFlow()
 
-    // Giới hạn 7 ngày tới cho tab "Sắp đến hạn"
-    private val upcomingLimit = Clock.System.now().plus(7.days)
+    private val refreshTrigger = MutableStateFlow(0)
 
-    val state = combine(
-        subscriptionRepository.observeAll(),
-        subscriptionRepository.observeUpcoming(upcomingLimit),
-        transactionRepository.observeAll(),
-    ) { all, upcoming, transactions ->
-        val tz = TimeZone.currentSystemDefault()
-        val txByDate = transactions.groupBy { it.occurredAt.toLocalDateTime(tz).date }
-        val subByDate = all
-            .filter { it.isActive }
-            .groupBy { it.nextDueDate.toLocalDateTime(tz).date }
-        // 8 giao dịch expense gần nhất để gợi ý prefill nhắc nhở
-        val recent = transactions
-            .filter { it.type == TransactionType.EXPENSE }
-            .sortedByDescending { it.occurredAt }
-            .take(8)
-        SubscriptionUiState(
-            allSubscriptions = all,
-            upcomingSubscriptions = upcoming,
-            calendarTransactions = txByDate,
-            calendarSubscriptions = subByDate,
-            recentTransactions = recent,
-            isLoading = false,
-        )
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val state = refreshTrigger.flatMapLatest {
+        val now = clock.now()
+        val upcomingLimit = now.plus(UPCOMING_WINDOW_DAYS.days)
+        val twelveMonthsAgoMs = now.minus(TRANSACTION_HISTORY_MONTHS, DateTimeUnit.MONTH, timeZone)
+            .toEpochMilliseconds()
+        combine(
+            subscriptionRepository.observeAll(),
+            subscriptionRepository.observeUpcoming(upcomingLimit),
+            transactionRepository.observeByRange(twelveMonthsAgoMs, Long.MAX_VALUE),
+        ) { all, upcoming, transactions ->
+            val txByDate = transactions.groupBy { it.occurredAt.toLocalDateTime(timeZone).date }
+            val subByDate = all
+                .filter { it.isActive }
+                .groupBy { it.nextDueDate.toLocalDateTime(timeZone).date }
+            // 8 giao dịch expense gần nhất để gợi ý prefill nhắc nhở
+            val recent = transactions
+                .filter { it.type == TransactionType.EXPENSE }
+                .sortedByDescending { it.occurredAt }
+                .take(RECENT_EXPENSE_LIMIT)
+            SubscriptionUiState(
+                allSubscriptions = all,
+                upcomingSubscriptions = upcoming,
+                calendarTransactions = txByDate,
+                calendarSubscriptions = subByDate,
+                recentTransactions = recent,
+                isLoading = false,
+            )
+        }
     }.stateIn(
         viewModelScope,
         SharingStarted.WhileSubscribed(5_000),
         SubscriptionUiState(),
     )
+
+    fun refreshTimeWindow() {
+        refreshTrigger.update { it + 1 }
+    }
 
     fun showAddDialog(
         prefillName: String? = null,
@@ -214,10 +244,13 @@ class SubscriptionViewModel @Inject constructor(
         note = savedStateHandle.get<String>(KEY_SUB_NOTE).orEmpty(),
         category = savedStateHandle.get<String>(KEY_SUB_CATEGORY) ?: "subscription",
         nextDueEpochMs = savedStateHandle.get<Long>(KEY_SUB_NEXT_DUE)
-            ?: Clock.System.now().plus(30.days).toEpochMilliseconds(),
+            ?: clock.now().plus(30.days).toEpochMilliseconds(),
     )
 
     private companion object {
+        const val UPCOMING_WINDOW_DAYS = 7
+        const val TRANSACTION_HISTORY_MONTHS = 12
+        const val RECENT_EXPENSE_LIMIT = 8
         const val KEY_SUB_VISIBLE = "sub_dialog_visible"
         const val KEY_SUB_NAME = "sub_dialog_name"
         const val KEY_SUB_AMOUNT = "sub_dialog_amount"
@@ -269,6 +302,60 @@ class SubscriptionViewModel @Inject constructor(
                 )
             }
         }
+    }
+
+    fun renewSubscription(subscription: Subscription, recordExpense: Boolean = false) {
+        viewModelScope.launch {
+            try {
+                if (recordExpense) {
+                    recordRenewalExpenseIfPossible(subscription)
+                }
+                val nextDue = subscription.nextDueDate.plus(
+                    subscription.repeatMonths,
+                    DateTimeUnit.MONTH,
+                    timeZone,
+                )
+                subscriptionRepository.updateNextDueDate(subscription.id, nextDue)
+                _feedback.emit(
+                    UiFeedback(
+                        message = context.getString(R.string.feedback_subscription_renewed),
+                        type = FeedbackType.Success,
+                    ),
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                _feedback.emit(
+                    UiFeedback(
+                        message = context.getString(R.string.feedback_subscription_renew_failed),
+                        actionLabel = context.getString(R.string.action_retry),
+                        type = FeedbackType.Error,
+                        duration = FeedbackDuration.Long,
+                        onAction = { renewSubscription(subscription, recordExpense) },
+                    ),
+                )
+            }
+        }
+    }
+
+    private suspend fun recordRenewalExpenseIfPossible(subscription: Subscription) {
+        val addTransaction = addTransactionUseCase ?: return
+        val wallets = walletRepository ?: return
+        val activeWallet = wallets.observeActive().firstOrNull()
+            ?: wallets.observeAll().firstOrNull()?.firstOrNull()
+            ?: return
+        val category = Category.getAll().firstOrNull { it.id == subscription.category }
+            ?: Category.DEFAULT_EXPENSE
+        val expenseTx = Transaction(
+            id = 0L,
+            amount = subscription.amount,
+            type = TransactionType.EXPENSE,
+            category = category,
+            note = subscription.name.take(Transaction.MAX_NOTE_LENGTH),
+            occurredAt = clock.now(),
+            walletId = activeWallet.id,
+        )
+        addTransaction(expenseTx).getOrThrow()
     }
 
     fun deleteSubscription(id: Long) {

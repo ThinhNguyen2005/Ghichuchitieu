@@ -26,6 +26,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -57,12 +58,15 @@ fun AddWalletScreen(
     var showArchiveConfirm by remember { mutableStateOf(false) }
     var showUnarchiveConfirm by remember { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) {
+    val latestOnSaved by rememberUpdatedState(onSaved)
+    val latestOnFeedback by rememberUpdatedState(onFeedback)
+
+    LaunchedEffect(viewModel) {
         viewModel.feedback.collect { feedback ->
             if (feedback.type == FeedbackType.Success) {
-                onSaved(feedback)
+                latestOnSaved(feedback)
             } else {
-                onFeedback(feedback)
+                latestOnFeedback(feedback)
             }
         }
     }

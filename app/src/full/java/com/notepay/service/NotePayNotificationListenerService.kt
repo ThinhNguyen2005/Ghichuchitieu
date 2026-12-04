@@ -112,7 +112,7 @@ class NotePayNotificationListenerService : NotificationListenerService() {
     companion object {
         internal const val CHANNEL_ID = "notepay_local_parse"
         internal const val NOTIFICATION_ID = 99
-        private const val NOTIFICATION_DEDUP_WINDOW_MILLIS = 2 * 60 * 1000L
+        internal const val NOTIFICATION_DEDUP_WINDOW_MILLIS = 2 * 60 * 1000L
         internal const val TRANSFER_MATCH_WINDOW_MILLIS = 60_000L
 
         @Volatile
@@ -551,11 +551,12 @@ class NotePayNotificationListenerService : NotificationListenerService() {
         }
     }
 
-    private fun reserveNotificationKey(notificationKey: String): Boolean {
-        val now = System.currentTimeMillis()
-        processedNotificationKeys.entries.removeIf { now - it.value > NOTIFICATION_DEDUP_WINDOW_MILLIS }
-        return processedNotificationKeys.putIfAbsent(notificationKey, now) == null
-    }
+    private suspend fun reserveNotificationKey(dedupeKey: String): Boolean =
+        reserveDurableNotificationKey(
+            dedupeKey = dedupeKey,
+            processedKeys = processedNotificationKeys,
+            captureStore = if (::notificationCaptureStore.isInitialized) notificationCaptureStore else null,
+        )
     private fun debugLog(message: String) {
         if (BuildConfig.DEBUG) android.util.Log.d("NotePayNotif", message)
     }
@@ -662,5 +663,25 @@ private fun isMatchingPendingTransfer(
     if (pending.packageName == parsed.sourcePackage) return false
     if (pending.walletId != 0L && pending.walletId == walletToUse.id) return false
     return (currentTime - pending.timestamp) < NotePayNotificationListenerService.TRANSFER_MATCH_WINDOW_MILLIS
+}
+
+private suspend fun reserveDurableNotificationKey(
+    dedupeKey: String,
+    processedKeys: ConcurrentHashMap<String, Long>,
+    captureStore: NotificationCaptureStore?,
+): Boolean {
+    if (dedupeKey.isBlank()) return false
+    val now = System.currentTimeMillis()
+    processedKeys.entries.removeIf {
+        now - it.value > NotePayNotificationListenerService.NOTIFICATION_DEDUP_WINDOW_MILLIS
+    }
+    if (processedKeys.putIfAbsent(dedupeKey, now) != null) return false
+    if (captureStore == null) return true
+    return try {
+        captureStore.tryReserveDedupeKey(dedupeKey)
+    } catch (cancelled: CancellationException) {
+        processedKeys.remove(dedupeKey, now)
+        throw cancelled
+    }
 }
 

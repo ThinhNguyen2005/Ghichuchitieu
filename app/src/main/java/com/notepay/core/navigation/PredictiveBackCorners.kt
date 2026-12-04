@@ -28,6 +28,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 
 /** Animates the back gesture. NavHost handles the transition after commitment. */
 @Composable
@@ -69,6 +70,7 @@ fun AnimatedContentScope.PredictiveBackDestination(
     val scale = remember { Animatable(1f) }
     val cornerRadius = remember { Animatable(0f) }
     val elevation = remember { Animatable(0f) }
+    val shapeCache = remember(maxRadiusPx) { QuantizedRoundedShapeCache(maxRadiusPx) }
 
     PredictiveBackHandler(enabled = true) { progressFlow ->
         try {
@@ -117,7 +119,7 @@ fun AnimatedContentScope.PredictiveBackDestination(
                 this.scaleY = scale.value
                 val r = cornerRadius.value
                 if (r > 0.5f) {
-                    shape = RoundedCornerShape(r)
+                    shape = shapeCache.shapeFor(r)
                     clip = true
                     shadowElevation = elevation.value
                 } else {
@@ -128,5 +130,15 @@ fun AnimatedContentScope.PredictiveBackDestination(
             .background(MaterialTheme.colorScheme.background)
     ) {
         content()
+    }
+}
+
+private class QuantizedRoundedShapeCache(maxRadiusPx: Float) {
+    private val maxStep = maxRadiusPx.roundToInt().coerceAtLeast(1)
+    private val shapes = arrayOfNulls<RoundedCornerShape>(maxStep + 1)
+
+    fun shapeFor(radiusPx: Float): RoundedCornerShape {
+        val step = radiusPx.roundToInt().coerceIn(1, maxStep)
+        return shapes[step] ?: RoundedCornerShape(step.toFloat()).also { shapes[step] = it }
     }
 }

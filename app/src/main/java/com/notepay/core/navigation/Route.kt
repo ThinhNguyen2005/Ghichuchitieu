@@ -82,7 +82,6 @@ sealed interface Route {
             const val ARG_ID = "id"
         }
     }
-    data object AddDummy : Route { override val path = "add-dummy" }
     data object About : Route { override val path = "about" }
     data object NotificationSettings : Route { override val path = "notification-settings" }
     data object BackupRestore : Route { override val path = "backup-restore" }
