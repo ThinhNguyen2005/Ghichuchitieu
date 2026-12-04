@@ -1,6 +1,7 @@
 package com.notepay.feature.stats.main
 
 import android.content.Context
+import androidx.lifecycle.viewModelScope
 import app.cash.turbine.test
 import com.google.common.truth.Truth.assertThat
 import com.notepay.MainDispatcherRule
@@ -22,10 +23,13 @@ import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
+import org.junit.After
 import org.junit.Rule
 import org.junit.Test
 import kotlin.time.Clock
@@ -33,8 +37,15 @@ import kotlin.time.Clock
 @OptIn(ExperimentalCoroutinesApi::class)
 class StatsViewModelTest {
 
+    private val viewModelJobs = mutableListOf<Job>()
+
     @get:Rule
     val mainDispatcherRule = MainDispatcherRule()
+
+    @After
+    fun clearViewModels() = runTest(mainDispatcherRule.testDispatcher) {
+        viewModelJobs.forEach { it.cancelAndJoin() }
+    }
 
     @Test
     fun `state populates periodExpenseBars and filters dynamically when category is selected`() = runTest {
@@ -66,30 +77,9 @@ class StatsViewModelTest {
             walletId = 1L,
         )
 
-        val txRepo = mockk<TransactionRepository> {
-            every { observeAll() } returns flowOf(listOf(foodTx, coffeeTx, salaryTx))
-        }
-        val walletRepo = mockk<WalletRepository> {
-            every { observeAll() } returns flowOf(listOf(wallet))
-        }
-        val subRepo = mockk<SubscriptionRepository> {
-            every { observeAll() } returns flowOf(emptyList())
-        }
-        val feedbackStore = mockk<AdvisorFeedbackStore> {
-            every { feedbacks } returns flowOf(emptyMap())
-        }
-        val budgetAdvisor = mockk<OnDeviceBudgetAdvisor> {
-            coEvery { availability() } returns AdvisorAvailability.STATISTICAL_ONLY
-        }
-        val context = mockk<Context>(relaxed = true)
-
-        val vm = StatsViewModel(
-            transactionRepo = txRepo,
-            walletRepo = walletRepo,
-            subscriptionRepo = subRepo,
-            advisorFeedbackStore = feedbackStore,
-            context = context,
-            budgetAdvisor = budgetAdvisor,
+        val vm = createViewModel(
+            transactions = listOf(foodTx, coffeeTx, salaryTx),
+            wallets = listOf(wallet),
         )
 
         vm.state.test {
@@ -113,7 +103,10 @@ class StatsViewModelTest {
 
             vm.selectRange(StatsRange.WEEK)
             var weekState = awaitItem()
-            while (weekState.currentPeriod?.range != StatsRange.WEEK) {
+            while (
+                weekState.currentPeriod?.range != StatsRange.WEEK ||
+                weekState.selectedCategory != null
+            ) {
                 weekState = awaitItem()
             }
             assertThat(weekState.selectedCategory).isNull()
@@ -238,6 +231,8 @@ class StatsViewModelTest {
             advisorFeedbackStore = feedbackStore,
             context = context,
             budgetAdvisor = budgetAdvisor,
-        )
+        ).also { viewModel ->
+            viewModelJobs += checkNotNull(viewModel.viewModelScope.coroutineContext[Job])
+        }
     }
 }
