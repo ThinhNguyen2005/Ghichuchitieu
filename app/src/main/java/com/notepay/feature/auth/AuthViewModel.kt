@@ -36,6 +36,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.IOException
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.util.Base64
 import javax.inject.Inject
 
 @HiltViewModel
@@ -81,8 +84,10 @@ class AuthViewModel @Inject constructor(
 
         viewModelScope.launch {
             try {
+                val rawNonce = GoogleSignInNonceGenerator.generateRawNonce()
+                val hashedNonce = GoogleSignInNonceGenerator.sha256Hex(rawNonce)
                 val credentialManager = CredentialManager.create(activityContext)
-                val credential = requestGoogleCredential(webClientId) { request ->
+                val credential = requestGoogleCredential(webClientId, hashedNonce) { request ->
                     credentialManager.getCredential(request = request, context = activityContext).credential
                 }
                 if (credential is CustomCredential &&
@@ -91,7 +96,7 @@ class AuthViewModel @Inject constructor(
                     val googleIdTokenCredential = GoogleIdTokenCredential.createFrom(credential.data)
                     val idToken = googleIdTokenCredential.idToken
 
-                    val user = authRepository.signInWithGoogle(idToken).getOrThrow()
+                    val user = authRepository.signInWithGoogle(idToken, rawNonce).getOrThrow()
                     _uiState.update { it.copy(user = user) }
                 } else {
                     emitError(appContext.getString(R.string.auth_error_unsupported_credential))
@@ -190,35 +195,61 @@ class AuthViewModel @Inject constructor(
 
 private const val TAG = "AuthViewModel"
 
+internal object GoogleSignInNonceGenerator {
+    private const val NONCE_BYTE_COUNT = 32
+    private const val HEX_CHARS = "0123456789abcdef"
+    private val secureRandom = SecureRandom()
+
+    fun generateRawNonce(): String {
+        val bytes = ByteArray(NONCE_BYTE_COUNT)
+        secureRandom.nextBytes(bytes)
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+    }
+
+    fun sha256Hex(rawNonce: String): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(rawNonce.toByteArray(Charsets.UTF_8))
+        return buildString(digest.size * 2) {
+            for (byte in digest) {
+                val unsigned = byte.toInt() and 0xFF
+                append(HEX_CHARS[unsigned ushr 4])
+                append(HEX_CHARS[unsigned and 0x0F])
+            }
+        }
+    }
+}
+
 /** Prefer the Google account sheet, then use the explicit button flow if it is unavailable. */
 internal suspend fun requestGoogleCredential(
     webClientId: String,
+    hashedNonce: String? = null,
     getCredential: suspend (GetCredentialRequest) -> Credential,
 ): Credential {
     try {
-        return getCredential(googleSheetCredentialRequest(webClientId, authorizedOnly = true))
+        return getCredential(
+            googleSheetCredentialRequest(webClientId, authorizedOnly = true, hashedNonce = hashedNonce),
+        )
     } catch (_: NoCredentialException) {
         AppLogger.i(TAG, "No authorized Google credentials; trying all accounts")
     }
 
     try {
-        return getCredential(googleSheetCredentialRequest(webClientId, authorizedOnly = false))
+        return getCredential(
+            googleSheetCredentialRequest(webClientId, authorizedOnly = false, hashedNonce = hashedNonce),
+        )
     } catch (_: NoCredentialException) {
         // Google documents that disabled Sign-in prompts can suppress the bottom sheet.
         AppLogger.w(TAG, "Google bottom sheet has no credentials; trying explicit button sign-in")
     }
 
-    return getCredential(
-        GetCredentialRequest.Builder()
-            .addCredentialOption(GetSignInWithGoogleOption.Builder(webClientId).build())
-            .build()
-    )
+    return getCredential(signInWithGoogleCredentialRequest(webClientId, hashedNonce = hashedNonce))
 }
 
 /** Yêu cầu Google ID Token qua bottom sheet; có thể lọc tài khoản đã cấp quyền. */
 internal fun googleSheetCredentialRequest(
     webClientId: String,
     authorizedOnly: Boolean,
+    hashedNonce: String? = null,
 ): GetCredentialRequest =
     GetCredentialRequest.Builder()
         .addCredentialOption(
@@ -226,6 +257,28 @@ internal fun googleSheetCredentialRequest(
                 .setServerClientId(webClientId)
                 .setFilterByAuthorizedAccounts(authorizedOnly)
                 .setAutoSelectEnabled(false)
+                .apply {
+                    if (!hashedNonce.isNullOrBlank()) {
+                        setNonce(hashedNonce)
+                    }
+                }
+                .build()
+        )
+        .build()
+
+/** Yêu cầu Google ID Token qua nút đăng nhập tường minh khi bottom sheet không khả dụng. */
+internal fun signInWithGoogleCredentialRequest(
+    webClientId: String,
+    hashedNonce: String? = null,
+): GetCredentialRequest =
+    GetCredentialRequest.Builder()
+        .addCredentialOption(
+            GetSignInWithGoogleOption.Builder(webClientId)
+                .apply {
+                    if (!hashedNonce.isNullOrBlank()) {
+                        setNonce(hashedNonce)
+                    }
+                }
                 .build()
         )
         .build()

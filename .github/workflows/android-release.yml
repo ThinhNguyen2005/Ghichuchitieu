@@ -80,13 +80,17 @@ jobs:
           } >> "$GITHUB_ENV"
           echo "Release version $version_name resolved to Android versionCode $version_code."
 
-      - name: Validate signing secrets
+      - name: Validate release secrets
         shell: bash
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_NOTEPAY_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_NOTEPAY_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEYSTORE_NOTEPAY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEYSTORE_NOTEPAY_KEY_PASSWORD }}
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+          NOTEPAY_WEB_CLIENT_ID: ${{ secrets.NOTEPAY_WEB_CLIENT_ID }}
         run: |
           set -euo pipefail
           missing=()
@@ -94,19 +98,24 @@ jobs:
           [[ -n "$KEYSTORE_PASSWORD" ]] || missing+=(KEYSTORE_NOTEPAY_PASSWORD)
           [[ -n "$KEY_ALIAS" ]] || missing+=(KEYSTORE_NOTEPAY_ALIAS)
           [[ -n "$KEY_PASSWORD" ]] || missing+=(KEYSTORE_NOTEPAY_KEY_PASSWORD)
+          [[ -n "$GOOGLE_SERVICES_JSON_BASE64" ]] || missing+=(GOOGLE_SERVICES_JSON_BASE64)
+          [[ -n "$SUPABASE_URL" ]] || missing+=(SUPABASE_URL)
+          [[ -n "$SUPABASE_ANON_KEY" ]] || missing+=(SUPABASE_ANON_KEY)
+          [[ -n "$NOTEPAY_WEB_CLIENT_ID" ]] || missing+=(NOTEPAY_WEB_CLIENT_ID)
 
           if (( ${#missing[@]} > 0 )); then
             printf 'Missing required GitHub secret(s): %s\n' "${missing[*]}"
             exit 1
           fi
 
-      - name: Prepare release signing files
+      - name: Prepare release signing & Firebase files
         shell: bash
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_NOTEPAY_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_NOTEPAY_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEYSTORE_NOTEPAY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEYSTORE_NOTEPAY_KEY_PASSWORD }}
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
         run: |
           set -euo pipefail
           umask 077
@@ -118,11 +127,23 @@ jobs:
             printf 'keyAlias=%s\n' "$KEY_ALIAS"
             printf 'keyPassword=%s\n' "$KEY_PASSWORD"
           } > app/signing.properties
+          printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | base64 --decode > app/google-services.json
+          test -s app/google-services.json
 
-      - name: Run Quality Gate (Detekt & Flavor Unit Tests)
-        run: ./gradlew detekt :app:testFullDebugUnitTest :app:testPlayDebugUnitTest --stacktrace
+      - name: Run Quality Gate (Detekt, Lint, Unit Tests & AndroidTest Compile)
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+          NOTEPAY_WEB_CLIENT_ID: ${{ secrets.NOTEPAY_WEB_CLIENT_ID }}
+          NOTEPAY_REQUIRE_RELEASE_SIGNING: "true"
+        run: ./gradlew detekt :app:lintFullDebug :app:lintPlayDebug :app:testFullDebugUnitTest :app:testPlayDebugUnitTest :app:compileFullDebugAndroidTestKotlin :app:compilePlayDebugAndroidTestKotlin --stacktrace
 
       - name: Build Signed Release Artifacts (Full APK, Play APK & Play AAB)
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+          NOTEPAY_WEB_CLIENT_ID: ${{ secrets.NOTEPAY_WEB_CLIENT_ID }}
+          NOTEPAY_REQUIRE_RELEASE_SIGNING: "true"
         run: ./gradlew :app:assembleFullRelease :app:assemblePlayRelease :app:bundlePlayRelease --stacktrace
 
       - name: Verify APK/AAB Metadata & Outputs
@@ -184,9 +205,24 @@ jobs:
             echo "apksigner was not found; refusing to publish unverified APKs."
             exit 1
           fi
+          aapt_path="$(find "$android_home/build-tools" -type f -name aapt -print 2>/dev/null | sort -V | tail -n 1)"
+          if [[ -z "$aapt_path" ]]; then
+            echo "aapt was not found; refusing to publish unverified APKs."
+            exit 1
+          fi
           for apk in "${apk_paths[@]}"; do
-            "$apksigner_path" verify --verbose "$apk"
+            verify_output="$("$apksigner_path" verify --verbose --print-certs "$apk")"
+            printf '%s\n' "$verify_output"
+            if grep -Fq "CN=Android Debug" <<< "$verify_output"; then
+              echo "ERROR: $apk is signed with the Android Debug certificate; refusing to publish."
+              exit 1
+            fi
           done
+          play_manifest_xml="$("$aapt_path" dump xmltree app/build/outputs/apk/play/release/app-play-release.apk AndroidManifest.xml)"
+          if grep -Eq 'NotePayNotificationListenerService|BIND_NOTIFICATION_LISTENER_SERVICE' <<< "$play_manifest_xml"; then
+            echo "ERROR: Play release APK manifest unexpectedly declares notification listener components or permissions."
+            exit 1
+          fi
 
       - name: Prepare Release Assets & R8 Mappings
         shell: bash
@@ -245,4 +281,4 @@ jobs:
         if: ${{ always() }}
         shell: bash
         run: |
-          rm -f app/signing.properties app/release.keystore
+          rm -f app/signing.properties app/release.keystore app/google-services.json

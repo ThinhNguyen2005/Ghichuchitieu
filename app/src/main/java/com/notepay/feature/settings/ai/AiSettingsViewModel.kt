@@ -39,7 +39,7 @@ data class AiSettingsUiState(
     val cloudAiEnabled: Boolean = true,
     val cloudModelName: String = AiSettingsDataStore.DEFAULT_MODEL,
     val availableModels: List<String> = AiSettingsDataStore.AVAILABLE_MODELS,
-    val smartReceiptAiEnabled: Boolean = true,
+    val smartReceiptAiEnabled: Boolean = false,
     val isGeminiNanoAvailable: Boolean = false,
 )
 

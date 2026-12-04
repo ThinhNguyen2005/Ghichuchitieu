@@ -8,6 +8,7 @@ import android.content.Intent
 import androidx.core.app.NotificationCompat
 import com.notepay.R
 import com.notepay.core.designsystem.formatter.MoneyFormatter
+import com.notepay.core.platform.notification.NotificationHelper
 import com.notepay.data.datastore.PendingBankNotification
 import com.notepay.domain.money.Money
 
@@ -69,6 +70,7 @@ internal fun NotePayNotificationListenerService.showPendingTransactionNotificati
             getString(R.string.notif_transaction_ignore_action),
             ignorePendingIntent,
         )
+        .let { NotificationHelper.applyFinancialPrivacy(this, NotePayNotificationListenerService.CHANNEL_ID, it) }
         .build()
 
     manager.notify(notificationId, notification)
@@ -108,6 +110,7 @@ internal fun NotePayNotificationListenerService.showExpenseNotification(
         .setPriority(NotificationCompat.PRIORITY_HIGH)
         .setDefaults(NotificationCompat.DEFAULT_ALL)
         .setAutoCancel(true)
+        .let { NotificationHelper.applyFinancialPrivacy(this, NotePayNotificationListenerService.CHANNEL_ID, it) }
         .build()
 
     manager.notify(NotePayNotificationListenerService.NOTIFICATION_ID, notification)
@@ -135,6 +138,7 @@ internal fun NotePayNotificationListenerService.showIncomeNotification(
         .setPriority(NotificationCompat.PRIORITY_HIGH)
         .setDefaults(NotificationCompat.DEFAULT_ALL)
         .setAutoCancel(true)
+        .let { NotificationHelper.applyFinancialPrivacy(this, NotePayNotificationListenerService.CHANNEL_ID, it) }
         .build()
 
     manager.notify(NotePayNotificationListenerService.NOTIFICATION_ID, notification)
@@ -170,6 +174,7 @@ internal fun NotePayNotificationListenerService.showDebtRepaymentSingleNotificat
         .setPriority(NotificationCompat.PRIORITY_HIGH)
         .setDefaults(NotificationCompat.DEFAULT_ALL)
         .setAutoCancel(true)
+        .let { NotificationHelper.applyFinancialPrivacy(this, NotePayNotificationListenerService.CHANNEL_ID, it) }
         .build()
 
     manager.notify(NotePayNotificationListenerService.NOTIFICATION_ID + 2, notification)
@@ -205,6 +210,7 @@ internal fun NotePayNotificationListenerService.showDebtRepaymentBulkNotificatio
         .setPriority(NotificationCompat.PRIORITY_HIGH)
         .setDefaults(NotificationCompat.DEFAULT_ALL)
         .setAutoCancel(true)
+        .let { NotificationHelper.applyFinancialPrivacy(this, NotePayNotificationListenerService.CHANNEL_ID, it) }
         .build()
 
     manager.notify(NotePayNotificationListenerService.NOTIFICATION_ID + 3, notification)
@@ -243,6 +249,7 @@ internal fun NotePayNotificationListenerService.showBudgetAlertNotification(
         .setPriority(NotificationCompat.PRIORITY_HIGH)
         .setDefaults(NotificationCompat.DEFAULT_ALL)
         .setAutoCancel(true)
+        .let { NotificationHelper.applyFinancialPrivacy(this, "notepay_budget_alert", it) }
         .build()
 
     manager.notify(NotePayNotificationListenerService.NOTIFICATION_ID + 4, notification)
@@ -297,6 +304,7 @@ internal fun NotePayNotificationListenerService.showSubscriptionDetectedNotifica
             getString(R.string.notif_subscription_ignore_action),
             ignorePendingIntent,
         )
+        .let { NotificationHelper.applyFinancialPrivacy(this, NotePayNotificationListenerService.CHANNEL_ID, it) }
         .build()
 
     manager.notify(notifId, notification)
@@ -330,6 +338,7 @@ internal fun NotePayNotificationListenerService.showInternalTransferNotification
         .setPriority(NotificationCompat.PRIORITY_HIGH)
         .setDefaults(NotificationCompat.DEFAULT_ALL)
         .setAutoCancel(true)
+        .let { NotificationHelper.applyFinancialPrivacy(this, NotePayNotificationListenerService.CHANNEL_ID, it) }
         .build()
 
     manager.notify(NotePayNotificationListenerService.NOTIFICATION_ID + 5, notification)
@@ -368,6 +377,7 @@ internal fun NotePayNotificationListenerService.showErrorNotification(
         .setPriority(NotificationCompat.PRIORITY_HIGH)
         .setDefaults(NotificationCompat.DEFAULT_ALL)
         .setAutoCancel(true)
+        .let { NotificationHelper.applyFinancialPrivacy(this, NotePayNotificationListenerService.CHANNEL_ID, it) }
         .build()
 
     manager.notify(NotePayNotificationListenerService.NOTIFICATION_ID + 1, notification)

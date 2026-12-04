@@ -2,6 +2,14 @@ package com.notepay.domain.repository
 
 import com.notepay.domain.model.AuthUser
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+
+enum class SupabaseBridgeStatus {
+    IDLE,
+    CONNECTED,
+    FAILED,
+}
 
 /**
  * Hợp đồng Repository cho Authentication theo Clean Architecture.
@@ -20,10 +28,16 @@ interface AuthRepository {
     val currentUser: AuthUser?
 
     /**
-     * Xác thực với Firebase bằng Google ID Token.
-     * Nonce chỉ dùng khi yêu cầu ID Token từ Google; Firebase không nhận nonce như access token.
+     * Trạng thái cầu nối phiên đăng nhập sang Supabase Auth.
      */
-    suspend fun signInWithGoogle(idToken: String): Result<AuthUser>
+    val supabaseBridgeStatus: StateFlow<SupabaseBridgeStatus>
+        get() = MutableStateFlow(SupabaseBridgeStatus.IDLE)
+
+    /**
+     * Xác thực với Firebase bằng Google ID Token và cầu nối sang Supabase Auth với rawNonce (nếu có).
+     * Nonce chỉ dùng cho Google ID Token / Supabase; Firebase không nhận nonce như access token.
+     */
+    suspend fun signInWithGoogle(idToken: String, rawNonce: String? = null): Result<AuthUser>
 
     /**
      * Đăng xuất khỏi Firebase Auth.

@@ -162,6 +162,9 @@ jobs:
             app/build/reports/tests/
           retention-days: 7
 
+      - name: Compile Instrumentation Tests (Full & Play)
+        run: ./gradlew :app:compileFullDebugAndroidTestKotlin :app:compilePlayDebugAndroidTestKotlin --stacktrace
+
       - name: Assemble Debug APKs (Full & Play)
         run: ./gradlew :app:assembleFullDebug :app:assemblePlayDebug --stacktrace
 

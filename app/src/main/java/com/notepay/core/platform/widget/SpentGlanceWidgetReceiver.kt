@@ -2,9 +2,13 @@ package com.notepay.core.platform.widget
 
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
-import android.content.ComponentName
 import android.content.Context
-import android.content.Intent
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 
 class SpentGlanceWidgetReceiver : AppWidgetProvider() {
 
@@ -13,19 +17,30 @@ class SpentGlanceWidgetReceiver : AppWidgetProvider() {
         appWidgetManager: AppWidgetManager,
         appWidgetIds: IntArray,
     ) {
-        WidgetUpdateHelper.updateSpentGlanceWidgets(context, appWidgetManager, appWidgetIds)
-    }
-
-    override fun onReceive(context: Context, intent: Intent) {
-        super.onReceive(context, intent)
-        if (intent.action == WidgetConstants.ACTION_REFRESH_WIDGETS) {
-            val appWidgetManager = AppWidgetManager.getInstance(context) ?: return
-            val ids = appWidgetManager.getAppWidgetIds(
-                ComponentName(context, SpentGlanceWidgetReceiver::class.java),
-            )
-            if (ids.isNotEmpty()) {
-                WidgetUpdateHelper.updateSpentGlanceWidgets(context, appWidgetManager, ids)
+        if (appWidgetIds.isEmpty()) return
+        val pendingResult = goAsync()
+        val appContext = context.applicationContext
+        receiverScope.launch {
+            try {
+                withTimeout(WIDGET_UPDATE_TIMEOUT_MS) {
+                    WidgetUpdateHelper.updateSpentGlanceWidgetsNow(
+                        appContext,
+                        appWidgetManager,
+                        appWidgetIds,
+                    )
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Keep widget receiver resilient if timeout or widget update fails
+            } finally {
+                pendingResult.finish()
             }
         }
+    }
+
+    private companion object {
+        const val WIDGET_UPDATE_TIMEOUT_MS = 8_000L
+        val receiverScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     }
 }

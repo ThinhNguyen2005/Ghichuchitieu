@@ -50,6 +50,7 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.navigation.compose.composable
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import com.notepay.core.common.AppLogger
 import com.notepay.core.platform.OsCompatHelper
 import com.notepay.R
 import com.notepay.core.designsystem.adaptive.LocalWindowLayout
@@ -118,11 +119,17 @@ fun NotePayNavHost(
     val quickTransferViewModel: QuickTransferViewModel = hiltViewModel()
     val viewTransactionLabel = stringResource(R.string.action_view_transaction)
 
-    LaunchedEffect(pendingRoute) {
-        if (pendingRoute != null) {
-            navController.navigate(pendingRoute) {
+    LaunchedEffect(pendingRoute, startDestination, currentRoute) {
+        val target = pendingRoute ?: return@LaunchedEffect
+        val isOnboarding = startDestination == Route.Welcome.path || currentRoute == Route.Welcome.path
+        if (currentRoute == null || isOnboarding) return@LaunchedEffect
+        try {
+            navController.navigate(target) {
                 launchSingleTop = true
             }
+        } catch (_: IllegalArgumentException) {
+            AppLogger.w("NotePayNavHost", "Ignored invalid pending navigation route")
+        } finally {
             onRouteHandled()
         }
     }

@@ -106,6 +106,7 @@ foreach ($flavor in $flavors) {
         'Check' {
             $tasks.Add(":app:lint${flavor}Debug")
             $tasks.Add(":app:test${flavor}DebugUnitTest")
+            $tasks.Add(":app:compile${flavor}DebugAndroidTestKotlin")
             $tasks.Add(":app:assemble${flavor}Debug")
         }
         'Smoke' { $tasks.Add(":app:connected${flavor}DebugAndroidTest") }

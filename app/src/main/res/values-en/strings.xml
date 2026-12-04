@@ -483,6 +483,8 @@
     <string name="content_description_collapse_keypad">Collapse keypad</string>
 
     <!-- Local notification and background worker copy -->
+    <string name="notif_private_public_title">NotePay</string>
+    <string name="notif_private_public_text">New financial activity update</string>
     <string name="notif_channel_auto_capture_name">Automatic spending recognition</string>
     <string name="notif_channel_auto_capture_desc">Notifications for automatically recorded NotePay transactions</string>
     <string name="notif_channel_budget_name">Spending budget alerts</string>
@@ -957,7 +959,7 @@ Would you like to add it to recurring bills so NotePay can track it automaticall
     <string name="ai_key_save_failure">Could not save the API key securely. Your previously saved key was kept.</string>
     <string name="ai_model_selection_title">AI Model Version</string>
     <string name="ai_smart_receipt_title">Smart Receipt AI</string>
-    <string name="ai_smart_receipt_desc">Automatically extract amount, date, and category from receipt images</string>
+    <string name="ai_smart_receipt_desc">Optional Gemini AI extraction for receipt amount and merchant (automatically redacts account numbers, phone numbers, and balances before sending)</string>
     <string name="ai_section_privacy">Privacy &amp; Security</string>
     <string name="ai_privacy_desc">Your financial data is personal. NotePay never stores receipt photos or transaction data on third-party servers.</string>
 

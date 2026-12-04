@@ -92,7 +92,7 @@ class LocalTransactionImageScanner @Inject constructor(
                     // Try smart AI extraction if enabled and configured
                     val aiExtraction =
                         if (aiSettings.smartReceiptAiEnabled.first() && cloudAdvisor.isConfigured()) {
-                            cloudAdvisor.extractReceiptInfo(fullRawText)
+                            cloudAdvisor.extractReceiptInfo(ReceiptOcrPiiRedactor.redact(fullRawText))
                         } else null
 
                     if (aiExtraction?.amountInCents != null) {

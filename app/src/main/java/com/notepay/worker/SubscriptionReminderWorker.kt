@@ -13,6 +13,7 @@ import androidx.work.WorkerParameters
 import com.notepay.R
 import com.notepay.core.common.AppLogger
 import com.notepay.core.designsystem.formatter.MoneyFormatter
+import com.notepay.core.platform.notification.NotificationHelper
 import com.notepay.domain.repository.SubscriptionRepository
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
@@ -80,13 +81,16 @@ class SubscriptionReminderWorker @AssistedInject constructor(
         }
         val body = context.getString(R.string.notif_subscription_renew_format, amount, dueDate)
 
-        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setContentTitle(title)
-            .setContentText(body)
-            .setSmallIcon(R.drawable.ic_notification)
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setAutoCancel(true)
-            .build()
+        val notification = NotificationHelper.applyFinancialPrivacy(
+            context = context,
+            channelId = CHANNEL_ID,
+            builder = NotificationCompat.Builder(context, CHANNEL_ID)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setSmallIcon(R.drawable.ic_notification)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setAutoCancel(true),
+        ).build()
 
         manager.notify(NOTIFICATION_BASE_ID + id, notification)
     }

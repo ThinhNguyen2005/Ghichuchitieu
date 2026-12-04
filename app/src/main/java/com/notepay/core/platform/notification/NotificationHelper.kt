@@ -81,6 +81,22 @@ object NotificationHelper {
         return true
     }
 
+    fun applyFinancialPrivacy(
+        context: Context,
+        channelId: String,
+        builder: NotificationCompat.Builder,
+    ): NotificationCompat.Builder {
+        val publicNotification = NotificationCompat.Builder(context, channelId)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(context.getString(R.string.notif_private_public_title))
+            .setContentText(context.getString(R.string.notif_private_public_text))
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .build()
+        return builder
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(publicNotification)
+    }
+
     @RequiresPermission(Manifest.permission.POST_NOTIFICATIONS)
     fun sendBudgetAlert(
         context: Context,
@@ -115,15 +131,18 @@ object NotificationHelper {
             context.getString(R.string.notif_budget_instant_warning_content, spentFormatted, limitFormatted)
         }
 
-        val notification = NotificationCompat.Builder(context, CHANNEL_BUDGET_ALERTS)
-            .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle(title)
-            .setContentText(content)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(content))
-            .setContentIntent(pendingIntent)
-            .setAutoCancel(true)
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .build()
+        val notification = applyFinancialPrivacy(
+            context = context,
+            channelId = CHANNEL_BUDGET_ALERTS,
+            builder = NotificationCompat.Builder(context, CHANNEL_BUDGET_ALERTS)
+                .setSmallIcon(R.drawable.ic_notification)
+                .setContentTitle(title)
+                .setContentText(content)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(content))
+                .setContentIntent(pendingIntent)
+                .setAutoCancel(true)
+                .setPriority(NotificationCompat.PRIORITY_HIGH),
+        ).build()
 
         NotificationManagerCompat.from(context).notify(NOTIFICATION_ID_BUDGET, notification)
     }
@@ -157,15 +176,18 @@ object NotificationHelper {
             topCategoryText,
         )
 
-        val notification = NotificationCompat.Builder(context, CHANNEL_WEEKLY_DIGEST)
-            .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle(title)
-            .setContentText(content)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(content))
-            .setContentIntent(pendingIntent)
-            .setAutoCancel(true)
-            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
-            .build()
+        val notification = applyFinancialPrivacy(
+            context = context,
+            channelId = CHANNEL_WEEKLY_DIGEST,
+            builder = NotificationCompat.Builder(context, CHANNEL_WEEKLY_DIGEST)
+                .setSmallIcon(R.drawable.ic_notification)
+                .setContentTitle(title)
+                .setContentText(content)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(content))
+                .setContentIntent(pendingIntent)
+                .setAutoCancel(true)
+                .setPriority(NotificationCompat.PRIORITY_DEFAULT),
+        ).build()
 
         NotificationManagerCompat.from(context).notify(NOTIFICATION_ID_WEEKLY_DIGEST, notification)
     }
