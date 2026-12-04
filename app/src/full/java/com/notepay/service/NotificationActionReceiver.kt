@@ -8,6 +8,7 @@ import androidx.core.app.NotificationCompat
 import com.notepay.R
 import com.notepay.core.common.suspendRunCatching
 import com.notepay.data.datastore.NotificationCaptureStore
+import com.notepay.data.datastore.PendingBankNotification
 import com.notepay.domain.money.Money
 import com.notepay.domain.model.Transaction
 import com.notepay.domain.model.TransactionType
@@ -17,7 +18,9 @@ import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.days
 import kotlin.time.Instant
@@ -63,6 +66,32 @@ class NotificationActionReceiver : BroadcastReceiver() {
         }
     }
 
+    internal suspend fun resolvePendingDecision(
+        pending: PendingBankNotification,
+        approved: Boolean,
+    ): Boolean? {
+        val operationId = pending.id
+        if (addTransaction.isAutoCaptureSaved(operationId)) return true
+        if (!approved) return false
+
+        val category = suggestCategoryUseCase.suggest(
+            pending.note,
+            pending.type == TransactionType.INCOME,
+        )
+        val transaction = Transaction(
+            id = 0L,
+            amount = Money(pending.amountCents),
+            type = pending.type,
+            category = category,
+            note = pending.note,
+            occurredAt = Instant.fromEpochMilliseconds(pending.createdAtMillis),
+            walletId = pending.walletId,
+            isAutoCapture = true,
+            operationId = operationId,
+        )
+        return addTransaction.addPendingAutoCapture(transaction).isSuccess.takeIf { it }
+    }
+
     override fun onReceive(context: Context, intent: Intent?) {
         if (intent == null) return
         val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -103,7 +132,13 @@ class NotificationActionReceiver : BroadcastReceiver() {
                 val pendingResult = goAsync()
                 receiverScope.launch {
                     try {
-                        val result = suspendRunCatching { addTransaction(transaction) }.getOrNull()
+                        val result = try {
+                            withTimeout(GO_ASYNC_TIMEOUT_MILLIS) {
+                                suspendRunCatching { addTransaction(transaction) }.getOrNull()
+                            }
+                        } catch (_: TimeoutCancellationException) {
+                            null
+                        }
                         if (result?.isSuccess == true) {
                             showStatus(context, notificationManager, notificationId, context.getString(R.string.autocapture_save_success))
                         } else {
@@ -140,14 +175,20 @@ class NotificationActionReceiver : BroadcastReceiver() {
                     nextDueDate = Clock.System.now() + 30.days,
                     repeatMonths = 1,
                     remindDaysBefore = 1,
-                    note = "Tự động phát hiện từ thông báo",
+                    note = context.getString(R.string.autocapture_subscription_default_note),
                     isActive = true
                 )
 
                 val pendingResult = goAsync()
                 receiverScope.launch {
                     try {
-                        val result = suspendRunCatching { subscriptionRepository.upsert(subscription) }
+                        val result = try {
+                            withTimeout(GO_ASYNC_TIMEOUT_MILLIS) {
+                                suspendRunCatching { subscriptionRepository.upsert(subscription) }
+                            }
+                        } catch (_: TimeoutCancellationException) {
+                            Result.failure(IllegalStateException("Subscription save timed out"))
+                        }
                         if (result.isSuccess) {
                             showStatus(
                                 context,
@@ -189,40 +230,39 @@ class NotificationActionReceiver : BroadcastReceiver() {
         val pendingResult = goAsync()
         receiverScope.launch {
             try {
-                val pending = notificationCaptureStore.takePending(pendingId)
-                if (pending == null) {
-                    if (notificationId != -1) notificationManager.cancel(notificationId)
-                    return@launch
-                }
-                if (!approved) {
-                    notificationCaptureStore.recordDecision(pending.fingerprint, approved = false)
-                    showStatus(context, notificationManager, notificationId, context.getString(R.string.autocapture_pending_ignored))
-                    if (notificationId != -1) notificationManager.cancel(notificationId)
-                    return@launch
-                }
-
-                val category = suggestCategoryUseCase.suggest(
-                    pending.note,
-                    pending.type == TransactionType.INCOME,
-                )
-                val transaction = Transaction(
-                    id = 0L,
-                    amount = Money(pending.amountCents),
-                    type = pending.type,
-                    category = category,
-                    note = pending.note,
-                    occurredAt = Instant.fromEpochMilliseconds(pending.createdAtMillis),
-                    walletId = pending.walletId,
-                    isAutoCapture = true,
-                )
-                val result = suspendRunCatching { addTransaction(transaction) }.getOrNull()
-                if (result?.isSuccess == true) {
-                    notificationCaptureStore.recordDecision(pending.fingerprint, approved = true)
-                    showStatus(context, notificationManager, notificationId, context.getString(R.string.autocapture_pending_confirmed))
-                    if (notificationId != -1) notificationManager.cancel(notificationId)
-                } else {
-                    notificationCaptureStore.savePending(pending)
+                val decisionResult = try {
+                    withTimeout(GO_ASYNC_TIMEOUT_MILLIS) {
+                        suspendRunCatching {
+                            notificationCaptureStore.processPendingDecision(pendingId) { pending ->
+                                resolvePendingDecision(pending, approved)
+                            }
+                        }
+                    }
+                } catch (_: TimeoutCancellationException) {
                     showStatus(context, notificationManager, notificationId, context.getString(R.string.autocapture_save_error))
+                    return@launch
+                }
+                val decision = decisionResult.getOrNull()
+                if (decisionResult.isFailure) {
+                    showStatus(context, notificationManager, notificationId, context.getString(R.string.autocapture_save_error))
+                    return@launch
+                }
+                if (decision == null) {
+                    if (notificationId != -1) notificationManager.cancel(notificationId)
+                    return@launch
+                }
+                when (decision.approved) {
+                    true -> {
+                        showStatus(context, notificationManager, notificationId, context.getString(R.string.autocapture_pending_confirmed))
+                        if (notificationId != -1) notificationManager.cancel(notificationId)
+                    }
+                    false -> {
+                        showStatus(context, notificationManager, notificationId, context.getString(R.string.autocapture_pending_ignored))
+                        if (notificationId != -1) notificationManager.cancel(notificationId)
+                    }
+                    null -> {
+                        showStatus(context, notificationManager, notificationId, context.getString(R.string.autocapture_save_error))
+                    }
                 }
             } finally {
                 pendingResult.finish()
@@ -231,6 +271,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
     }
 
     private companion object {
+        const val GO_ASYNC_TIMEOUT_MILLIS = 8_000L
         const val STATUS_NOTIFICATION_ID = 900_001
         const val STATUS_NOTIFICATION_TIMEOUT_MILLIS = 5_000L
     }

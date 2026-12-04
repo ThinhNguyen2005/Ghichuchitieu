@@ -100,10 +100,27 @@ class TransactionRepositoryImpl @Inject constructor(
     override suspend fun getById(id: Long): Transaction? =
         dao.getById(id)?.let(mapper::toDomain)
 
-    override suspend fun upsert(transaction: Transaction): Long {
+    override suspend fun getByOperationId(operationId: String): Transaction? =
+        dao.getByOperationId(operationId)?.let(mapper::toDomain)
+
+    override suspend fun upsert(transaction: Transaction): Long = upsert(transaction, deduplicatePendingCapture = false)
+
+    override suspend fun upsertPendingAutoCapture(transaction: Transaction): Long {
+        require(transaction.id == 0L && transaction.isAutoCapture && !transaction.operationId.isNullOrBlank()) {
+            "Pending auto-captures require a new transaction and operation ID"
+        }
+        return upsert(transaction, deduplicatePendingCapture = true)
+    }
+
+    private suspend fun upsert(transaction: Transaction, deduplicatePendingCapture: Boolean): Long {
         val id = database.withTransaction {
             require(!transaction.isInternalTransfer && transaction.transferGroupId == null) {
                 "Transfers can only be created as a pair"
+            }
+            if (deduplicatePendingCapture && transaction.id == 0L && !transaction.operationId.isNullOrBlank()) {
+                dao.getByOperationId(transaction.operationId)?.takeIf {
+                    it.isAutoCapture && it.walletId == transaction.walletId
+                }?.let { return@withTransaction it.id }
             }
             if (transaction.id != 0L) {
                 val existing = dao.getById(transaction.id)

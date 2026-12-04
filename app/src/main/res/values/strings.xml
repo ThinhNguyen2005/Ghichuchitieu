@@ -1107,6 +1107,7 @@ Bạn có muốn thêm vào danh sách hóa đơn định kỳ để NotePay t�
     <string name="autocapture_save_error">Lỗi: Không thể lưu giao dịch.</string>
     <string name="autocapture_subscription_success">Đã thêm hóa đơn định kỳ thành công! 📅</string>
     <string name="autocapture_subscription_error">Lỗi: Không thể thêm hóa đơn định kỳ.</string>
+    <string name="autocapture_subscription_default_note">Tự động phát hiện từ thông báo</string>
     <string name="notif_transaction_pending_title">Xác nhận giao dịch ngân hàng</string>
     <string name="notif_transaction_pending_content">%1$s • %2$s</string>
     <string name="notif_transaction_pending_big_text">Số tiền: %1$s\nVí: %2$s\nNội dung: %3$s</string>

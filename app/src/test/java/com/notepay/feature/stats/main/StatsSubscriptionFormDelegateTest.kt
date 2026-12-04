@@ -11,6 +11,7 @@ import io.mockk.coVerify
 import io.mockk.mockk
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Test
@@ -44,6 +45,7 @@ class StatsSubscriptionFormDelegateTest {
         assertThat(restored.note).isEqualTo("Gia đình")
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     @Test
     fun `save prevents duplicates and completion preserves a newer draft`() = runTest {
         val saved = CompletableDeferred<Long>()

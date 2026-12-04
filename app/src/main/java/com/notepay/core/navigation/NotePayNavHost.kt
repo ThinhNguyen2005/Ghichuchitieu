@@ -412,7 +412,7 @@ private fun QuickTransferSheetHost(
     onFeedback: (UiFeedback) -> Unit,
 ) {
     val form by viewModel.form.collectAsStateWithLifecycle()
-    val wallets by viewModel.wallets.collectAsStateWithLifecycle()
+    val walletSnapshot by viewModel.walletSnapshot.collectAsStateWithLifecycle()
 
     LaunchedEffect(viewModel, onFeedback) {
         viewModel.feedback.collect { feedback ->
@@ -420,10 +420,10 @@ private fun QuickTransferSheetHost(
         }
     }
 
-    if (form.isVisible) {
+    if (form.isVisible && walletSnapshot.isLoaded) {
         TransferBottomSheet(
             form = form,
-            wallets = wallets,
+            wallets = walletSnapshot.wallets,
             onDismiss = viewModel::close,
             onFromWalletChange = viewModel::onFromWalletChanged,
             onToWalletChange = viewModel::onToWalletChanged,
