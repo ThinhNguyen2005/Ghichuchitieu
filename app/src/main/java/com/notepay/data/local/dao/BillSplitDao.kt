@@ -42,6 +42,6 @@ interface BillSplitDao {
     @Query("DELETE FROM bill_splits WHERE id = :id")
     suspend fun delete(id: Long)
 
-    @Query("UPDATE bill_splits SET is_paid = 1, paid_at = :paidAt WHERE id = :id")
-    suspend fun markAsPaid(id: Long, paidAt: Long)
+    @Query("UPDATE bill_splits SET is_paid = 1, paid_at = :paidAt WHERE id = :id AND is_paid = 0")
+    suspend fun markAsPaid(id: Long, paidAt: Long): Int
 }

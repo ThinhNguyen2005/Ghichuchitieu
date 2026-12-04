@@ -5,7 +5,9 @@ import androidx.lifecycle.SavedStateHandle
 import com.notepay.R
 import com.notepay.core.designsystem.feedback.FeedbackType
 import com.notepay.core.designsystem.feedback.UiFeedback
+import com.notepay.domain.model.CurrencyConverter
 import com.notepay.domain.model.TransactionNotePolicy
+import com.notepay.domain.shared.SharedWalletPermissionDeniedException
 import com.notepay.domain.usecase.TransferBetweenWalletsUseCase
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -14,6 +16,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.math.BigDecimal
+import java.math.RoundingMode
+import java.util.Locale
 
 /**
  * Shared transfer-sheet state holder and validation/submission controller used by both
@@ -27,6 +32,7 @@ internal class TransferFormController(
     private val walletsProvider: () -> List<WalletAssetItem>,
     private val onFeedback: (UiFeedback) -> Unit,
     private val savedStateHandle: SavedStateHandle? = null,
+    private val ratesProvider: () -> Map<String, BigDecimal>? = { null },
 ) {
     private val _form = MutableStateFlow(restoreInitialState())
     val form: StateFlow<TransferFormState> = _form.asStateFlow()
@@ -60,9 +66,20 @@ internal class TransferFormController(
         if (_form.value.isSubmitting) return
         val currentWallets = walletsProvider()
         val target = currentWallets.firstOrNull { it.wallet.id == walletId } ?: return
-        val fromId = currentWallets.firstOrNull { it.wallet.isAsset && it.wallet.id != walletId }?.wallet?.id
+        val fromWallet = currentWallets.firstOrNull {
+            it.wallet.isAsset &&
+                it.wallet.id != walletId &&
+                it.wallet.currencyCode.equals(target.wallet.currencyCode, ignoreCase = true)
+        } ?: currentWallets.firstOrNull { it.wallet.isAsset && it.wallet.id != walletId }
+        val fromId = fromWallet?.wallet?.id
         val debtCents = if (target.balance.amountInCents < 0L) -target.balance.amountInCents else 0L
-        val defaultAmount = if (debtCents > 0L) (debtCents / 100L).toString() else ""
+        val sourceCurrency = fromWallet?.wallet?.currencyCode ?: target.wallet.currencyCode
+        val defaultCents = resolvePayCardDefaultCents(
+            debtCents = debtCents,
+            targetCurrency = target.wallet.currencyCode,
+            sourceCurrency = sourceCurrency,
+        )
+        val defaultAmount = formatEditableAmount(defaultCents, sourceCurrency)
         updateFormState {
             TransferFormState(
                 isVisible = true,
@@ -81,7 +98,15 @@ internal class TransferFormController(
     }
 
     fun onFromWalletChanged(walletId: Long) {
-        val walletIds = walletsProvider().map { it.wallet.id }
+        val currentWallets = walletsProvider()
+        val walletIds = currentWallets.map { it.wallet.id }
+        val newFromCurrency = currentWallets
+            .firstOrNull { it.wallet.id == walletId }
+            ?.wallet
+            ?.currencyCode
+            ?.uppercase(Locale.ROOT)
+            ?: "VND"
+        val isZeroDecimal = newFromCurrency in CurrencyConverter.zeroDecimalCurrencies
         updateFormState { state ->
             if (state.isSubmitting) return@updateFormState state
             val nextTo = if (state.toWalletId == walletId) {
@@ -89,7 +114,17 @@ internal class TransferFormController(
             } else {
                 state.toWalletId
             }
-            state.copy(fromWalletId = walletId, toWalletId = nextTo, submitError = null)
+            val nextAmount = if (isZeroDecimal) {
+                state.amountInput.substringBefore('.').substringBefore(',').filter(Char::isDigit)
+            } else {
+                sanitizeDecimalAmountInput(state.amountInput)
+            }
+            state.copy(
+                fromWalletId = walletId,
+                toWalletId = nextTo,
+                amountInput = nextAmount,
+                submitError = null,
+            )
         }
     }
 
@@ -104,7 +139,18 @@ internal class TransferFormController(
             if (state.isSubmitting) {
                 state
             } else {
-                state.copy(amountInput = input.filter(Char::isDigit), submitError = null)
+                val sourceCurrency = walletsProvider()
+                    .firstOrNull { it.wallet.id == state.fromWalletId }
+                    ?.wallet
+                    ?.currencyCode
+                    ?.uppercase(Locale.ROOT)
+                    ?: "VND"
+                val sanitized = if (sourceCurrency in CurrencyConverter.zeroDecimalCurrencies) {
+                    input.filter(Char::isDigit)
+                } else {
+                    sanitizeDecimalAmountInput(input)
+                }
+                state.copy(amountInput = sanitized, submitError = null)
             }
         }
     }
@@ -124,6 +170,7 @@ internal class TransferFormController(
                 toWalletId = current.toWalletId,
                 amountInput = current.amountInput,
                 wallets = walletsProvider(),
+                rates = ratesProvider(),
             )
         ) {
             is TransferValidation.Invalid -> Unit
@@ -139,13 +186,15 @@ internal class TransferFormController(
                 val result = transferBetweenWalletsUseCase(
                     fromWalletId = transfer.from.wallet.id,
                     toWalletId = transfer.to.wallet.id,
-                    amount = transfer.amount,
+                    amount = transfer.outgoingAmount,
                     outgoingNote = TransactionNotePolicy.truncate(
                         context.getString(R.string.transfer_note_to, transfer.to.wallet.name, noteText),
                     ),
                     incomingNote = TransactionNotePolicy.truncate(
                         context.getString(R.string.transfer_note_from, transfer.from.wallet.name, noteText),
                     ),
+                    incomingAmount = transfer.incomingAmount,
+                    rates = ratesProvider(),
                 )
                 if (result.isSuccess) {
                     updateFormState { TransferFormState() }
@@ -156,17 +205,81 @@ internal class TransferFormController(
                         ),
                     )
                 } else {
-                    updateFormState { it.copy(submitError = TransferError.Failed) }
+                    val submitError = mapSubmitError(result.exceptionOrNull())
+                    updateFormState { it.copy(submitError = submitError) }
                 }
             } catch (cancelled: CancellationException) {
                 updateFormState { TransferFormState() }
                 throw cancelled
-            } catch (_: Exception) {
-                updateFormState { it.copy(submitError = TransferError.Failed) }
+            } catch (error: Exception) {
+                updateFormState { it.copy(submitError = mapSubmitError(error)) }
             } finally {
                 updateFormState { it.copy(isSubmitting = false) }
             }
         }
+    }
+
+    private fun mapSubmitError(error: Throwable?): TransferError = when (error) {
+        is SharedWalletPermissionDeniedException -> TransferError.PermissionDenied
+        else -> TransferError.Failed
+    }
+
+    private fun resolvePayCardDefaultCents(
+        debtCents: Long,
+        targetCurrency: String,
+        sourceCurrency: String,
+    ): Long {
+        if (debtCents <= 0L) return 0L
+        if (targetCurrency.equals(sourceCurrency, ignoreCase = true)) return debtCents
+        return CurrencyConverter.convertCentsBetweenOrNull(
+            amountCents = debtCents,
+            fromCode = targetCurrency,
+            toCode = sourceCurrency,
+            rates = ratesProvider(),
+        ) ?: 0L
+    }
+
+    private fun formatEditableAmount(cents: Long, currencyCode: String): String {
+        if (cents <= 0L) return ""
+        val codeUpper = currencyCode.uppercase(Locale.ROOT)
+        if (codeUpper in CurrencyConverter.zeroDecimalCurrencies) {
+            return BigDecimal.valueOf(cents)
+                .movePointLeft(2)
+                .setScale(0, RoundingMode.HALF_UP)
+                .toPlainString()
+        }
+        return if (cents % 100L == 0L) {
+            (cents / 100L).toString()
+        } else {
+            BigDecimal.valueOf(cents)
+                .movePointLeft(2)
+                .setScale(2, RoundingMode.UNNECESSARY)
+                .toPlainString()
+        }
+    }
+
+    private fun sanitizeDecimalAmountInput(input: String): String {
+        val builder = StringBuilder(input.length)
+        var hasDot = false
+        var decimalDigits = 0
+        for (ch in input) {
+            when {
+                ch.isDigit() -> {
+                    if (!hasDot) {
+                        builder.append(ch)
+                    } else if (decimalDigits < MAX_DECIMAL_DIGITS) {
+                        builder.append(ch)
+                        decimalDigits++
+                    }
+                }
+                (ch == '.' || ch == ',') && !hasDot -> {
+                    if (builder.isEmpty()) builder.append('0')
+                    builder.append('.')
+                    hasDot = true
+                }
+            }
+        }
+        return builder.toString()
     }
 
     private inline fun updateFormState(transform: (TransferFormState) -> TransferFormState) {
@@ -200,6 +313,7 @@ internal class TransferFormController(
     }
 
     private companion object {
+        const val MAX_DECIMAL_DIGITS = 2
         const val KEY_SUBMITTING = "transfer_form_submitting"
         const val KEY_VISIBLE = "transfer_form_visible"
         const val KEY_FROM_ID = "transfer_form_from_id"

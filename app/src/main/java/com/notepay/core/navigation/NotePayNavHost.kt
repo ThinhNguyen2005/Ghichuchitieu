@@ -430,6 +430,7 @@ private fun QuickTransferSheetHost(
             onAmountChange = viewModel::onAmountChanged,
             onNoteChange = viewModel::onNoteChanged,
             onConfirm = viewModel::executeTransfer,
+            rates = walletSnapshot.rates,
         )
     }
 }

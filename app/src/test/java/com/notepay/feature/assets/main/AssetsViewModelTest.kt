@@ -142,6 +142,7 @@ class AssetsViewModelTest {
             }
 
             assertThat(current.hasForeignCurrency).isTrue()
+            assertThat(current.rates).isEqualTo(rates)
             assertThat(current.totalAssetsVnd).isEqualTo(Money(5_000_000_00L))
             assertThat(current.totalNetWorth).isEqualTo(Money(5_000_000_00L))
         }

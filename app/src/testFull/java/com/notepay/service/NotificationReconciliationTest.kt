@@ -34,10 +34,10 @@ import org.robolectric.Robolectric
 import org.junit.Rule
 import com.notepay.MainDispatcherRule
 
+import com.notepay.R
 import com.notepay.data.datastore.BudgetSettingsStore
 import com.notepay.data.datastore.KnownBankApps
 import com.notepay.domain.money.Money
-import com.notepay.core.designsystem.formatter.MoneyFormatter
 
 /**
  * Unit tests cho cơ chế đối soát tự động (Auto-Reconciliation) khi nhận thông báo ngân hàng
@@ -128,6 +128,11 @@ class NotificationReconciliationTest {
         every { subscriptionRepository.observeAll() } returns flowOf(emptyList())
         coEvery { walletRepository.getById(tpBankWallet.id) } returns tpBankWallet
         coEvery { transactionRepository.upsert(any()) } returns 100L
+        coEvery {
+            billSplitRepository.markSplitsPaidAtomically(any(), any(), any())
+        } coAnswers {
+            thirdArg<suspend () -> Long>().invoke()
+        }
     }
 
     // ─────────────────────── Reconciliation: Khớp mã ───────────────────────
@@ -147,12 +152,15 @@ class NotificationReconciliationTest {
         service.onNotificationPosted(sbn)
         testScheduler.advanceUntilIdle()
 
-        // Verify đánh dấu đã trả
-        coVerify(exactly = 1) { billSplitRepository.markAsPaid(unpaidSplitBanA.id, any()) }
+        // Verify đánh dấu đã trả nguyên tử
+        coVerify(exactly = 1) {
+            billSplitRepository.markSplitsPaidAtomically(listOf(unpaidSplitBanA.id), any(), any())
+        }
+        coVerify(exactly = 0) { billSplitRepository.markAsPaid(any(), any()) }
     }
 
     @Test
-    fun `reconciliation - income notification matching memoCode reduces parent transaction amount`() = runTest {
+    fun `reconciliation - income notification matching memoCode records income refund without mutating parent`() = runTest {
         // Given: thông báo nhận tiền +20.000đ với nội dung "NP15 BAN A"
         every { billSplitRepository.observeUnpaid() } returns flowOf(listOf(unpaidSplitBanA))
         coEvery { transactionRepository.getById(15L) } returns parentTransaction
@@ -169,11 +177,138 @@ class NotificationReconciliationTest {
         service.onNotificationPosted(sbn)
         testScheduler.advanceUntilIdle()
 
-        // Xác minh giao dịch gốc được cập nhật với số tiền giảm trừ
-        assertThat(capturedTx.captured.id).isEqualTo(parentTransaction.id)
-        assertThat(capturedTx.captured.amount).isEqualTo(Money(70_000_00L)) // 90k - 20k = 70k
-        val expectedNote = "Bữa tối nhà hàng (Ban A trả ${MoneyFormatter.format(unpaidSplitBanA.amount)})"
+        // Xác minh ghi nhận giao dịch INCOME mới thay vì trừ tiền giao dịch gốc
+        assertThat(capturedTx.captured.id).isEqualTo(0L)
+        assertThat(capturedTx.captured.amount).isEqualTo(Money(20_000_00L))
+        assertThat(capturedTx.captured.type).isEqualTo(TransactionType.INCOME)
+        assertThat(capturedTx.captured.category).isEqualTo(parentTransaction.category)
+        assertThat(capturedTx.captured.walletId).isEqualTo(tpBankWallet.id)
+        assertThat(capturedTx.captured.isAutoCapture).isTrue()
+        val expectedNote = service.getString(
+            R.string.notif_debt_repayment_note,
+            unpaidSplitBanA.debtorName,
+            unpaidSplitBanA.memoCode,
+        )
         assertThat(capturedTx.captured.note).isEqualTo(expectedNote)
+    }
+
+    @Test
+    fun `reconciliation - full 100 percent repayment succeeds without Money zero crash and preserves parent`() = runTest {
+        val fullSplit = unpaidSplitBanA.copy(amount = parentTransaction.amount)
+        every { billSplitRepository.observeUnpaid() } returns flowOf(listOf(fullSplit))
+        coEvery { transactionRepository.getById(15L) } returns parentTransaction
+
+        val captured = mutableListOf<Transaction>()
+        coEvery { transactionRepository.upsert(capture(captured)) } returns 101L
+
+        val sbn = buildIncomeNotification(
+            packageName = "com.tpbank",
+            amountStr = "+90,000",
+            memoContent = "NP15 BAN A",
+        )
+
+        service.onNotificationPosted(sbn)
+        testScheduler.advanceUntilIdle()
+
+        coVerify(exactly = 1) {
+            billSplitRepository.markSplitsPaidAtomically(listOf(fullSplit.id), any(), any())
+        }
+        assertThat(captured).hasSize(1)
+        val refundTx = captured.single()
+        assertThat(refundTx.id).isEqualTo(0L)
+        assertThat(refundTx.type).isEqualTo(TransactionType.INCOME)
+        assertThat(refundTx.amount).isEqualTo(Money(90_000_00L))
+        assertThat(refundTx.walletId).isEqualTo(tpBankWallet.id)
+        assertThat(refundTx.category).isEqualTo(parentTransaction.category)
+    }
+
+    @Test
+    fun `reconciliation - single underpayment does not mark split paid and records standard income`() = runTest {
+        every { billSplitRepository.observeUnpaid() } returns flowOf(listOf(unpaidSplitBanA))
+        coEvery { transactionRepository.getById(15L) } returns parentTransaction
+
+        val capturedTx = slot<Transaction>()
+        coEvery { transactionRepository.upsert(capture(capturedTx)) } returns 102L
+
+        val sbn = buildIncomeNotification(
+            packageName = "com.tpbank",
+            amountStr = "+10,000",
+            memoContent = "NP15 BAN A",
+        )
+
+        service.onNotificationPosted(sbn)
+        testScheduler.advanceUntilIdle()
+
+        coVerify(exactly = 0) { billSplitRepository.markSplitsPaidAtomically(any(), any(), any()) }
+        coVerify(exactly = 0) { billSplitRepository.markAsPaid(any(), any()) }
+        coVerify(exactly = 1) { transactionRepository.upsert(any()) }
+        assertThat(capturedTx.captured.type).isEqualTo(TransactionType.INCOME)
+        assertThat(capturedTx.captured.amount).isEqualTo(Money(10_000_00L))
+        assertThat(capturedTx.captured.walletId).isEqualTo(tpBankWallet.id)
+    }
+
+    @Test
+    fun `reconciliation - bulk underpayment does not mark splits paid and records standard income`() = runTest {
+        val split1 = unpaidSplitBanA.copy(id = 10L, amount = Money(20_000_00L))
+        val split2 = unpaidSplitBanA.copy(id = 20L, amount = Money(30_000_00L))
+        every { billSplitRepository.observeUnpaid() } returns flowOf(listOf(split1, split2))
+
+        val capturedTx = slot<Transaction>()
+        coEvery { transactionRepository.upsert(capture(capturedTx)) } returns 103L
+
+        val sbn = buildIncomeNotification(
+            packageName = "com.tpbank",
+            amountStr = "+30,000",
+            memoContent = "NP BAN A",
+        )
+
+        service.onNotificationPosted(sbn)
+        testScheduler.advanceUntilIdle()
+
+        coVerify(exactly = 0) { billSplitRepository.markSplitsPaidAtomically(any(), any(), any()) }
+        coVerify(exactly = 0) { billSplitRepository.markAsPaid(any(), any()) }
+        coVerify(exactly = 1) { transactionRepository.upsert(any()) }
+        assertThat(capturedTx.captured.type).isEqualTo(TransactionType.INCOME)
+        assertThat(capturedTx.captured.amount).isEqualTo(Money(30_000_00L))
+        assertThat(capturedTx.captured.walletId).isEqualTo(tpBankWallet.id)
+    }
+
+    @Test
+    fun `reconciliation - repayment into different wallet credits receiving wallet not parent wallet`() = runTest {
+        val receivingWallet = tpBankWallet.copy(
+            id = 2L,
+            name = "Ví VCB",
+            isActive = false,
+            linkedPackageName = "com.VCB",
+        )
+        val foodParentTx = parentTransaction.copy(category = Category.FOOD, walletId = tpBankWallet.id)
+        every { walletRepository.observeAll() } returns flowOf(listOf(tpBankWallet, receivingWallet))
+        coEvery { walletRepository.getById(receivingWallet.id) } returns receivingWallet
+        every { billSplitRepository.observeUnpaid() } returns flowOf(listOf(unpaidSplitBanA))
+        coEvery { transactionRepository.getById(15L) } returns foodParentTx
+
+        val capturedTx = slot<Transaction>()
+        coEvery { transactionRepository.upsert(capture(capturedTx)) } returns 104L
+
+        val sbn = buildIncomeNotification(
+            packageName = "com.VCB",
+            amountStr = "+20,000",
+            memoContent = "NP15 BAN A",
+            title = "Vietcombank",
+        )
+
+        service.onNotificationPosted(sbn)
+        testScheduler.advanceUntilIdle()
+
+        coVerify(exactly = 1) {
+            billSplitRepository.markSplitsPaidAtomically(listOf(unpaidSplitBanA.id), any(), any())
+        }
+        assertThat(capturedTx.captured.id).isEqualTo(0L)
+        assertThat(capturedTx.captured.walletId).isEqualTo(receivingWallet.id)
+        assertThat(capturedTx.captured.walletId).isNotEqualTo(tpBankWallet.id)
+        assertThat(capturedTx.captured.type).isEqualTo(TransactionType.INCOME)
+        assertThat(capturedTx.captured.amount).isEqualTo(Money(20_000_00L))
+        assertThat(capturedTx.captured.category).isEqualTo(Category.FOOD)
     }
 
     @Test
@@ -191,6 +326,7 @@ class NotificationReconciliationTest {
         testScheduler.advanceUntilIdle()
 
         // Không được đánh dấu đã trả
+        coVerify(exactly = 0) { billSplitRepository.markSplitsPaidAtomically(any(), any(), any()) }
         coVerify(exactly = 0) { billSplitRepository.markAsPaid(any(), any()) }
     }
 
@@ -209,6 +345,7 @@ class NotificationReconciliationTest {
         testScheduler.advanceUntilIdle()
 
         // Không được đánh dấu đã trả dù memo khớp (vì là giao dịch chi tiêu)
+        coVerify(exactly = 0) { billSplitRepository.markSplitsPaidAtomically(any(), any(), any()) }
         coVerify(exactly = 0) { billSplitRepository.markAsPaid(any(), any()) }
     }
 
@@ -226,8 +363,8 @@ class NotificationReconciliationTest {
         service.onNotificationPosted(sbn)
         testScheduler.advanceUntilIdle()
 
-        // Không gọi markAsPaid
-        coVerify(exactly = 0) { billSplitRepository.markAsPaid(any(), any()) }
+        // Không gọi markSplitsPaidAtomically
+        coVerify(exactly = 0) { billSplitRepository.markSplitsPaidAtomically(any(), any(), any()) }
         // Nhưng giao dịch thông thường vẫn được ghi
         coVerify(exactly = 1) { transactionRepository.upsert(any()) }
     }
@@ -257,8 +394,12 @@ class NotificationReconciliationTest {
         testScheduler.advanceUntilIdle()
 
         // Chỉ Ban B được đánh dấu
-        coVerify(exactly = 1) { billSplitRepository.markAsPaid(unpaidSplitBanB.id, any()) }
-        coVerify(exactly = 0) { billSplitRepository.markAsPaid(unpaidSplitBanA.id, any()) }
+        coVerify(exactly = 1) {
+            billSplitRepository.markSplitsPaidAtomically(listOf(unpaidSplitBanB.id), any(), any())
+        }
+        coVerify(exactly = 0) {
+            billSplitRepository.markSplitsPaidAtomically(listOf(unpaidSplitBanA.id), any(), any())
+        }
     }
 
     @Test
@@ -278,7 +419,9 @@ class NotificationReconciliationTest {
         testScheduler.advanceUntilIdle()
 
         // Phải đánh dấu đã trả dù memo viết thường
-        coVerify(exactly = 1) { billSplitRepository.markAsPaid(unpaidSplitBanA.id, any()) }
+        coVerify(exactly = 1) {
+            billSplitRepository.markSplitsPaidAtomically(listOf(unpaidSplitBanA.id), any(), any())
+        }
     }
 
     @Test
@@ -301,14 +444,23 @@ class NotificationReconciliationTest {
         service.onNotificationPosted(sbn)
         testScheduler.advanceUntilIdle()
 
-        // Verify both splits marked as paid
-        coVerify(exactly = 1) { billSplitRepository.markAsPaid(10L, any()) }
-        coVerify(exactly = 1) { billSplitRepository.markAsPaid(20L, any()) }
+        // Verify both splits marked as paid atomically in one batch
+        coVerify(exactly = 1) {
+            billSplitRepository.markSplitsPaidAtomically(listOf(10L, 20L), any(), any())
+        }
 
-        // Verify parent transaction amount was reduced
-        assertThat(capturedTx.captured.id).isEqualTo(parentTransaction.id)
-        assertThat(capturedTx.captured.amount).isEqualTo(Money(40_000_00L)) // 90k - 20k - 30k = 40k
-        val expectedNote = "Bữa tối nhà hàng (Ban A trả ${MoneyFormatter.format(split1.amount)}), Ban A trả ${MoneyFormatter.format(split2.amount)}"
+        // Verify INCOME refund recorded without mutating parent transaction
+        assertThat(capturedTx.captured.id).isEqualTo(0L)
+        assertThat(capturedTx.captured.amount).isEqualTo(Money(50_000_00L))
+        assertThat(capturedTx.captured.type).isEqualTo(TransactionType.INCOME)
+        assertThat(capturedTx.captured.category).isEqualTo(parentTransaction.category)
+        assertThat(capturedTx.captured.walletId).isEqualTo(tpBankWallet.id)
+        val expectedNote = service.getString(
+            R.string.notif_debt_repayment_bulk_note,
+            "Ban A",
+            2,
+            "NP BAN A",
+        )
         assertThat(capturedTx.captured.note).isEqualTo(expectedNote)
     }
 
@@ -349,7 +501,8 @@ class NotificationReconciliationTest {
     private fun buildIncomeNotification(
         packageName: String,
         amountStr: String,
-        memoContent: String
+        memoContent: String,
+        title: String = "TPBank Mobile",
     ): StatusBarNotification {
         val body = """
             (TPBank): 14/06/26;10:00
@@ -360,7 +513,7 @@ class NotificationReconciliationTest {
             SO GD: 123456789
         """.trimIndent()
 
-        return buildSbn(packageName, "TPBank Mobile", body)
+        return buildSbn(packageName, title, body)
     }
 
     private fun buildExpenseNotification(

@@ -18,6 +18,7 @@ import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.slot
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -400,6 +401,120 @@ class NotePayNotificationListenerServiceTest {
         }
 
         coVerify(exactly = 3) { transactionRepository.upsert(any()) }
+    }
+
+    @Test
+    fun `onNotificationPosted links matched cross-bank transfer via linkAsInternalTransferPair`() = runTest {
+        val tpBankWallet = activeWallet.copy(id = 1L, name = "Ví TPBank", linkedPackageName = "com.tpbank")
+        val vcbWallet = activeWallet.copy(id = 2L, name = "Ví VCB", isActive = false, linkedPackageName = "com.VCB")
+        every { walletRepository.observeAll() } returns flowOf(listOf(tpBankWallet, vcbWallet))
+        coEvery { walletRepository.getById(tpBankWallet.id) } returns tpBankWallet
+        coEvery { walletRepository.getById(vcbWallet.id) } returns vcbWallet
+        coEvery { transactionRepository.upsert(any()) } returns 101L
+
+        val linkedCounterSlot = slot<Transaction>()
+        coEvery {
+            transactionRepository.linkAsInternalTransferPair(101L, capture(linkedCounterSlot))
+        } returns Result.success(101L to 102L)
+
+        service.onNotificationPosted(
+            transferNotification("com.tpbank", "TPBank Mobile", "-50,000", "Chuyen tien sang VCB", "111"),
+        )
+        testScheduler.advanceUntilIdle()
+        service.onNotificationPosted(
+            transferNotification("com.VCB", "Vietcombank", "+50,000", "Nhan tien tu TPBank", "222"),
+        )
+        testScheduler.advanceUntilIdle()
+
+        coVerify(exactly = 1) { transactionRepository.upsert(any()) }
+        coVerify(exactly = 1) { transactionRepository.linkAsInternalTransferPair(101L, any()) }
+        val counter = linkedCounterSlot.captured
+        assertThat(counter.id).isEqualTo(0L)
+        assertThat(counter.amount).isEqualTo(Money(50_000_00L))
+        assertThat(counter.type).isEqualTo(TransactionType.INCOME)
+        assertThat(counter.category).isEqualTo(Category.OTHER)
+        assertThat(counter.walletId).isEqualTo(vcbWallet.id)
+        assertThat(counter.isAutoCapture).isTrue()
+        assertThat(counter.isInternalTransfer).isFalse()
+        assertThat(counter.transferGroupId).isNull()
+    }
+
+    @Test
+    fun `onNotificationPosted falls back to standard capture when linkAsInternalTransferPair fails`() = runTest {
+        val tpBankWallet = activeWallet.copy(id = 1L, name = "Ví TPBank", linkedPackageName = "com.tpbank")
+        val vcbWallet = activeWallet.copy(id = 2L, name = "Ví VCB", isActive = false, linkedPackageName = "com.VCB")
+        every { walletRepository.observeAll() } returns flowOf(listOf(tpBankWallet, vcbWallet))
+        coEvery { walletRepository.getById(tpBankWallet.id) } returns tpBankWallet
+        coEvery { walletRepository.getById(vcbWallet.id) } returns vcbWallet
+
+        val upserted = mutableListOf<Transaction>()
+        coEvery { transactionRepository.upsert(capture(upserted)) } returnsMany listOf(101L, 103L)
+        coEvery {
+            transactionRepository.linkAsInternalTransferPair(101L, any())
+        } returns Result.failure(IllegalStateException("existing leg missing"))
+
+        service.onNotificationPosted(
+            transferNotification("com.tpbank", "TPBank Mobile", "-50,000", "Chuyen tien sang VCB", "333"),
+        )
+        testScheduler.advanceUntilIdle()
+        service.onNotificationPosted(
+            transferNotification("com.VCB", "Vietcombank", "+50,000", "Nhan tien tu TPBank", "444"),
+        )
+        testScheduler.advanceUntilIdle()
+
+        coVerify(exactly = 1) { transactionRepository.linkAsInternalTransferPair(101L, any()) }
+        coVerify(exactly = 2) { transactionRepository.upsert(any()) }
+        assertThat(upserted).hasSize(2)
+        assertThat(upserted[1].walletId).isEqualTo(vcbWallet.id)
+        assertThat(upserted[1].type).isEqualTo(TransactionType.INCOME)
+        assertThat(upserted[1].amount).isEqualTo(Money(50_000_00L))
+        assertThat(upserted[1].isInternalTransfer).isFalse()
+    }
+
+    @Test
+    fun `onNotificationPosted skips transfer link when both notifications target same wallet`() = runTest {
+        coEvery { walletRepository.getById(activeWallet.id) } returns activeWallet
+        coEvery { transactionRepository.upsert(any()) } returnsMany listOf(101L, 102L)
+
+        service.onNotificationPosted(
+            transferNotification("com.tpbank", "TPBank Mobile", "-50,000", "Chuyen tien", "555"),
+        )
+        testScheduler.advanceUntilIdle()
+        service.onNotificationPosted(
+            transferNotification("com.VCB", "Vietcombank", "+50,000", "Nhan tien", "666"),
+        )
+        testScheduler.advanceUntilIdle()
+
+        coVerify(exactly = 0) { transactionRepository.linkAsInternalTransferPair(any(), any()) }
+        coVerify(exactly = 2) { transactionRepository.upsert(any()) }
+    }
+
+    private fun transferNotification(
+        packageName: String,
+        title: String,
+        signedAmount: String,
+        note: String,
+        txCode: String,
+    ): StatusBarNotification {
+        val extras = Bundle().apply {
+            putString("android.title", title)
+            putString(
+                "android.text",
+                """
+                    ($title): 14/06/26;10:00
+                    TK: xxxx1234
+                    PS: ${signedAmount}VND
+                    SD: 1,000,000VND
+                    ND: $note
+                    SO GD: $txCode
+                """.trimIndent(),
+            )
+        }
+        val notification = Notification().apply { this.extras = extras }
+        return StatusBarNotification(
+            packageName, packageName, txCode.hashCode(), "transfer-test", 1000, 1000, 0,
+            notification, android.os.Process.myUserHandle(), System.currentTimeMillis(),
+        )
     }
 
     private fun validTransactionNotification(packageName: String): StatusBarNotification {

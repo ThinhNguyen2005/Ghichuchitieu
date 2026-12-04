@@ -15,4 +15,9 @@ interface BillSplitRepository {
     suspend fun upsertAll(billSplits: List<BillSplit>)
     suspend fun delete(id: Long)
     suspend fun markAsPaid(id: Long, paidAt: Instant)
+    suspend fun markSplitsPaidAtomically(
+        splitIds: List<Long>,
+        paidAt: Instant,
+        onMarkedPaid: suspend () -> Long,
+    ): Long?
 }

@@ -9,7 +9,6 @@ import java.math.RoundingMode
 import java.text.DecimalFormat
 import java.text.DecimalFormatSymbols
 import java.util.Locale
-import kotlin.math.roundToLong
 
 data class CurrencyInfo(
     val code: String,
@@ -104,6 +103,8 @@ object CurrencyConverter {
      *
      * [rates] là snapshot từ API mở er-api: baseCode = VND (tức 1 VND = rates[code] ngoại tệ).
      * => amountInVnd = amountInCurrency / rate.
+     *
+     * Ném [ArithmeticException] nếu kết quả vượt miền biểu diễn `Long`.
      */
     fun convertToVndCents(
         amountCents: Long,
@@ -113,40 +114,88 @@ object CurrencyConverter {
         if (fromCurrency.equals("VND", ignoreCase = true) || amountCents == 0L) {
             return amountCents
         }
-        val codeUpper = fromCurrency.uppercase()
-        val rateFromApi = rates?.get(codeUpper)
+        val codeUpper = fromCurrency.uppercase(Locale.ROOT)
+        val rateFromApi = rates?.get(codeUpper)?.takeIf { it > BigDecimal.ZERO }
+        val amountDecimal = BigDecimal.valueOf(amountCents)
 
-        val vndEquivalent: Double = if (rateFromApi != null && rateFromApi > BigDecimal.ZERO) {
+        val vndEquivalent: BigDecimal = if (rateFromApi != null) {
             // 1 VND = rate [code] => 1 [code] = 1 / rate VND
-            amountCents.toDouble() / rateFromApi.toDouble()
+            amountDecimal.divide(rateFromApi, MathContext.DECIMAL128)
         } else {
             val fallback = supportedCurrencies.find { it.code.equals(codeUpper, ignoreCase = true) }
                 ?.approximateRateToVnd ?: 25_500.0
-            amountCents.toDouble() * fallback
+            amountDecimal.multiply(BigDecimal.valueOf(fallback), MathContext.DECIMAL128)
         }
-        return vndEquivalent.roundToLong()
+        return vndEquivalent.setScale(0, RoundingMode.HALF_UP).longValueExact()
+    }
+
+    /**
+     * Strict cross-currency conversion in minor units (cents) using live positive [rates] only.
+     * Returns `null` when [amountCents] <= 0, either currency lacks a valid positive rate,
+     * the rounded target amount is non-positive, or the result overflows `Long`.
+     */
+    fun convertCentsBetweenOrNull(
+        amountCents: Long,
+        fromCode: String,
+        toCode: String,
+        rates: Map<String, BigDecimal>?,
+    ): Long? {
+        if (amountCents <= 0L) return null
+        if (fromCode.equals(toCode, ignoreCase = true)) return amountCents
+
+        val fromCodeUpper = fromCode.uppercase(Locale.ROOT)
+        val toCodeUpper = toCode.uppercase(Locale.ROOT)
+        val fromRate = exactRatePerVndOrNull(fromCodeUpper, rates) ?: return null
+        val toRate = exactRatePerVndOrNull(toCodeUpper, rates) ?: return null
+
+        return try {
+            val majorFrom = BigDecimal.valueOf(amountCents).movePointLeft(2)
+            val majorTo = majorFrom
+                .divide(fromRate, MathContext.DECIMAL128)
+                .multiply(toRate, MathContext.DECIMAL128)
+            val targetScale = if (toCodeUpper in zeroDecimalCurrencies) 0 else 2
+            val targetCents = majorTo
+                .setScale(targetScale, RoundingMode.HALF_UP)
+                .movePointRight(2)
+                .longValueExact()
+            targetCents.takeIf { it > 0L }
+        } catch (_: ArithmeticException) {
+            null
+        }
+    }
+
+    private fun exactRatePerVndOrNull(
+        codeUpper: String,
+        rates: Map<String, BigDecimal>?,
+    ): BigDecimal? {
+        if (codeUpper == "VND") return BigDecimal.ONE
+        return rates?.get(codeUpper)?.takeIf { it > BigDecimal.ZERO }
     }
 
     /**
      * Định dạng số tiền ngoại tệ theo chuẩn quốc tế.
      * Ví dụ: USD -> "$205" hoặc "$205.50"
+     *        JPY -> "¥1,500"
      *        VND -> "5.283.055 ₫"
      */
     fun formatForeignAmount(amountCents: Long, currencyCode: String): String {
-        val codeUpper = currencyCode.uppercase()
+        val codeUpper = currencyCode.uppercase(Locale.ROOT)
         if (codeUpper == "VND") {
             return MoneyFormatter.format(Money(amountCents))
         }
 
-        val info = getCurrencyInfo(codeUpper)
-        val majorUnits = BigDecimal(amountCents).divide(BigDecimal(100), 2, RoundingMode.HALF_UP)
+        val isZeroDecimal = codeUpper in zeroDecimalCurrencies
+        val targetScale = if (isZeroDecimal) 0 else 2
+        val majorUnits = BigDecimal.valueOf(amountCents)
+            .movePointLeft(2)
+            .setScale(targetScale, RoundingMode.HALF_UP)
 
         val symbols = DecimalFormatSymbols(Locale.US).apply {
             groupingSeparator = ','
             decimalSeparator = '.'
         }
 
-        val pattern = if (amountCents % 100L == 0L) "#,##0" else "#,##0.00"
+        val pattern = if (isZeroDecimal || amountCents % 100L == 0L) "#,##0" else "#,##0.00"
         val formattedNumber = DecimalFormat(pattern, symbols).format(majorUnits)
 
         return when (codeUpper) {

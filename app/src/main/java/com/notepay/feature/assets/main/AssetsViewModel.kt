@@ -86,6 +86,7 @@ class AssetsViewModel internal constructor(
         walletsProvider = { state.value.wallets },
         onFeedback = { _feedback.tryEmit(it) },
         savedStateHandle = savedStateHandle,
+        ratesProvider = { _ratesSnapshot.value?.rates },
     )
 
     val transferForm: StateFlow<TransferFormState> = transferController.form
@@ -155,7 +156,7 @@ class AssetsViewModel internal constructor(
                 allocationMode = tuple.allocMode,
                 adjustWallet = tuple.adjustWallet,
                 ratesSnapshot = tuple.ratesSnapshot,
-            )
+            ).copy(rates = tuple.ratesSnapshot?.rates)
         }.onStart { emit(AssetsUiState()) }
             .catch { error ->
                 if (error is CancellationException) throw error

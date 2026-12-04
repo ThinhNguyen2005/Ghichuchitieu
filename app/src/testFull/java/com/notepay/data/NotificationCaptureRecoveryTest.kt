@@ -211,6 +211,21 @@ class NotificationCaptureRecoveryTest {
                 return write()
             }
 
+            override suspend fun saveSharedTransferPair(
+                fromWallet: Wallet,
+                toWallet: Wallet,
+                writePair: suspend () -> Pair<Long, Long>,
+            ): Pair<Long, Long> {
+                syncSaves.incrementAndGet()
+                return writePair()
+            }
+
+            override suspend fun enqueueSharedTransactionInTransaction(wallet: Wallet, transactionId: Long) {
+                syncSaves.incrementAndGet()
+            }
+
+            override fun scheduleSync() = Unit
+
             override suspend fun retryTransactionSync(wallet: Wallet, transactionId: Long): Boolean = false
 
             override suspend fun deleteSharedTransaction(wallet: Wallet, txId: Long, nowEpochMs: Long): Boolean = false

@@ -511,6 +511,7 @@ fun AssetsScreen(
                 onAmountChange = { viewModel.onTransferAmountChanged(it) },
                 onNoteChange = { viewModel.onTransferNoteChanged(it) },
                 onConfirm = { viewModel.executeTransfer() },
+                rates = state.rates,
             )
         }
 

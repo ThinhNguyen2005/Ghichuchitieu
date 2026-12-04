@@ -4,6 +4,7 @@ import com.notepay.core.platform.notification.BudgetAlertNotifier
 import com.notepay.di.IoDispatcher
 import com.notepay.domain.model.Transaction
 import com.notepay.domain.model.TransactionType
+import com.notepay.domain.model.Wallet
 import com.notepay.domain.repository.TransactionRepository
 import com.notepay.domain.repository.WalletRepository
 import com.notepay.domain.shared.SharedTransactionSyncPort
@@ -97,6 +98,28 @@ class AddTransactionUseCase internal constructor(
         throw cancellation
     } catch (error: Throwable) {
         Result.failure(error)
+    }
+
+    suspend fun invokeInTransaction(transaction: Transaction): Long {
+        val wallet = walletRepo.getById(transaction.walletId)
+            ?: error("Wallet ${transaction.walletId} not found")
+        val prepared = sharedWalletCoordinator?.prepareTransactionForUpsert(
+            wallet = wallet,
+            incoming = transaction,
+            existing = null,
+        ) ?: transaction
+        val insertedId = transactionRepo.upsert(prepared)
+        val savedId = prepared.id.takeIf { it > 0L } ?: insertedId
+        if (wallet.isShared && sharedWalletCoordinator != null) {
+            sharedWalletCoordinator.enqueueSharedTransactionInTransaction(wallet, savedId)
+        }
+        return savedId
+    }
+
+    fun scheduleSharedSyncIfNeeded(wallet: Wallet) {
+        if (wallet.isShared) {
+            sharedWalletCoordinator?.scheduleSync()
+        }
     }
 
     suspend fun isAutoCaptureSaved(operationId: String): Boolean = withContext(dispatcher) {

@@ -108,7 +108,7 @@ class QuickTransferProcessDeathTest {
         val handle = SavedStateHandle()
         val transferUseCase = mockk<TransferBetweenWalletsUseCase>()
         coEvery {
-            transferUseCase.invoke(any(), any(), any(), any(), any(), any())
+            transferUseCase.invoke(any(), any(), any(), any(), any(), any(), any(), any())
         } returns Result.success(Unit)
         val firstVm = createViewModel(
             savedStateHandle = handle,
@@ -144,7 +144,7 @@ class QuickTransferProcessDeathTest {
         val handle = SavedStateHandle()
         val transferUseCase = mockk<TransferBetweenWalletsUseCase>()
         val outcome = CompletableDeferred<Result<Unit>>()
-        coEvery { transferUseCase.invoke(any(), any(), any(), any(), any(), any()) } coAnswers { outcome.await() }
+        coEvery { transferUseCase.invoke(any(), any(), any(), any(), any(), any(), any(), any()) } coAnswers { outcome.await() }
         val firstVm = createViewModel(handle, listOf(sourceWallet, targetWallet), transferUseCase)
 
         firstVm.prepareTransferDraft()
@@ -160,7 +160,7 @@ class QuickTransferProcessDeathTest {
     fun `known submission failure restores editable retry`() = runTest {
         val handle = SavedStateHandle()
         val transferUseCase = mockk<TransferBetweenWalletsUseCase>()
-        coEvery { transferUseCase.invoke(any(), any(), any(), any(), any(), any()) } returnsMany listOf(
+        coEvery { transferUseCase.invoke(any(), any(), any(), any(), any(), any(), any(), any()) } returnsMany listOf(
             Result.failure(IllegalStateException()),
             Result.success(Unit),
         )
@@ -181,7 +181,7 @@ class QuickTransferProcessDeathTest {
 
         restoredVm.executeTransfer()
         runCurrent()
-        coVerify(exactly = 2) { transferUseCase.invoke(any(), any(), any(), any(), any(), any()) }
+        coVerify(exactly = 2) { transferUseCase.invoke(any(), any(), any(), any(), any(), any(), any(), any()) }
         assertThat(restoredVm.form.value).isEqualTo(TransferFormState())
     }
 
@@ -189,7 +189,7 @@ class QuickTransferProcessDeathTest {
     fun `cancelled submission clears uncertain draft before restore`() = runTest {
         val handle = SavedStateHandle()
         val transferUseCase = mockk<TransferBetweenWalletsUseCase>()
-        coEvery { transferUseCase.invoke(any(), any(), any(), any(), any(), any()) } coAnswers {
+        coEvery { transferUseCase.invoke(any(), any(), any(), any(), any(), any(), any(), any()) } coAnswers {
             throw CancellationException()
         }
         val firstVm = createViewModel(handle, listOf(sourceWallet, targetWallet), transferUseCase)

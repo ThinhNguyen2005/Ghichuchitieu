@@ -48,8 +48,18 @@ interface TransactionRepository {
     /**
      * Ghi cặp giao dịch chuyển khoản nội bộ (trừ ví nguồn + cộng ví đích) trong
      * MỘT transaction của database: hoặc cả hai cùng vào, hoặc không giao dịch nào.
+     * Trả về cặp `(outgoingId, incomingId)`.
      */
-    suspend fun upsertTransferPair(outgoing: Transaction, incoming: Transaction)
+    suspend fun upsertTransferPair(outgoing: Transaction, incoming: Transaction): Pair<Long, Long>
+
+    /**
+     * Atomically marks [existingTxId] as an internal transfer and inserts [counterTransaction]
+     * sharing a newly generated transfer group ID. Returns `(existingTxId, counterId)`.
+     */
+    suspend fun linkAsInternalTransferPair(
+        existingTxId: Long,
+        counterTransaction: Transaction,
+    ): Result<Pair<Long, Long>>
 
     suspend fun delete(id: Long)
 

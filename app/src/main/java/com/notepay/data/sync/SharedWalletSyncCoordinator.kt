@@ -89,8 +89,58 @@ class SharedWalletSyncCoordinator @Inject constructor(
             outboxProcessor.enqueueTransactionUpsert(remoteWalletId, entity)
             savedId
         }
-        SharedWalletSyncWorker.enqueueOneTime(context)
+        scheduleSync()
         return id
+    }
+
+    override suspend fun saveSharedTransferPair(
+        fromWallet: Wallet,
+        toWallet: Wallet,
+        writePair: suspend () -> Pair<Long, Long>,
+    ): Pair<Long, Long> {
+        if (!fromWallet.isShared && !toWallet.isShared) {
+            return writePair()
+        }
+        if (fromWallet.isShared) {
+            requireNotNull(fromWallet.remoteId?.takeIf { it.isNotBlank() }) {
+                "Shared source wallet ${fromWallet.id} requires a non-blank remoteId"
+            }
+        }
+        if (toWallet.isShared) {
+            requireNotNull(toWallet.remoteId?.takeIf { it.isNotBlank() }) {
+                "Shared target wallet ${toWallet.id} requires a non-blank remoteId"
+            }
+        }
+        val ids = database.withTransaction {
+            val (outgoingId, incomingId) = writePair()
+            if (fromWallet.isShared) {
+                enqueueSharedTransactionInTransaction(fromWallet, outgoingId)
+            }
+            if (toWallet.isShared) {
+                enqueueSharedTransactionInTransaction(toWallet, incomingId)
+            }
+            outgoingId to incomingId
+        }
+        scheduleSync()
+        return ids
+    }
+
+    override suspend fun enqueueSharedTransactionInTransaction(
+        wallet: Wallet,
+        transactionId: Long,
+    ) {
+        if (!wallet.isShared) return
+        val remoteWalletId = requireNotNull(wallet.remoteId?.takeIf { it.isNotBlank() }) {
+            "Shared wallet ${wallet.id} requires a non-blank remoteId"
+        }
+        val entity = checkNotNull(transactionDao.getById(transactionId)) {
+            "Transaction $transactionId not found for shared sync enqueue"
+        }
+        outboxProcessor.enqueueTransactionUpsert(remoteWalletId, entity)
+    }
+
+    override fun scheduleSync() {
+        SharedWalletSyncWorker.enqueueOneTime(context)
     }
 
     override suspend fun retryTransactionSync(wallet: Wallet, transactionId: Long): Boolean {
