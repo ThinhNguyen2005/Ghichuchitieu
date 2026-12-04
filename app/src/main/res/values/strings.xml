@@ -460,6 +460,8 @@
     <string name="content_description_collapse_keypad">Thu gọn bàn phím</string>
 
     <!-- Local notification and background worker copy -->
+    <string name="notif_private_public_title">NotePay</string>
+    <string name="notif_private_public_text">Có cập nhật tài chính mới</string>
     <string name="notif_channel_auto_capture_name">Tự động nhận diện chi tiêu</string>
     <string name="notif_channel_auto_capture_desc">Kênh thông báo tự động ghi nhận giao dịch của NotePay</string>
     <string name="notif_channel_budget_name">Cảnh báo ngân sách chi tiêu</string>
@@ -909,7 +911,7 @@ Bạn có muốn thêm vào danh sách hóa đơn định kỳ để NotePay t�
     <string name="ai_key_save_failure">Không thể lưu API key an toàn. Khóa đã lưu trước đó vẫn được giữ nguyên.</string>
     <string name="ai_model_selection_title">Phiên bản mô hình AI</string>
     <string name="ai_smart_receipt_title">Quét hóa đơn thông minh</string>
-    <string name="ai_smart_receipt_desc">Tự động trích xuất thông tin số tiền, ngày giờ và danh mục từ ảnh chụp hóa đơn</string>
+    <string name="ai_smart_receipt_desc">Tùy chọn dùng Gemini AI bóc tách số tiền và cửa hàng từ ảnh hóa đơn (tự động che số tài khoản, SĐT và số dư trước khi gửi)</string>
     <string name="ai_section_privacy">Bảo mật &amp; Quyền riêng tư</string>
     <string name="ai_privacy_desc">Dữ liệu thu chi của bạn là tài sản cá nhân. NotePay không bao giờ lưu trữ ảnh chụp hóa đơn hay thông tin tài chính lên máy chủ bên thứ ba.</string>
 

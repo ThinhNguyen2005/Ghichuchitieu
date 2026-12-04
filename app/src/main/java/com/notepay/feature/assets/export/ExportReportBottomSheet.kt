@@ -1,6 +1,8 @@
 package com.notepay.feature.assets.export
 
+import android.content.ClipData
 import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -111,12 +113,13 @@ fun ExportReportBottomSheet(
                             duration = FeedbackDuration.Long,
                             onAction = {
                                 runCatching {
-                                    val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                                        type = state.mimeType()
-                                        putExtra(Intent.EXTRA_STREAM, uri)
-                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                    }
-                                    context.startActivity(Intent.createChooser(sendIntent, shareTitle))
+                                    context.startActivity(
+                                        createShareChooserIntent(
+                                            uri = uri,
+                                            mimeType = state.mimeType(),
+                                            shareTitle = shareTitle,
+                                        ),
+                                    )
                                 }
                             },
                         ),
@@ -299,12 +302,13 @@ fun ExportReportBottomSheet(
                         scope.launch {
                             val shareUri = viewModel.createShareUri()
                             if (shareUri != null) {
-                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                                    type = state.mimeType()
-                                    putExtra(Intent.EXTRA_STREAM, shareUri)
-                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                }
-                                context.startActivity(Intent.createChooser(sendIntent, shareTitle))
+                                context.startActivity(
+                                    createShareChooserIntent(
+                                        uri = shareUri,
+                                        mimeType = state.mimeType(),
+                                        shareTitle = shareTitle,
+                                    ),
+                                )
                             } else {
                                 onFeedback(UiFeedback(failedMessage, type = FeedbackType.Error))
                             }
@@ -444,3 +448,20 @@ private fun SandFilterChip(
 
 private fun formatShortDate(date: LocalDate): String =
     String.format(Locale.ROOT, "%02d/%02d/%04d", date.day, date.month.number, date.year)
+
+private fun createShareChooserIntent(
+    uri: Uri,
+    mimeType: String,
+    shareTitle: String,
+): Intent {
+    val sendIntent = Intent(Intent.ACTION_SEND).apply {
+        type = mimeType
+        putExtra(Intent.EXTRA_STREAM, uri)
+        clipData = ClipData.newRawUri(null, uri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    return Intent.createChooser(sendIntent, shareTitle).apply {
+        clipData = ClipData.newRawUri(null, uri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+}

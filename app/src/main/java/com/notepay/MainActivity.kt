@@ -1,6 +1,7 @@
 package com.notepay
 
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -20,6 +21,7 @@ import com.notepay.core.navigation.MainViewModel
 import com.notepay.core.navigation.NotePayNavHost
 import com.notepay.core.navigation.Route
 import com.notepay.core.navigation.rememberNotePayReducedMotion
+import com.notepay.core.platform.widget.WidgetConstants
 import dagger.hilt.android.AndroidEntryPoint
 
 @AndroidEntryPoint
@@ -31,7 +33,13 @@ class MainActivity : ComponentActivity() {
         val splashScreen = installSplashScreen()
 
         super.onCreate(savedInstanceState)
-        viewModel.handleIncomingIntent(intent)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            setRecentsScreenshotEnabled(false)
+        }
+        if (savedInstanceState == null) {
+            viewModel.handleIncomingIntent(intent)
+            intent?.removeExtra(WidgetConstants.EXTRA_NAVIGATE_TO)
+        }
 
         splashScreen.setKeepOnScreenCondition {
             viewModel.startDestination.value == null || viewModel.initialAppearance.value == null
@@ -97,5 +105,6 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         viewModel.handleIncomingIntent(intent)
+        intent.removeExtra(WidgetConstants.EXTRA_NAVIGATE_TO)
     }
 }

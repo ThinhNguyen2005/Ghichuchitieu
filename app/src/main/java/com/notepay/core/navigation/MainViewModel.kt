@@ -3,6 +3,7 @@ package com.notepay.core.navigation
 import android.content.Intent
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.notepay.core.common.AppLogger
 import com.notepay.core.designsystem.component.effect.AppAtmosphericBackgroundConfig
 import com.notepay.core.designsystem.formatter.MoneyFormatConfig
 import com.notepay.core.designsystem.formatter.MoneyFormatter
@@ -161,18 +162,32 @@ class MainViewModel @Inject constructor(
     }
 
     fun handleIncomingIntent(intent: Intent?) {
-        val navigateTo = intent?.getStringExtra(WidgetConstants.EXTRA_NAVIGATE_TO)
+        val rawRoute = intent?.getStringExtra(WidgetConstants.EXTRA_NAVIGATE_TO)
             ?: if (intent?.action == WidgetConstants.ACTION_QUICK_ADD) {
                 Route.AddTransaction.path
             } else {
                 null
             }
-        if (navigateTo != null) {
-            _pendingRoute.value = navigateTo
+            ?: return
+
+        if (rawRoute in ALLOWED_EXTERNAL_ROUTES) {
+            _pendingRoute.value = rawRoute
+        } else {
+            AppLogger.w("MainViewModel", "Rejected disallowed external navigation route")
         }
     }
 
     fun onRouteHandled() {
         _pendingRoute.value = null
+    }
+
+    companion object {
+        internal val ALLOWED_EXTERNAL_ROUTES: Set<String> = setOf(
+            Route.AddTransaction.path,
+            Route.Subscription.path,
+            Route.Stats.path,
+            Route.Home.path,
+            Route.BillSplit.path,
+        )
     }
 }

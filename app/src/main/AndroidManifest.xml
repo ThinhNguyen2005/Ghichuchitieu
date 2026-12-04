@@ -29,12 +29,6 @@
         android:enableOnBackInvokedCallback="true"
         android:localeConfig="@xml/locales_config"
         tools:targetApi="36">
-        <uses-native-library
-            android:name="libvndksupport.so"
-            android:required="false" />
-        <uses-native-library
-            android:name="libOpenCL.so"
-            android:required="false" />
 
         <activity
             android:name=".MainActivity"
@@ -67,7 +61,6 @@
             android:exported="true">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
-                <action android:name="com.notepay.action.REFRESH_WIDGETS" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"

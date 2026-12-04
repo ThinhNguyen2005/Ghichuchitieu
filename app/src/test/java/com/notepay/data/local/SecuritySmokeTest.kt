@@ -1,5 +1,6 @@
 package com.notepay.data.local
 
+import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import com.notepay.BuildConfig
@@ -102,5 +103,17 @@ class SecuritySmokeTest {
         assertThat(packageInfo.services.orEmpty().none { service ->
             service.permission == "android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"
         }).isTrue()
+    }
+
+    @Test
+    fun verifyTargetSdkAndWidgetRefreshBroadcastHardening() {
+        val context = RuntimeEnvironment.getApplication()
+        assertThat(context.applicationInfo.targetSdkVersion).isEqualTo(36)
+
+        val refreshReceivers = context.packageManager.queryBroadcastReceivers(
+            Intent("com.notepay.action.REFRESH_WIDGETS"),
+            0,
+        )
+        assertThat(refreshReceivers).isEmpty()
     }
 }

@@ -2,6 +2,7 @@ package com.notepay.feature.backup
 
 import com.notepay.core.designsystem.theme.AppTheme
 
+import android.content.ClipData
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -108,9 +109,14 @@ fun BackupRestoreScreen(
                                 val sendIntent = Intent(Intent.ACTION_SEND).apply {
                                     type = "application/json"
                                     putExtra(Intent.EXTRA_STREAM, exportedUri)
+                                    clipData = ClipData.newRawUri(null, exportedUri)
                                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                 }
-                                context.startActivity(Intent.createChooser(sendIntent, shareTitle))
+                                val chooserIntent = Intent.createChooser(sendIntent, shareTitle).apply {
+                                    clipData = ClipData.newRawUri(null, exportedUri)
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                context.startActivity(chooserIntent)
                             }
                         },
                     )

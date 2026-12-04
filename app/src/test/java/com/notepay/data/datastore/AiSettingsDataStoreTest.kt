@@ -194,4 +194,15 @@ class AiSettingsDataStoreTest {
         second.join()
         assertThat(orderedStore.geminiApiKey.first()).isEqualTo("AIzaSecond")
     }
+
+    @Test
+    fun `smartReceiptAiEnabled defaults to false and persists opt-in`() = runTest {
+        assertThat(dataStore.smartReceiptAiEnabled.first()).isFalse()
+
+        dataStore.setSmartReceiptAiEnabled(true)
+        assertThat(dataStore.smartReceiptAiEnabled.first()).isTrue()
+
+        dataStore.setSmartReceiptAiEnabled(false)
+        assertThat(dataStore.smartReceiptAiEnabled.first()).isFalse()
+    }
 }

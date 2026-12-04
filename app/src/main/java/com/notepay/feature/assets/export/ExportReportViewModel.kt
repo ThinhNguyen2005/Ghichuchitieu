@@ -209,6 +209,7 @@ class ExportReportViewModel @Inject constructor(
             val currentState = state.value
             val bytes = generateReportBytes()
             val dir = File(context.cacheDir, "exported_reports").apply { mkdirs() }
+            pruneExportCache(dir)
             val file = File(dir, currentState.suggestedFileName())
             file.writeBytes(bytes)
             FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
@@ -273,4 +274,30 @@ class ExportReportViewModel @Inject constructor(
             }
         }
     }
+}
+
+private const val EXPORT_CACHE_MAX_AGE_MS = 24L * 60L * 60L * 1_000L
+private const val EXPORT_CACHE_MAX_FILES = 3
+
+internal fun pruneExportCache(
+    dir: File,
+    nowMs: Long = System.currentTimeMillis(),
+    maxAgeMs: Long = EXPORT_CACHE_MAX_AGE_MS,
+    maxFilesToKeep: Int = EXPORT_CACHE_MAX_FILES,
+) {
+    val files = dir.listFiles()?.filter { it.isFile } ?: return
+    val cutoffMs = nowMs - maxAgeMs
+    val freshFiles = mutableListOf<File>()
+    for (file in files) {
+        if (file.lastModified() < cutoffMs) {
+            file.delete()
+        } else {
+            freshFiles += file
+        }
+    }
+    val maxExistingToKeep = (maxFilesToKeep - 1).coerceAtLeast(0)
+    freshFiles
+        .sortedByDescending { it.lastModified() }
+        .drop(maxExistingToKeep)
+        .forEach { it.delete() }
 }

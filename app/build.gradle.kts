@@ -1,3 +1,4 @@
+import org.gradle.api.GradleException
 import java.util.Properties
 
 plugins {
@@ -73,6 +74,7 @@ android {
         applicationId = "com.notepay"
         // ML Kit Prompt API (Gemini Nano) yêu cầu Android 8.0 / API 26.
         minSdk = 26
+        targetSdk = 36
         versionCode = resolvedVersionCode
         versionName = resolvedVersionName
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -121,9 +123,9 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            signingConfig = signingConfigs.getByName("debug")
-            // Nếu đã config keystore qua app/signing.properties thì dùng; nếu chưa,
-            // build vẫn pass nhưng APK sẽ chưa được ký — cần keystore để đưa lên Play Store.
+            // Never fall back to the debug keystore for release builds.
+            // Local builds without app/signing.properties produce unsigned artifacts;
+            // CI / release mode fails fast if the release keystore is missing.
             if (signingConfigs.findByName("release")?.storeFile?.exists() == true) {
                 signingConfig = signingConfigs.getByName("release")
             }
@@ -173,6 +175,22 @@ android {
     }
 }
 
+gradle.taskGraph.whenReady {
+    val requiresReleaseSigning = System.getenv("CI") == "true" ||
+        System.getenv("NOTEPAY_REQUIRE_RELEASE_SIGNING") == "true"
+    val buildingReleaseArtifact = allTasks.any { task ->
+        task.project == project &&
+            task.name.endsWith("Release") &&
+            (task.name.startsWith("assemble") || task.name.startsWith("bundle") || task.name.startsWith("package"))
+    }
+    if (requiresReleaseSigning && buildingReleaseArtifact) {
+        val hasReleaseKeystore = android.signingConfigs.findByName("release")?.storeFile?.exists() == true
+        if (!hasReleaseKeystore) {
+            throw GradleException("Release signing keystore is required in CI/release mode.")
+        }
+    }
+}
+
 kotlin {
     compilerOptions {
         jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
@@ -205,6 +223,7 @@ detekt {
         "src/play/java",
         "src/test/java",
         "src/testFull/java",
+        "src/testPlay/java",
         "src/androidTest/java",
     )
 }
@@ -244,7 +263,6 @@ dependencies {
 
     // Navigation
     implementation(libs.androidx.navigation.compose)
-    implementation(libs.firebase.crashlytics.buildtools)
 
     // Firebase (BoM) & Authentication (không dùng artifact -ktx theo chuẩn mới)
     implementation(platform(libs.firebase.bom))
@@ -274,8 +292,9 @@ dependencies {
 
     // Gemini Nano qua Android AICore: inference local, không gửi dữ liệu tài chính lên cloud.
     implementation(libs.mlkit.genai.prompt)
-    // OCR Latin bundled in the APK: runs fully offline for Vietnamese bank screenshots.
-    implementation(libs.mlkit.text.recognition)
+    // Play flavor uses dynamic GMS model to minimize AAB size; Full flavor bundles Latin OCR for offline sideload.
+    "playImplementation"(libs.mlkit.text.recognition.play)
+    "fullImplementation"(libs.mlkit.text.recognition.bundled)
 
     // WorkManager + Hilt-Work
     implementation(libs.androidx.work.runtime.ktx)

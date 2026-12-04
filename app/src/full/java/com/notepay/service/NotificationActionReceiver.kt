@@ -7,6 +7,7 @@ import android.content.Intent
 import androidx.core.app.NotificationCompat
 import com.notepay.R
 import com.notepay.core.common.suspendRunCatching
+import com.notepay.core.platform.notification.NotificationHelper
 import com.notepay.data.datastore.NotificationCaptureStore
 import com.notepay.data.datastore.PendingBankNotification
 import com.notepay.domain.money.Money
@@ -50,15 +51,18 @@ class NotificationActionReceiver : BroadcastReceiver() {
         message: String,
     ) {
         val statusId = if (notificationId == -1) STATUS_NOTIFICATION_ID else notificationId xor Int.MIN_VALUE
-        val notification = NotificationCompat.Builder(context, NotePayNotificationListenerService.CHANNEL_ID)
-            .setContentTitle(context.getString(R.string.notif_channel_auto_capture_name))
-            .setContentText(message)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(message))
-            .setSmallIcon(R.drawable.ic_notification)
-            .setSilent(true)
-            .setAutoCancel(true)
-            .setTimeoutAfter(STATUS_NOTIFICATION_TIMEOUT_MILLIS)
-            .build()
+        val notification = NotificationHelper.applyFinancialPrivacy(
+            context = context,
+            channelId = NotePayNotificationListenerService.CHANNEL_ID,
+            builder = NotificationCompat.Builder(context, NotePayNotificationListenerService.CHANNEL_ID)
+                .setContentTitle(context.getString(R.string.notif_channel_auto_capture_name))
+                .setContentText(message)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(message))
+                .setSmallIcon(R.drawable.ic_notification)
+                .setSilent(true)
+                .setAutoCancel(true)
+                .setTimeoutAfter(STATUS_NOTIFICATION_TIMEOUT_MILLIS),
+        ).build()
         try {
             notificationManager.notify(statusId, notification)
         } catch (_: SecurityException) {

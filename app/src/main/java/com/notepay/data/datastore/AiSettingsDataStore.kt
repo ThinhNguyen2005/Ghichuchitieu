@@ -98,7 +98,7 @@ class AiSettingsDataStore internal constructor(
     }
 
     val smartReceiptAiEnabled: Flow<Boolean> = dataStore.data.map { preferences ->
-        preferences[KEY_SMART_RECEIPT_AI_ENABLED] ?: true
+        preferences[KEY_SMART_RECEIPT_AI_ENABLED] ?: false
     }
 
     suspend fun setGeminiApiKey(apiKey: String?) {

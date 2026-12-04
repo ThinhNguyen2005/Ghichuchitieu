@@ -70,7 +70,7 @@ class SharedWalletSyncCoordinatorTest {
         val authRepo = object : AuthRepository {
             override fun observeAuthState(): Flow<AuthUser?> = flowOf(currentUser)
             override val currentUser: AuthUser? get() = this@SharedWalletSyncCoordinatorTest.currentUser
-            override suspend fun signInWithGoogle(idToken: String): Result<AuthUser> =
+            override suspend fun signInWithGoogle(idToken: String, rawNonce: String?): Result<AuthUser> =
                 Result.failure(UnsupportedOperationException())
             override suspend fun signOut(): Result<Unit> = Result.success(Unit)
         }

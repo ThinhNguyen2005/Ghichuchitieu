@@ -51,7 +51,7 @@ class AuthViewModelTest {
         var signOutCalled = false
         var signOutResult: Result<Unit> = Result.success(Unit)
 
-        override suspend fun signInWithGoogle(idToken: String): Result<AuthUser> {
+        override suspend fun signInWithGoogle(idToken: String, rawNonce: String?): Result<AuthUser> {
             val user = AuthUser(uid = "test-uid", email = "test@example.com", displayName = "Test User")
             authFlow.value = user
             return Result.success(user)

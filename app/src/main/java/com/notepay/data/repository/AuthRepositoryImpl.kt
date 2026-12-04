@@ -4,11 +4,13 @@ import android.content.Context
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.GoogleAuthProvider
+import com.notepay.core.common.AppLogger
 import com.notepay.data.remote.supabase.SupabaseClientProvider
 import com.notepay.di.IoDispatcher
 import com.notepay.domain.model.AuthUser
 import com.notepay.domain.repository.AuthRepository
 import com.notepay.domain.repository.AuthUnavailableException
+import com.notepay.domain.repository.SupabaseBridgeStatus
 import dagger.hilt.android.qualifiers.ApplicationContext
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.auth.providers.Google
@@ -17,6 +19,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.tasks.await
@@ -78,10 +83,13 @@ class AuthRepositoryImpl internal constructor(
         }
     }.flowOn(ioDispatcher)
 
+    private val _supabaseBridgeStatus = MutableStateFlow(SupabaseBridgeStatus.IDLE)
+    override val supabaseBridgeStatus: StateFlow<SupabaseBridgeStatus> = _supabaseBridgeStatus.asStateFlow()
+
     override val currentUser: AuthUser?
         get() = authProvider()?.currentUser?.toDomainModel()
 
-    override suspend fun signInWithGoogle(idToken: String): Result<AuthUser> =
+    override suspend fun signInWithGoogle(idToken: String, rawNonce: String?): Result<AuthUser> =
         withContext(ioDispatcher) {
             runCatching {
                 val auth = authProvider()
@@ -91,7 +99,7 @@ class AuthRepositoryImpl internal constructor(
                 val authResult = auth.signInWithCredential(credential).await()
                 val user = authResult.user
                     ?: throw IllegalStateException("Không tìm thấy thông tin người dùng sau khi xác thực.")
-                bridgeSignInToSupabaseSafely(idToken)
+                bridgeSignInToSupabaseSafely(idToken, rawNonce)
                 user.toDomainModel()
             }.onFailure { if (it is CancellationException) throw it }
         }
@@ -101,21 +109,27 @@ class AuthRepositoryImpl internal constructor(
             val auth = authProvider() ?: throw AuthUnavailableException()
             auth.signOut()
             bridgeSignOutFromSupabaseSafely()
+            _supabaseBridgeStatus.value = SupabaseBridgeStatus.IDLE
             Unit
         }.onFailure { if (it is CancellationException) throw it }
     }
 
-    private suspend fun bridgeSignInToSupabaseSafely(idToken: String) {
+    private suspend fun bridgeSignInToSupabaseSafely(idToken: String, rawNonce: String?) {
         val supabaseClient = supabaseClientProvider?.client ?: return
         try {
             supabaseClient.auth.signInWith(IDToken) {
                 provider = Google
                 this.idToken = idToken
+                if (!rawNonce.isNullOrBlank()) {
+                    this.nonce = rawNonce
+                }
             }
+            _supabaseBridgeStatus.value = SupabaseBridgeStatus.CONNECTED
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (_: Throwable) {
-            // Keep Firebase authentication intact even if Supabase cloud sync is offline/unconfigured.
+        } catch (error: Throwable) {
+            _supabaseBridgeStatus.value = SupabaseBridgeStatus.FAILED
+            AppLogger.w(TAG, "Supabase auth bridge failed: ${error::class.simpleName}")
         }
     }
 
@@ -137,5 +151,9 @@ class AuthRepositoryImpl internal constructor(
             displayName = displayName,
             photoUrl = photoUrl?.toString()
         )
+    }
+
+    private companion object {
+        const val TAG = "AuthRepository"
     }
 }
