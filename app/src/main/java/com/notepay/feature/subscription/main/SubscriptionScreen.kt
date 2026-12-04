@@ -104,6 +104,8 @@ private enum class ReminderFilter {
 fun SubscriptionScreen(
     @Suppress("UnusedParameter") navigationBarOffset: Float = 0f,
     initialShowCreate: Boolean = false,
+    initialPrefillName: String? = null,
+    initialPrefillAmountCents: Long? = null,
     onClearShowCreate: () -> Unit = {},
     onBack: () -> Unit = {},
     onFeedback: suspend (UiFeedback) -> Boolean = { false },
@@ -120,10 +122,13 @@ fun SubscriptionScreen(
     val selectedTab by viewModel.selectedTab.collectAsStateWithLifecycle()
     var showAddSheet by rememberSaveable { mutableStateOf(false) }
 
-    LaunchedEffect(initialShowCreate) {
+    LaunchedEffect(initialShowCreate, initialPrefillName, initialPrefillAmountCents) {
         if (initialShowCreate) {
             showAddSheet = true
-            viewModel.showAddDialog()
+            viewModel.showAddDialog(
+                prefillName = initialPrefillName,
+                prefillAmountCents = initialPrefillAmountCents,
+            )
             onClearShowCreate()
         }
     }

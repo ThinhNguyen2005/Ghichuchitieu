@@ -13,6 +13,7 @@ import kotlinx.datetime.LocalTime
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toInstant
 import org.junit.Test
+import java.math.BigDecimal
 import kotlin.time.Instant
 
 class LongTermTrendAnalyzerTest {
@@ -164,5 +165,34 @@ class LongTermTrendAnalyzerTest {
 
         assertThat(allWalletsResult.yoy.currentExpenseCents).isEqualTo(150_000_000L)
         assertThat(allWalletsResult.yoy.previousExpenseCents).isEqualTo(100_000_000L)
+    }
+
+    @Test
+    fun `converts multi-currency transactions to VND before YoY and rolling aggregation`() {
+        val vndWallet = Wallet.default().copy(id = 1L, currencyCode = "VND")
+        val usdWallet = Wallet.default().copy(id = 2L, name = "USD", currencyCode = "USD", isActive = false)
+        val rates = mapOf("VND" to BigDecimal.ONE, "USD" to BigDecimal("0.00004")) // 1 USD = 25,000 VND
+        val txs = listOf(
+            // Nov 2025: 1M VND + $40 (1M VND) = 2M VND
+            txAt(1L, LocalDate(2025, 11, 10), 1_000_000L, walletId = 1L),
+            txAt(2L, LocalDate(2025, 11, 12), 40L, walletId = 2L),
+            // Nov 2026: 1M VND + $80 (2M VND) = 3M VND -> +50% YoY
+            txAt(3L, LocalDate(2026, 11, 10), 1_000_000L, walletId = 1L),
+            txAt(4L, LocalDate(2026, 11, 12), 80L, walletId = 2L),
+        )
+
+        val result = analyzer.analyze(
+            transactions = txs,
+            wallets = listOf(vndWallet, usdWallet),
+            selectedWalletId = null,
+            anchorDate = LocalDate(2026, 11, 20),
+            zone = utc,
+            walletCurrencyById = mapOf(1L to "VND", 2L to "USD"),
+            vndRates = rates,
+        ) as LongTermTrendAnalysis.Ready
+
+        assertThat(result.yoy.previousExpenseCents).isEqualTo(200_000_000L)
+        assertThat(result.yoy.currentExpenseCents).isEqualTo(300_000_000L)
+        assertThat(result.yoy.expenseChangePercent).isWithin(0.1f).of(50f)
     }
 }

@@ -128,6 +128,7 @@ internal fun splitEvenlyInVnd(
 fun BillSplitCreateSheet(
     recentTransactions: List<Transaction>,
     allDebtorNames: List<String> = emptyList(),
+    initialTransactionId: Long? = null,
     onAddExpense: () -> Unit = {},
     onConfirm: (
         parentTransactionId: Long,
@@ -139,8 +140,22 @@ fun BillSplitCreateSheet(
         recentTransactions.filter { it.type == TransactionType.EXPENSE }
     }
 
-    var step by rememberSaveable { mutableStateOf(BillSplitStep.SELECT_TRANSACTION) }
-    var selectedTransactionId by rememberSaveable { mutableLongStateOf(NoTransactionSelected) }
+    val initialMatchedId = initialTransactionId
+        ?.takeIf { id -> expenses.any { it.id == id } }
+        ?: NoTransactionSelected
+    var step by rememberSaveable {
+        mutableStateOf(
+            if (initialMatchedId != NoTransactionSelected) {
+                BillSplitStep.MANAGE_DEBTORS
+            } else {
+                BillSplitStep.SELECT_TRANSACTION
+            },
+        )
+    }
+    var selectedTransactionId by rememberSaveable { mutableLongStateOf(initialMatchedId) }
+    var appliedInitialTransaction by rememberSaveable {
+        mutableStateOf(initialMatchedId != NoTransactionSelected)
+    }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var newDebtorName by rememberSaveable { mutableStateOf("") }
     var showDiscardConfirm by rememberSaveable { mutableStateOf(false) }
@@ -153,7 +168,16 @@ fun BillSplitCreateSheet(
         expenses.find { it.id == selectedTransactionId }
     }
 
-    LaunchedEffect(expenses) {
+    LaunchedEffect(expenses, initialTransactionId) {
+        if (initialTransactionId != null && !appliedInitialTransaction) {
+            val matched = expenses.find { it.id == initialTransactionId }
+            if (matched != null) {
+                selectedTransactionId = matched.id
+                step = BillSplitStep.MANAGE_DEBTORS
+                appliedInitialTransaction = true
+                return@LaunchedEffect
+            }
+        }
         if (selectedTransactionId == NoTransactionSelected && expenses.size == 1) {
             selectedTransactionId = expenses.first().id
         }

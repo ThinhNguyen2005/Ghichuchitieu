@@ -17,11 +17,40 @@ sealed interface Route {
     data object Stats : Route { override val path = "stats" }
     data object BillSplit : Route {
         override val path = "bill-split"
-        fun withCreate(): String = "bill-split?showCreate=true"
+        const val ROUTE = "bill-split?showCreate={showCreate}&transactionId={transactionId}"
+        const val ARG_SHOW_CREATE = "showCreate"
+        const val ARG_TRANSACTION_ID = "transactionId"
+
+        fun withCreate(transactionId: Long? = null): String =
+            if (transactionId != null && transactionId > 0L) {
+                "$path?$ARG_SHOW_CREATE=true&$ARG_TRANSACTION_ID=$transactionId"
+            } else {
+                "$path?$ARG_SHOW_CREATE=true"
+            }
     }
     data object Subscription : Route {
         override val path = "subscription"
-        fun withCreate(): String = "subscription?showCreate=true"
+        const val ROUTE =
+            "subscription?showCreate={showCreate}&prefillName={prefillName}&prefillAmountCents={prefillAmountCents}"
+        const val ARG_SHOW_CREATE = "showCreate"
+        const val ARG_PREFILL_NAME = "prefillName"
+        const val ARG_PREFILL_AMOUNT_CENTS = "prefillAmountCents"
+
+        fun withCreate(
+            prefillName: String? = null,
+            prefillAmountCents: Long? = null,
+        ): String {
+            val params = buildList {
+                add("$ARG_SHOW_CREATE=true")
+                prefillName?.trim()?.takeIf { it.isNotEmpty() }?.let { name ->
+                    add("$ARG_PREFILL_NAME=${Uri.encode(name)}")
+                }
+                prefillAmountCents?.takeIf { it > 0L }?.let { cents ->
+                    add("$ARG_PREFILL_AMOUNT_CENTS=$cents")
+                }
+            }
+            return "$path?${params.joinToString("&")}"
+        }
     }
     data object Assets : Route { override val path = "assets" }
     data object AddWallet : Route { override val path = "add-wallet" }

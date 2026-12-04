@@ -1,6 +1,7 @@
 package com.notepay.feature.onboarding
 
 import android.content.Context
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.notepay.core.designsystem.formatter.MoneyFormatter
@@ -34,9 +35,23 @@ class OnboardingViewModel @Inject constructor(
     private val appSettingsDataStore: AppSettingsDataStore,
     private val currencyRateRepository: CurrencyRateRepository,
     @param:ApplicationContext private val context: Context,
+    private val savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
 
-    private val _uiState = MutableStateFlow(OnboardingUiState())
+    internal constructor(
+        walletRepository: WalletRepository,
+        appSettingsDataStore: AppSettingsDataStore,
+        currencyRateRepository: CurrencyRateRepository,
+        context: Context,
+    ) : this(
+        walletRepository = walletRepository,
+        appSettingsDataStore = appSettingsDataStore,
+        currencyRateRepository = currencyRateRepository,
+        context = context,
+        savedStateHandle = SavedStateHandle(),
+    )
+
+    private val _uiState = MutableStateFlow(restoreDraftState())
     val uiState: StateFlow<OnboardingUiState> = _uiState.asStateFlow()
 
     init {
@@ -48,23 +63,64 @@ class OnboardingViewModel @Inject constructor(
             is OnboardingAction.SelectCurrency -> selectCurrency(action.code)
             is OnboardingAction.SelectLanguage -> selectLanguage(action.code)
             is OnboardingAction.UpdateWalletName -> updateWalletName(action.name)
-            is OnboardingAction.SelectWalletIcon ->
+            is OnboardingAction.SelectWalletIcon -> {
+                savedStateHandle[KEY_WALLET_ICON] = action.iconKey
                 _uiState.update { it.copy(walletIconKey = action.iconKey) }
-            is OnboardingAction.ToggleReminder ->
+            }
+            is OnboardingAction.ToggleReminder -> {
+                savedStateHandle[KEY_REMINDER_ENABLED] = action.enabled
                 _uiState.update {
                     it.copy(reminderEnabled = action.enabled, notificationDenied = false)
                 }
-            is OnboardingAction.UpdateReminderTime -> _uiState.update {
-                it.copy(reminderHour = action.hour, reminderMinute = action.minute)
             }
-            OnboardingAction.ReportNotificationDenied -> _uiState.update {
-                it.copy(reminderEnabled = false, notificationDenied = true)
+            is OnboardingAction.UpdateReminderTime -> {
+                savedStateHandle[KEY_REMINDER_HOUR] = action.hour
+                savedStateHandle[KEY_REMINDER_MINUTE] = action.minute
+                _uiState.update {
+                    it.copy(reminderHour = action.hour, reminderMinute = action.minute)
+                }
             }
-            is OnboardingAction.NavigateToStep ->
+            OnboardingAction.ReportNotificationDenied -> {
+                savedStateHandle[KEY_REMINDER_ENABLED] = false
+                _uiState.update {
+                    it.copy(reminderEnabled = false, notificationDenied = true)
+                }
+            }
+            is OnboardingAction.NavigateToStep -> {
+                savedStateHandle[KEY_STEP] = action.step.name
                 _uiState.update { it.copy(currentStep = action.step) }
+            }
             OnboardingAction.Complete -> complete()
-            OnboardingAction.Skip -> complete()
+            OnboardingAction.Skip -> skip()
         }
+    }
+
+    private fun restoreDraftState(): OnboardingUiState {
+        val defaults = OnboardingUiState()
+        val restoredStep = savedStateHandle.get<String>(KEY_STEP)
+            ?.let { name -> OnboardingStep.entries.firstOrNull { it.name == name } }
+            ?: defaults.currentStep
+        return defaults.copy(
+            currentStep = restoredStep,
+            currencyCode = savedStateHandle.get<String>(KEY_CURRENCY) ?: defaults.currencyCode,
+            languageCode = savedStateHandle.get<String>(KEY_LANGUAGE) ?: defaults.languageCode,
+            walletName = savedStateHandle.get<String>(KEY_WALLET_NAME) ?: defaults.walletName,
+            walletIconKey = savedStateHandle.get<String>(KEY_WALLET_ICON) ?: defaults.walletIconKey,
+            reminderEnabled = savedStateHandle.get<Boolean>(KEY_REMINDER_ENABLED) ?: defaults.reminderEnabled,
+            reminderHour = savedStateHandle.get<Int>(KEY_REMINDER_HOUR) ?: defaults.reminderHour,
+            reminderMinute = savedStateHandle.get<Int>(KEY_REMINDER_MINUTE) ?: defaults.reminderMinute,
+        )
+    }
+
+    private fun clearDraft() {
+        savedStateHandle.remove<String>(KEY_STEP)
+        savedStateHandle.remove<String>(KEY_CURRENCY)
+        savedStateHandle.remove<String>(KEY_LANGUAGE)
+        savedStateHandle.remove<String>(KEY_WALLET_NAME)
+        savedStateHandle.remove<String>(KEY_WALLET_ICON)
+        savedStateHandle.remove<Boolean>(KEY_REMINDER_ENABLED)
+        savedStateHandle.remove<Int>(KEY_REMINDER_HOUR)
+        savedStateHandle.remove<Int>(KEY_REMINDER_MINUTE)
     }
 
     private fun hydrate() {
@@ -79,29 +135,61 @@ class OnboardingViewModel @Inject constructor(
 
                 _uiState.update { state ->
                     state.copy(
-                        currencyCode = savedCurrency,
-                        languageCode = LocaleHelper.normalizeLanguageCode(savedLanguage),
-                        reminderEnabled = savedReminderEnabled,
-                        reminderHour = savedHour,
-                        reminderMinute = savedMinute,
-                        walletName = wallet?.name ?: Wallet.default().name,
-                        walletIconKey = wallet?.iconKey ?: Wallet.ICON_CASH,
+                        currencyCode = if (savedStateHandle.contains(KEY_CURRENCY)) {
+                            state.currencyCode
+                        } else {
+                            savedCurrency
+                        },
+                        languageCode = if (savedStateHandle.contains(KEY_LANGUAGE)) {
+                            state.languageCode
+                        } else {
+                            LocaleHelper.normalizeLanguageCode(savedLanguage)
+                        },
+                        reminderEnabled = if (savedStateHandle.contains(KEY_REMINDER_ENABLED)) {
+                            state.reminderEnabled
+                        } else {
+                            savedReminderEnabled
+                        },
+                        reminderHour = if (savedStateHandle.contains(KEY_REMINDER_HOUR)) {
+                            state.reminderHour
+                        } else {
+                            savedHour
+                        },
+                        reminderMinute = if (savedStateHandle.contains(KEY_REMINDER_MINUTE)) {
+                            state.reminderMinute
+                        } else {
+                            savedMinute
+                        },
+                        walletName = if (savedStateHandle.contains(KEY_WALLET_NAME)) {
+                            state.walletName
+                        } else {
+                            wallet?.name ?: Wallet.default().name
+                        },
+                        walletIconKey = if (savedStateHandle.contains(KEY_WALLET_ICON)) {
+                            state.walletIconKey
+                        } else {
+                            wallet?.iconKey ?: Wallet.ICON_CASH
+                        },
                     )
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                _uiState.update { it.copy(walletName = Wallet.default().name) }
+                if (!savedStateHandle.contains(KEY_WALLET_NAME)) {
+                    _uiState.update { it.copy(walletName = Wallet.default().name) }
+                }
             }
         }
     }
 
     private fun selectCurrency(code: String) {
+        savedStateHandle[KEY_CURRENCY] = code
         _uiState.update { it.copy(currencyCode = code) }
     }
 
     /** Áp ngôn ngữ ngay: ghi DataStore rồi đổi locale để bước sau hiển thị đúng. */
     private fun selectLanguage(code: String) {
+        savedStateHandle[KEY_LANGUAGE] = code
         _uiState.update { it.copy(languageCode = code) }
         viewModelScope.launch {
             try {
@@ -117,7 +205,25 @@ class OnboardingViewModel @Inject constructor(
     }
 
     private fun updateWalletName(name: String) {
-        _uiState.update { it.copy(walletName = name.take(Wallet.MAX_NAME_LENGTH)) }
+        val trimmed = name.take(Wallet.MAX_NAME_LENGTH)
+        savedStateHandle[KEY_WALLET_NAME] = trimmed
+        _uiState.update { it.copy(walletName = trimmed) }
+    }
+
+    private fun skip() {
+        if (_uiState.value.isSaving) return
+        _uiState.update { it.copy(isSaving = true, saveError = false) }
+        viewModelScope.launch {
+            try {
+                appSettingsDataStore.setHasSeenWelcome(true)
+                clearDraft()
+                _uiState.update { it.copy(isSaving = false, isCompleted = true) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                _uiState.update { it.copy(isSaving = false, saveError = true) }
+            }
+        }
     }
 
     private fun complete() {
@@ -164,6 +270,7 @@ class OnboardingViewModel @Inject constructor(
                 }
 
                 appSettingsDataStore.setHasSeenWelcome(true)
+                clearDraft()
                 _uiState.update { it.copy(isSaving = false, isCompleted = true) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -171,5 +278,16 @@ class OnboardingViewModel @Inject constructor(
                 _uiState.update { it.copy(isSaving = false, saveError = true) }
             }
         }
+    }
+
+    private companion object {
+        const val KEY_STEP = "onboarding_step"
+        const val KEY_CURRENCY = "onboarding_currency"
+        const val KEY_LANGUAGE = "onboarding_language"
+        const val KEY_WALLET_NAME = "onboarding_wallet_name"
+        const val KEY_WALLET_ICON = "onboarding_wallet_icon"
+        const val KEY_REMINDER_ENABLED = "onboarding_reminder_enabled"
+        const val KEY_REMINDER_HOUR = "onboarding_reminder_hour"
+        const val KEY_REMINDER_MINUTE = "onboarding_reminder_minute"
     }
 }

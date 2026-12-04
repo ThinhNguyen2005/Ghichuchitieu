@@ -1,5 +1,6 @@
 package com.notepay.feature.settings.ai
 
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -13,13 +14,16 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForwardIos
@@ -56,8 +60,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -104,10 +108,10 @@ fun AiSettingsScreen(
     val apiKeyClearedMsg = stringResource(R.string.feedback_ai_api_key_cleared)
     val apiKeySaveFailureMsg = stringResource(R.string.ai_key_save_failure)
 
-    var apiKeyInput by remember { mutableStateOf("") }
-    var isApiKeyVisible by remember { mutableStateOf(false) }
-    var showApiKeySheet by remember { mutableStateOf(false) }
-    var showModelPickerSheet by remember { mutableStateOf(false) }
+    var apiKeyInput by rememberSaveable { mutableStateOf("") }
+    var isApiKeyVisible by rememberSaveable { mutableStateOf(false) }
+    var showApiKeySheet by rememberSaveable { mutableStateOf(false) }
+    var showModelPickerSheet by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(uiState.apiKey) {
         if (apiKeyInput.isEmpty() && !uiState.apiKey.isNullOrBlank()) {
@@ -164,6 +168,7 @@ fun AiSettingsScreen(
                 viewModel.setApiKey("")
             },
             onTestKey = { viewModel.testApiKey(apiKeyInput) },
+            onFeedback = { feedback -> scope.launch { onFeedback(feedback) } },
             onDismissRequest = {
                 viewModel.resetTestState()
                 showApiKeySheet = false
@@ -545,9 +550,11 @@ private fun ApiKeyBottomSheet(
     onPasteFromClipboard: () -> Unit,
     onClearKey: () -> Unit,
     onTestKey: () -> Unit,
+    onFeedback: (UiFeedback) -> Unit,
     onDismissRequest: () -> Unit,
 ) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     NotePayModalBottomSheet(
         onDismissRequest = onDismissRequest,
     ) {
@@ -555,6 +562,8 @@ private fun ApiKeyBottomSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
+                .imePadding()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 24.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
@@ -619,10 +628,21 @@ private fun ApiKeyBottomSheet(
             // Clickable Link to AI Studio
             Row(
                 modifier = Modifier
+                    .defaultMinSize(minHeight = 48.dp)
+                    .clip(AppTheme.shapes.corner12)
                     .clickable {
-                        context.startActivity(
-                            Intent(Intent.ACTION_VIEW, "https://aistudio.google.com/app/apikey".toUri()),
-                        )
+                        try {
+                            context.startActivity(
+                                Intent(Intent.ACTION_VIEW, "https://aistudio.google.com/app/apikey".toUri()),
+                            )
+                        } catch (_: ActivityNotFoundException) {
+                            onFeedback(
+                                UiFeedback(
+                                    message = resources.getString(R.string.ai_open_browser_unavailable),
+                                    type = FeedbackType.Warning,
+                                ),
+                            )
+                        }
                     }
                     .padding(vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,

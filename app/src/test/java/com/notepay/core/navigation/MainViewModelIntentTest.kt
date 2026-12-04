@@ -7,11 +7,13 @@ import com.notepay.core.platform.widget.WidgetConstants
 import com.notepay.data.datastore.AppSettingsDataStore
 import com.notepay.data.remote.CurrencyRateRepository
 import com.notepay.data.remote.CurrencyRateSnapshot
+import com.notepay.domain.model.AuthUser
 import com.notepay.domain.repository.AuthRepository
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
 import org.junit.Before
 import org.junit.Rule
@@ -129,5 +131,53 @@ class MainViewModelIntentTest {
 
         viewModel.handleIncomingIntent(Intent())
         assertThat(viewModel.pendingRoute.value).isNull()
+    }
+
+    @Test
+    fun startDestination_emitsOnce_andDoesNotChangeOnLaterWelcomeOrAuthUpdates() {
+        val hasSeenWelcomeFlow = MutableStateFlow(false)
+        val authFlow = MutableStateFlow<AuthUser?>(null)
+        val snapshot = CurrencyRateSnapshot(
+            baseCode = "VND",
+            rates = emptyMap(),
+            lastUpdatedUtc = "",
+            nextUpdateEpochSeconds = 0L,
+            isOfflineFallback = true,
+        )
+        val settings = mockk<AppSettingsDataStore>(relaxed = true) {
+            every { themeMode } returns flowOf("system")
+            every { themeColor } returns flowOf("default")
+            every { appLanguage } returns flowOf("vi")
+            every { hasSeenWelcome } returns hasSeenWelcomeFlow
+            every { liquidGlassEnabled } returns flowOf(false)
+            every { hapticFeedbackEnabled } returns flowOf(true)
+            every { homeBackgroundPreset } returns flowOf("default")
+            every { homeBackgroundImagePath } returns flowOf(null)
+            every { homeBackgroundBlurEnabled } returns flowOf(false)
+            every { currencyCode } returns flowOf("VND")
+            every { currencySymbolPosition } returns flowOf("after")
+            every { currencyThousandSeparator } returns flowOf("dot")
+        }
+        val authRepo = mockk<AuthRepository>(relaxed = true) {
+            every { observeAuthState() } returns authFlow
+        }
+        val ratesRepo = mockk<CurrencyRateRepository>(relaxed = true) {
+            every { offlineFallbackSnapshot() } returns snapshot
+            every { readCachedSnapshot() } returns null
+            coEvery { getVndRatesOrFallback(any()) } returns snapshot
+        }
+
+        val onboardingVm = MainViewModel(
+            appSettingsDataStore = settings,
+            authRepository = authRepo,
+            currencyRateRepository = ratesRepo,
+        )
+
+        assertThat(onboardingVm.startDestination.value).isEqualTo(Route.Welcome.path)
+
+        hasSeenWelcomeFlow.value = true
+        authFlow.value = AuthUser(uid = "user-1")
+
+        assertThat(onboardingVm.startDestination.value).isEqualTo(Route.Welcome.path)
     }
 }

@@ -61,22 +61,35 @@ internal object AssetsPortfolioAggregator {
         val includedItems = activeItems.filter { it.wallet.includeInTotalBalance }
         val includedWalletIds = includedItems.mapTo(hashSetOf()) { it.wallet.id }
 
-        val totalAssetsCents = includedItems
+        val positiveAssetCents = includedItems
             .filter { it.wallet.isAsset && it.convertedBalanceVnd.amountInCents > 0L }
             .sumOf { it.convertedBalanceVnd.amountInCents }
+
+        val signedAssetCents = includedItems
+            .filter { it.wallet.isAsset }
+            .sumOf { it.convertedBalanceVnd.amountInCents }
+
+        val liabilityOverpaymentSurplusCents = includedItems
+            .filter { it.wallet.isLiability && it.convertedBalanceVnd.amountInCents > 0L }
+            .sumOf { it.convertedBalanceVnd.amountInCents }
+
+        val totalAssetsCents = positiveAssetCents + liabilityOverpaymentSurplusCents
 
         val totalLiabilityDebtVnd = includedItems
             .filter { it.wallet.isLiability }
             .sumOf { liabilityDebtCents(it) }
 
         val totalLiabilitiesCents = totalLiabilityDebtVnd + debtSummary.totalToPay.amountInCents
-        val totalNetWorth = Money(totalAssetsCents - totalLiabilitiesCents)
+        val totalNetWorth = Money(signedAssetCents + liabilityOverpaymentSurplusCents - totalLiabilitiesCents)
 
-        val assetItems = computeAssetItems(activeItems, totalAssetsCents)
+        val assetItems = computeAssetItems(activeItems, positiveAssetCents)
         val liabilityItems = computeLiabilityItems(activeItems, totalLiabilityDebtVnd)
+        val walletCurrencyById = wallets.associate { it.id to it.currencyCode }
         val netWorthChangePercentage = computeNetWorthChangePercentage(
             nonTransferTxs = nonTransferTxs,
             includedWalletIds = includedWalletIds,
+            walletCurrencyById = walletCurrencyById,
+            rates = rates,
             totalNetWorth = totalNetWorth,
         )
 
@@ -137,25 +150,33 @@ internal object AssetsPortfolioAggregator {
 
     private fun liabilityDebtCents(item: WalletAssetItem): Long {
         val raw = item.convertedBalanceVnd.amountInCents
-        return if (raw < 0L) -raw else raw
+        return (-raw).coerceAtLeast(0L)
     }
 
     private fun computeNetWorthChangePercentage(
         nonTransferTxs: List<Transaction>,
         includedWalletIds: Set<Long>,
+        walletCurrencyById: Map<Long, String>,
+        rates: Map<String, BigDecimal>?,
         totalNetWorth: Money,
     ): Float? {
-        val netFlow = nonTransferTxs
+        val netFlowCents = nonTransferTxs
             .filter { it.walletId in includedWalletIds }
-            .fold(Money.ZERO) { acc, tx ->
+            .fold(0L) { acc, tx ->
+                val currency = walletCurrencyById[tx.walletId] ?: "VND"
+                val vndCents = CurrencyConverter.convertToVndCents(
+                    amountCents = tx.amount.amountInCents,
+                    fromCurrency = currency,
+                    rates = rates,
+                )
                 when (tx.type) {
-                    TransactionType.INCOME -> acc + tx.amount
-                    TransactionType.EXPENSE -> acc - tx.amount
+                    TransactionType.INCOME -> acc + vndCents
+                    TransactionType.EXPENSE -> acc - vndCents
                 }
             }
-        val startBalance = totalNetWorth - netFlow
-        return if (startBalance.amountInCents != 0L) {
-            (netFlow.amountInCents.toDouble() / abs(startBalance.amountInCents.toDouble()) * 100.0).toFloat()
+        val startBalanceCents = totalNetWorth.amountInCents - netFlowCents
+        return if (startBalanceCents != 0L) {
+            (netFlowCents.toDouble() / abs(startBalanceCents.toDouble()) * 100.0).toFloat()
         } else {
             null
         }

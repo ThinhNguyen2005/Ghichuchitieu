@@ -39,8 +39,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SuggestionChip
-import androidx.compose.material3.SuggestionChipDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -387,20 +386,19 @@ private fun CategoryRow(
             modifier = Modifier.weight(1f),
         )
         if (isDefault) {
-            SuggestionChip(
-                onClick = {},
-                label = {
-                    Text(
-                        text = stringResource(R.string.wallet_default),
-                        style = MaterialTheme.typography.labelSmall,
-                    )
-                },
-                colors = SuggestionChipDefaults.suggestionChipColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                    labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                ),
-                border = null,
-            )
+            Surface(
+                shape = AppTheme.shapes.capsule,
+                color = AppTheme.colors.surfaceSunken,
+            ) {
+                Text(
+                    text = stringResource(R.string.wallet_default),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = AppTheme.colors.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                )
+            }
         } else {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = { onEdit?.invoke() }) {

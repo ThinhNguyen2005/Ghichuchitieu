@@ -17,7 +17,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -34,12 +33,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -62,6 +59,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -76,6 +74,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.notepay.R
+import com.notepay.core.designsystem.component.effect.NotePayModalBottomSheet
 import com.notepay.core.designsystem.component.effect.iosCardShadow
 import com.notepay.core.designsystem.theme.AppTheme
 import com.notepay.core.designsystem.theme.StreakBlazeFlame
@@ -227,6 +226,14 @@ internal fun AnimatedStreakBadge(
             ),
         )
     }
+    val medallionBrush = remember(flameColor, isLight) {
+        Brush.radialGradient(
+            colors = listOf(
+                StreakFlameCore.copy(alpha = if (isLight) 0.28f else 0.32f),
+                flameColor.copy(alpha = if (isLight) 0.14f else 0.20f),
+            ),
+        )
+    }
 
     Box(
         modifier = modifier
@@ -313,14 +320,7 @@ internal fun AnimatedStreakBadge(
                     modifier = Modifier
                         .size(28.dp)
                         .clip(CircleShape)
-                        .background(
-                            Brush.radialGradient(
-                                colors = listOf(
-                                    StreakFlameCore.copy(alpha = if (isLight) 0.28f else 0.32f),
-                                    flameColor.copy(alpha = if (isLight) 0.14f else 0.20f),
-                                ),
-                            ),
-                        )
+                        .background(medallionBrush)
                         .border(
                             width = 0.75.dp,
                             color = flameColor.copy(alpha = if (isLight) 0.32f else 0.42f),
@@ -364,7 +364,7 @@ internal fun AnimatedStreakBadge(
 
 /**
  * Custom 3-layer organic Bézier flame drawn entirely in the Draw phase.
- * Reuses cached [Path] instances across frames so zero allocations occur during animation.
+ * Caches [Path] and [Brush] instances in [drawWithCache] so zero allocations occur per animation frame.
  */
 @Composable
 private fun AnimatedFlameMark(
@@ -385,52 +385,78 @@ private fun AnimatedFlameMark(
         StreakTier.INFERNO -> StreakFlameInferno
     }
 
-    Canvas(
-        modifier = modifier.size(iconSize),
-    ) {
-        val w = size.width
-        val h = size.height
-        val phaseAngle = (motion.dancePhase.value * 2f * PI).toFloat()
-        val pulseVal = motion.pulse.value
+    Spacer(
+        modifier = modifier
+            .size(iconSize)
+            .drawWithCache {
+                val w = size.width
+                val h = size.height
+                val haloBaseRadius = (w * 0.48f).coerceAtLeast(1f)
+                val haloCenter = Offset(w * 0.5f, h * 0.56f)
+                val haloBrush = Brush.radialGradient(
+                    colors = listOf(
+                        flameColor.copy(alpha = 0.26f),
+                        StreakFlameCore.copy(alpha = 0.12f),
+                        Color.Transparent,
+                    ),
+                    center = haloCenter,
+                    radius = haloBaseRadius,
+                )
+                val outerBrush = Brush.verticalGradient(
+                    colors = listOf(baseOuterColor, flameColor, baseOuterColor),
+                    startY = h * 0.07f,
+                    endY = h * 0.92f,
+                )
+                val midBrush = Brush.verticalGradient(
+                    colors = listOf(StreakFlameCore, StreakFlameMidAmber, flameColor),
+                    startY = h * 0.24f,
+                    endY = h * 0.89f,
+                )
+                val coreBrush = Brush.verticalGradient(
+                    colors = listOf(StreakFlameWhiteCore, Color.White, StreakFlameCore),
+                    startY = h * 0.48f,
+                    endY = h * 0.87f,
+                )
 
-        val sway = if (reducedMotion) 0f else sin(phaseAngle)
-        val secondarySway = if (reducedMotion) 0f else cos(phaseAngle * 1.35f)
-        val heightPulse = if (reducedMotion) 0f else (pulseVal - 0.5f) * 0.055f
+                onDrawBehind {
+                    val phaseAngle = (motion.dancePhase.value * 2f * PI).toFloat()
+                    val pulseVal = motion.pulse.value
 
-        val haloRadius = (w * 0.48f) * (1f + heightPulse * 0.8f)
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(
-                    flameColor.copy(alpha = 0.26f),
-                    StreakFlameCore.copy(alpha = 0.12f),
-                    Color.Transparent,
-                ),
-                center = Offset(w * 0.5f, h * 0.56f),
-                radius = haloRadius,
-            ),
-            radius = haloRadius,
-            center = Offset(w * 0.5f, h * 0.56f),
-        )
+                    val sway = if (reducedMotion) 0f else sin(phaseAngle)
+                    val secondarySway = if (reducedMotion) 0f else cos(phaseAngle * 1.35f)
+                    val heightPulse = if (reducedMotion) 0f else (pulseVal - 0.5f) * 0.055f
 
-        if (!reducedMotion) {
-            drawRisingEmbers(
-                tier = tier,
-                emberPhase = motion.emberPhase.value,
-                flameColor = flameColor,
-            )
-        }
+                    val haloScale = 1f + heightPulse * 0.8f
+                    scale(scaleX = haloScale, scaleY = haloScale, pivot = haloCenter) {
+                        drawCircle(
+                            brush = haloBrush,
+                            radius = haloBaseRadius,
+                            center = haloCenter,
+                        )
+                    }
 
-        drawFlameLayers(
-            outerPath = outerPath,
-            midPath = midPath,
-            corePath = corePath,
-            sway = sway,
-            secondarySway = secondarySway,
-            heightPulse = heightPulse,
-            flameColor = flameColor,
-            baseOuterColor = baseOuterColor,
-        )
-    }
+                    if (!reducedMotion) {
+                        drawRisingEmbers(
+                            tier = tier,
+                            emberPhase = motion.emberPhase.value,
+                            flameColor = flameColor,
+                        )
+                    }
+
+                    drawFlameLayers(
+                        outerPath = outerPath,
+                        midPath = midPath,
+                        corePath = corePath,
+                        sway = sway,
+                        secondarySway = secondarySway,
+                        heightPulse = heightPulse,
+                        outerBrush = outerBrush,
+                        midBrush = midBrush,
+                        coreBrush = coreBrush,
+                    )
+                }
+            },
+    )
 }
 
 @Suppress("LongParameterList")
@@ -441,8 +467,9 @@ private fun DrawScope.drawFlameLayers(
     sway: Float,
     secondarySway: Float,
     heightPulse: Float,
-    flameColor: Color,
-    baseOuterColor: Color,
+    outerBrush: Brush,
+    midBrush: Brush,
+    coreBrush: Brush,
 ) {
     val w = size.width
     val h = size.height
@@ -463,14 +490,7 @@ private fun DrawScope.drawFlameLayers(
         secondarySway = secondarySway,
         heightPulse = heightPulse,
     )
-    drawPath(
-        path = outerPath,
-        brush = Brush.verticalGradient(
-            colors = listOf(baseOuterColor, flameColor, baseOuterColor),
-            startY = mainTipY,
-            endY = baseY,
-        ),
-    )
+    drawPath(path = outerPath, brush = outerBrush)
 
     val midTipX = w * (0.49f - secondarySway * 0.04f)
     val midTipY = h * (0.24f - heightPulse * 0.65f)
@@ -486,14 +506,7 @@ private fun DrawScope.drawFlameLayers(
         sway = sway,
         secondarySway = secondarySway,
     )
-    drawPath(
-        path = midPath,
-        brush = Brush.verticalGradient(
-            colors = listOf(StreakFlameCore, StreakFlameMidAmber, flameColor),
-            startY = midTipY,
-            endY = midBaseY,
-        ),
-    )
+    drawPath(path = midPath, brush = midBrush)
 
     val coreTipX = w * (0.50f + sway * 0.025f)
     val coreTipY = h * (0.48f - heightPulse * 0.45f)
@@ -504,14 +517,7 @@ private fun DrawScope.drawFlameLayers(
     corePath.cubicTo(w * 0.64f, h * 0.63f, w * 0.65f, h * 0.85f, baseX, coreBaseY)
     corePath.close()
 
-    drawPath(
-        path = corePath,
-        brush = Brush.verticalGradient(
-            colors = listOf(StreakFlameWhiteCore, Color.White, StreakFlameCore),
-            startY = coreTipY,
-            endY = coreBaseY,
-        ),
-    )
+    drawPath(path = corePath, brush = coreBrush)
 }
 
 @Suppress("LongParameterList")
@@ -627,16 +633,9 @@ internal fun StreakStatusSheet(
         else -> stringResource(R.string.home_streak_max_milestone)
     }
 
-    ModalBottomSheet(
+    NotePayModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        shape = AppTheme.shapes.sheetTop,
-        containerColor = AppTheme.colors.surface,
-        contentColor = AppTheme.colors.textPrimary,
-        scrimColor = Color.Black.copy(alpha = 0.45f),
-        dragHandle = {
-            BottomSheetDefaults.DragHandle(color = AppTheme.colors.hairline)
-        },
     ) {
         Column(
             modifier = Modifier
@@ -751,11 +750,13 @@ private fun StreakMilestoneProgressCard(
 ) {
     val progressFraction = (streakDays.coerceIn(0, 7) / 7f)
     val trackColor = AppTheme.colors.hairline
-    val milestones = listOf(
-        1 to R.string.home_streak_tier_spark,
-        3 to R.string.home_streak_tier_blaze,
-        7 to R.string.home_streak_tier_inferno,
-    )
+    val milestones = remember {
+        listOf(
+            1 to R.string.home_streak_tier_spark,
+            3 to R.string.home_streak_tier_blaze,
+            7 to R.string.home_streak_tier_inferno,
+        )
+    }
 
     Surface(
         shape = AppTheme.shapes.corner20,
@@ -832,32 +833,36 @@ private fun StreakMilestoneProgressCard(
             }
 
             // Smooth rounded gradient progress bar (0..7 days)
-            Canvas(
+            Spacer(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(8.dp),
-            ) {
-                val corner = CornerRadius(size.height / 2f, size.height / 2f)
-                drawRoundRect(
-                    color = trackColor,
-                    cornerRadius = corner,
-                )
-                val fillWidth = (size.width * progressFraction).coerceAtLeast(size.height)
-                if (streakDays > 0) {
-                    drawRoundRect(
-                        brush = Brush.horizontalGradient(
+                    .height(8.dp)
+                    .drawWithCache {
+                        val corner = CornerRadius(size.height / 2f, size.height / 2f)
+                        val fillWidth = (size.width * progressFraction).coerceAtLeast(size.height)
+                        val fillBrush = Brush.horizontalGradient(
                             colors = listOf(
                                 StreakFlameCore,
                                 flameColor,
                             ),
                             startX = 0f,
-                            endX = fillWidth,
-                        ),
-                        size = Size(fillWidth, size.height),
-                        cornerRadius = corner,
-                    )
-                }
-            }
+                            endX = fillWidth.coerceAtLeast(1f),
+                        )
+                        onDrawBehind {
+                            drawRoundRect(
+                                color = trackColor,
+                                cornerRadius = corner,
+                            )
+                            if (streakDays > 0) {
+                                drawRoundRect(
+                                    brush = fillBrush,
+                                    size = Size(fillWidth, size.height),
+                                    cornerRadius = corner,
+                                )
+                            }
+                        }
+                    },
+            )
 
             Spacer(modifier = Modifier.height(2.dp))
 

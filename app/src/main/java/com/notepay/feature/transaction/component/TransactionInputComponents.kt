@@ -24,6 +24,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.heading
@@ -36,6 +37,7 @@ import com.notepay.R
 import com.notepay.domain.model.Category
 import com.notepay.feature.category.mapper.CategoryAvatar
 import com.notepay.feature.transaction.form.calculator.AmountParser
+import com.notepay.core.designsystem.formatter.MoneyFormatter
 import com.notepay.core.designsystem.formatter.VietnameseMoneyWordsFormatter
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.unit.sp
@@ -124,8 +126,11 @@ fun TransactionAmountDisplay(
     val trillionLabel = stringResource(R.string.unit_trillion)
     val approxFormat = stringResource(R.string.approx_symbol)
 
-    val amountInWords = remember(rawAmountForMagnitude, zeroWords, currencySuffix) {
-        if (rawAmountForMagnitude > 0L) {
+    val activeLocale = LocalLocale.current.platformLocale
+    val isVietnameseVnd = activeLocale.language.equals("vi", ignoreCase = true) &&
+        MoneyFormatter.config.currencyCode.equals("VND", ignoreCase = true)
+    val amountInWords = remember(rawAmountForMagnitude, zeroWords, currencySuffix, isVietnameseVnd) {
+        if (isVietnameseVnd && rawAmountForMagnitude > 0L) {
             runCatching {
                 VietnameseMoneyWordsFormatter.format(rawAmountForMagnitude, zeroWords) + " " + currencySuffix
             }.getOrDefault("")

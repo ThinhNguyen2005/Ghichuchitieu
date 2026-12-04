@@ -120,8 +120,26 @@ class SubscriptionViewModel @Inject constructor(
         SubscriptionUiState(),
     )
 
-    fun showAddDialog() {
-        updateDialogState { AddSubscriptionDialogState(isVisible = true) }
+    fun showAddDialog(
+        prefillName: String? = null,
+        prefillAmountCents: Long? = null,
+    ) {
+        val sanitizedName = prefillName?.trim().orEmpty()
+        val validCents = prefillAmountCents?.takeIf { it > 0L }
+        val sanitizedAmount = validCents
+            ?.let { it / 100L }
+            ?.takeIf { it > 0L }
+            ?.toString()
+            .orEmpty()
+        updateDialogState {
+            AddSubscriptionDialogState(
+                isVisible = true,
+                name = sanitizedName,
+                amountInput = sanitizedAmount,
+                prefillName = sanitizedName.ifEmpty { null },
+                prefillAmountCents = validCents,
+            )
+        }
     }
 
     fun dismissAddDialog() {

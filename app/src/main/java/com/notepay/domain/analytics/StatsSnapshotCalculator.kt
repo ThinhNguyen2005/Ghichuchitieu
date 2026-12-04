@@ -1,8 +1,10 @@
 package com.notepay.domain.analytics
 
+import com.notepay.domain.model.CurrencyConverter
 import com.notepay.domain.model.Transaction
 import com.notepay.domain.model.TransactionType
 import com.notepay.domain.model.Wallet
+import com.notepay.domain.money.Money
 import kotlinx.datetime.DateTimeUnit
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.LocalDateTime
@@ -11,6 +13,7 @@ import kotlinx.datetime.number
 import kotlinx.datetime.plus
 import kotlinx.datetime.toInstant
 import kotlinx.datetime.toLocalDateTime
+import java.math.BigDecimal
 
 /**
  * Đầu vào thuần Kotlin cho [StatsSnapshotCalculator]. Toàn bộ mốc thời gian được truyền vào
@@ -24,6 +27,8 @@ data class StatsSnapshotInput(
     val trendWindowMonths: Int,
     val today: LocalDate,
     val zone: TimeZone = TimeZone.currentSystemDefault(),
+    val walletCurrencyById: Map<Long, String> = emptyMap(),
+    val vndRates: Map<String, BigDecimal>? = null,
 )
 
 /** Tổng thu/chi của một tháng dương lịch, dùng cho biểu đồ xu hướng. */
@@ -66,7 +71,13 @@ data class StatsSnapshot(
 object StatsSnapshotCalculator {
 
     fun snapshot(input: StatsSnapshotInput): StatsSnapshot {
-        val transactions = input.transactions.filterNot { it.isInternalTransfer }
+        val currencyById = input.walletCurrencyById.ifEmpty {
+            input.wallets.associate { it.id to it.currencyCode }
+        }
+        val vndRates = input.vndRates
+        val transactions = input.transactions
+            .filterNot { it.isInternalTransfer }
+            .map { normalizeToVnd(it, currencyById, vndRates) }
         val period = input.period
         val today = input.today
         val zone = input.zone
@@ -100,16 +111,7 @@ object StatsSnapshotCalculator {
         }
 
         // 3. Hạn mức: ví đang chọn dùng hạn mức của chính nó; chế độ "tất cả ví" cộng dồn hạn mức của các ví tính vào tổng.
-        val selectedWallet = input.wallets.find { it.id == input.selectedWalletId }
-        val budgetLimitInCents = if (input.selectedWalletId != null) {
-            selectedWallet?.budgetLimit?.amountInCents
-        } else {
-            input.wallets
-                .filter { it.includeInTotalBalance }
-                .mapNotNull { it.budgetLimit?.amountInCents }
-                .sum()
-                .takeIf { it > 0L }
-        }
+        val budgetLimitInCents = resolveBudgetLimitVndCents(input, currencyById, vndRates)
 
         // 4. Chi tiêu trong tháng hiện tại (mốc "tháng này" luôn là tháng của hôm nay,
         // không phụ thuộc kỳ đang xem) và chi tiêu riêng trong hôm nay.
@@ -155,23 +157,14 @@ object StatsSnapshotCalculator {
         }
 
         // 6. Biểu đồ xu hướng: số tháng lùi từ mốc của kỳ đang xem, vẫn áp dụng bộ lọc ví.
-        val anchor = period.start ?: today
-        val trendMonths = ((input.trendWindowMonths - 1) downTo 0).map { offset ->
-            val absoluteMonth = anchor.year * 12 + (anchor.month.number - 1) - offset
-            val trendYear = absoluteMonth / 12
-            val trendMonth = absoluteMonth % 12 + 1
-            val monthRows = transactions.filter { tx ->
-                val local = tx.occurredAt.toLocalDateTime(zone)
-                matchesWallet(tx, input.selectedWalletId, excludedWalletIds) &&
-                    local.year == trendYear && local.month.number == trendMonth
-            }
-            MonthlyTrendTotals(
-                year = trendYear,
-                month = trendMonth,
-                expenseInCents = totalOf(monthRows, TransactionType.EXPENSE),
-                incomeInCents = totalOf(monthRows, TransactionType.INCOME),
-            )
-        }
+        val trendMonths = buildTrendMonths(
+            transactions = transactions,
+            anchor = period.start ?: today,
+            trendWindowMonths = input.trendWindowMonths,
+            selectedWalletId = input.selectedWalletId,
+            excludedWalletIds = excludedWalletIds,
+            zone = zone,
+        )
 
         return StatsSnapshot(
             filteredTransactions = filteredTransactions,
@@ -220,6 +213,67 @@ object StatsSnapshotCalculator {
         tx.walletId == selectedWalletId
     } else {
         tx.walletId !in excludedWalletIds
+    }
+
+    private fun normalizeToVnd(
+        tx: Transaction,
+        currencyById: Map<Long, String>,
+        vndRates: Map<String, BigDecimal>?,
+    ): Transaction {
+        val currency = currencyById[tx.walletId] ?: "VND"
+        val vndCents = CurrencyConverter.convertToVndCents(
+            amountCents = tx.amount.amountInCents,
+            fromCurrency = currency,
+            rates = vndRates,
+        )
+        return if (vndCents == tx.amount.amountInCents) tx else tx.copy(amount = Money(vndCents))
+    }
+
+    private fun resolveBudgetLimitVndCents(
+        input: StatsSnapshotInput,
+        currencyById: Map<Long, String>,
+        vndRates: Map<String, BigDecimal>?,
+    ): Long? {
+        if (input.selectedWalletId != null) {
+            val selectedWallet = input.wallets.find { it.id == input.selectedWalletId } ?: return null
+            val limitCents = selectedWallet.budgetLimit?.amountInCents ?: return null
+            val currency = currencyById[selectedWallet.id] ?: selectedWallet.currencyCode
+            return CurrencyConverter.convertToVndCents(limitCents, currency, vndRates)
+        }
+        return input.wallets
+            .filter { it.includeInTotalBalance }
+            .mapNotNull { wallet ->
+                wallet.budgetLimit?.amountInCents?.let { limitCents ->
+                    val currency = currencyById[wallet.id] ?: wallet.currencyCode
+                    CurrencyConverter.convertToVndCents(limitCents, currency, vndRates)
+                }
+            }
+            .sum()
+            .takeIf { it > 0L }
+    }
+
+    private fun buildTrendMonths(
+        transactions: List<Transaction>,
+        anchor: LocalDate,
+        trendWindowMonths: Int,
+        selectedWalletId: Long?,
+        excludedWalletIds: Set<Long>,
+        zone: TimeZone,
+    ): List<MonthlyTrendTotals> = ((trendWindowMonths - 1) downTo 0).map { offset ->
+        val absoluteMonth = anchor.year * 12 + (anchor.month.number - 1) - offset
+        val trendYear = absoluteMonth / 12
+        val trendMonth = absoluteMonth % 12 + 1
+        val monthRows = transactions.filter { tx ->
+            val local = tx.occurredAt.toLocalDateTime(zone)
+            matchesWallet(tx, selectedWalletId, excludedWalletIds) &&
+                local.year == trendYear && local.month.number == trendMonth
+        }
+        MonthlyTrendTotals(
+            year = trendYear,
+            month = trendMonth,
+            expenseInCents = totalOf(monthRows, TransactionType.EXPENSE),
+            incomeInCents = totalOf(monthRows, TransactionType.INCOME),
+        )
     }
 
     private fun totalOf(transactions: List<Transaction>, type: TransactionType): Long =

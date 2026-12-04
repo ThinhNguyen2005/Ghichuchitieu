@@ -246,7 +246,7 @@ class AssetsPortfolioAggregatorTest {
         val loanWallet = Wallet(
             id = 4L,
             name = "Car Loan",
-            initialBalance = Money.fromMajorUnit(1_000_000L),
+            initialBalance = Money(-1_000_000_00L),
             iconKey = "loan",
             colorKey = "primary",
             nature = AccountNature.LIABILITY,
@@ -285,6 +285,142 @@ class AssetsPortfolioAggregatorTest {
             .isWithin(0.001f).of(0.75f)
         assertThat(liabilityState.liabilityWallets.first { it.wallet.id == 4L }.groupPercentage)
             .isWithin(0.001f).of(0.25f)
+    }
+
+    @Test
+    fun `buildAssetsState treats overpaid credit card surplus as asset not liability`() {
+        val cashWallet = Wallet(
+            id = 1L,
+            name = "Cash",
+            initialBalance = Money.fromMajorUnit(5_000_000L),
+            iconKey = "cash",
+            colorKey = "primary",
+            nature = AccountNature.ASSET,
+            type = WalletType.CASH,
+        )
+        val overpaidCard = Wallet(
+            id = 2L,
+            name = "Visa",
+            initialBalance = Money.fromMajorUnit(1_000_000L), // +1M surplus
+            iconKey = "card",
+            colorKey = "primary",
+            nature = AccountNature.LIABILITY,
+            type = WalletType.CREDIT_CARD,
+        )
+
+        val state = AssetsPortfolioAggregator.buildAssetsState(
+            wallets = listOf(cashWallet, overpaidCard),
+            walletStats = emptyList(),
+            nonTransferTxs = emptyList(),
+            debtSummary = emptyDebtSummary(),
+            allocationMode = AllocationMode.ASSET,
+            adjustWallet = null,
+            ratesSnapshot = null,
+        )
+
+        assertThat(state.totalLiabilitiesVnd).isEqualTo(Money.ZERO)
+        assertThat(state.totalAssetsVnd).isEqualTo(Money.fromMajorUnit(6_000_000L))
+        assertThat(state.totalNetWorth).isEqualTo(Money.fromMajorUnit(6_000_000L))
+        assertThat(state.liabilityWallets.first { it.wallet.id == 2L }.groupPercentage).isEqualTo(0f)
+    }
+
+    @Test
+    fun `buildAssetsState subtracts overdrawn asset wallet from totalNetWorth`() {
+        val cashWallet = Wallet(
+            id = 1L,
+            name = "Cash",
+            initialBalance = Money.fromMajorUnit(5_000_000L),
+            iconKey = "cash",
+            colorKey = "primary",
+            nature = AccountNature.ASSET,
+            type = WalletType.CASH,
+        )
+        val overdrawnBank = Wallet(
+            id = 2L,
+            name = "Overdraft Bank",
+            initialBalance = Money(-2_000_000_00L),
+            iconKey = "bank",
+            colorKey = "primary",
+            nature = AccountNature.ASSET,
+            type = WalletType.BANK,
+        )
+
+        val state = AssetsPortfolioAggregator.buildAssetsState(
+            wallets = listOf(cashWallet, overdrawnBank),
+            walletStats = emptyList(),
+            nonTransferTxs = emptyList(),
+            debtSummary = emptyDebtSummary(),
+            allocationMode = AllocationMode.ASSET,
+            adjustWallet = null,
+            ratesSnapshot = null,
+        )
+
+        assertThat(state.totalAssetsVnd).isEqualTo(Money.fromMajorUnit(5_000_000L))
+        assertThat(state.totalLiabilitiesVnd).isEqualTo(Money.ZERO)
+        assertThat(state.totalNetWorth).isEqualTo(Money.fromMajorUnit(3_000_000L))
+        assertThat(state.assetWallets.first { it.wallet.id == 1L }.groupPercentage).isWithin(0.001f).of(1f)
+        assertThat(state.assetWallets.first { it.wallet.id == 2L }.groupPercentage).isEqualTo(0f)
+    }
+
+    @Test
+    fun `buildAssetsState converts multi-currency transactions for netWorthChangePercentage`() {
+        val vndWallet = Wallet(
+            id = 1L,
+            name = "VND Cash",
+            initialBalance = Money.fromMajorUnit(5_000_000L),
+            iconKey = "cash",
+            colorKey = "primary",
+            currencyCode = "VND",
+        )
+        val usdWallet = Wallet(
+            id = 2L,
+            name = "USD Bank",
+            initialBalance = Money(10_000L), // $100.00 initial = 2.5M VND @ 25,000
+            iconKey = "bank",
+            colorKey = "primary",
+            currencyCode = "USD",
+        )
+        val stats = listOf(
+            WalletStats(
+                walletId = 2L,
+                allTimeIncome = Money(10_000L), // +$100.00 = +2.5M VND
+                allTimeExpense = Money.ZERO,
+                currentMonthIncome = Money(10_000L),
+                currentMonthExpense = Money.ZERO,
+                txCount = 1,
+            ),
+        )
+        val txs = listOf(
+            Transaction(
+                id = 1L,
+                amount = Money(10_000L), // +$100.00 in USD wallet
+                type = TransactionType.INCOME,
+                category = Category.SALARY,
+                note = "USD Bonus",
+                walletId = 2L,
+                occurredAt = Instant.fromEpochMilliseconds(1_000L),
+            ),
+        )
+        val rates = CurrencyRateSnapshot(
+            baseCode = "VND",
+            rates = mapOf("VND" to BigDecimal.ONE, "USD" to BigDecimal("0.00004")),
+            lastUpdatedUtc = "2026-12-03",
+            nextUpdateEpochSeconds = 0L,
+        )
+
+        val state = AssetsPortfolioAggregator.buildAssetsState(
+            wallets = listOf(vndWallet, usdWallet),
+            walletStats = stats,
+            nonTransferTxs = txs,
+            debtSummary = emptyDebtSummary(),
+            allocationMode = AllocationMode.ASSET,
+            adjustWallet = null,
+            ratesSnapshot = rates,
+        )
+
+        // Total net worth = 5M (VND) + 5M ($200) = 10M; netFlow = +2.5M; startBalance = 7.5M -> +33.33%
+        assertThat(state.totalNetWorth).isEqualTo(Money.fromMajorUnit(10_000_000L))
+        assertThat(state.netWorthChangePercentage).isWithin(0.05f).of(33.333f)
     }
 
     private fun emptyDebtSummary(): DebtSummary = DebtSummary(

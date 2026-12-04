@@ -167,7 +167,7 @@ fun MonthlyCalendarView(
 
             // Tạo danh sách ngày riêng biệt cho từng trang của lịch để hiệu ứng chuyển tiếp không bị giật
             val pageCalendarDays = remember(pageYear, pageMonth, transactions, highlightDates) {
-                _root_ide_package_.com.notepay.core.designsystem.component.calendar.getCalendarDays(
+                getCalendarDays(
                     pageYear,
                     pageMonth,
                     transactions,
@@ -184,7 +184,7 @@ fun MonthlyCalendarView(
                 rows.forEach { week ->
                     Row(modifier = Modifier.fillMaxWidth().weight(1f)) {
                         week.forEach { day ->
-                            _root_ide_package_.com.notepay.core.designsystem.component.calendar.CalendarCell(
+                            CalendarCell(
                                 day = day,
                                 selectedDate = selectedDate,
                                 onClick = { if (day.isCurrentMonth) onDayClick(day.date) },
@@ -324,7 +324,7 @@ private fun getCalendarDays(
     val dayOfWeek = firstDayOfMonth.dayOfWeek.ordinal + 1
 
     val daysInMonth =
-        _root_ide_package_.com.notepay.core.designsystem.component.calendar.getDaysInMonth(
+        getDaysInMonth(
             year,
             month
         )
@@ -333,7 +333,7 @@ private fun getCalendarDays(
     val prevMonthYear = if (month == 1) year - 1 else year
     val prevMonth = if (month == 1) 12 else month - 1
     val daysInPrevMonth =
-        _root_ide_package_.com.notepay.core.designsystem.component.calendar.getDaysInMonth(
+        getDaysInMonth(
             prevMonthYear,
             prevMonth
         )
@@ -343,7 +343,7 @@ private fun getCalendarDays(
         val d = daysInPrevMonth - i
         val date = LocalDate(prevMonthYear, prevMonth, d)
         list.add(
-            _root_ide_package_.com.notepay.core.designsystem.component.calendar.createCalendarDay(
+            createCalendarDay(
                 date,
                 false,
                 transactions,
@@ -355,7 +355,7 @@ private fun getCalendarDays(
     for (d in 1..daysInMonth) {
         val date = LocalDate(year, month, d)
         list.add(
-            _root_ide_package_.com.notepay.core.designsystem.component.calendar.createCalendarDay(
+            createCalendarDay(
                 date,
                 true,
                 transactions,
@@ -372,7 +372,7 @@ private fun getCalendarDays(
     for (d in 1..nextDaysCount) {
         val date = LocalDate(nextMonthYear, nextMonth, d)
         list.add(
-            _root_ide_package_.com.notepay.core.designsystem.component.calendar.createCalendarDay(
+            createCalendarDay(
                 date,
                 false,
                 transactions,
@@ -415,7 +415,7 @@ private fun createCalendarDay(
         }
     }
 
-    return _root_ide_package_.com.notepay.core.designsystem.component.calendar.CalendarDay(
+    return CalendarDay(
         date = date,
         isCurrentMonth = isCurrentMonth,
         totalExpense = Money(expense),

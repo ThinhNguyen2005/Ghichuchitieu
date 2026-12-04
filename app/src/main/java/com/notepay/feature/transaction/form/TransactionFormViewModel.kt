@@ -39,9 +39,14 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import java.math.BigDecimal
 import java.util.UUID
 import javax.inject.Inject
+import kotlin.time.Clock
 import kotlin.time.Instant
 
 @HiltViewModel
@@ -61,19 +66,15 @@ class TransactionFormViewModel @Inject constructor(
     // ID từ SavedStateHandle: null → Add mode, non-null → Edit mode
     private val transactionId: Long? = savedStateHandle.get<Long>(Route.EditTransaction.ARG_ID)?.takeIf { it > 0 }
     val isEditMode: Boolean = transactionId != null
+    private val draftStore = TransactionFormDraftStore(savedStateHandle, isEditMode = isEditMode)
 
     // Lưu transaction gốc khi edit để tránh mất các field không hiển thị trên form
     private var originalTransaction: Transaction? = null
     private var selectionGeneration: Long = 0L
     private var pendingCreatedCategoryId: String? = null
+    private var pendingRestoredCategoryId: String? = draftStore.pendingCategoryId
 
-    private val _state = MutableStateFlow(
-        TransactionFormUiState(
-            isEditMode = isEditMode,
-            step = if (isEditMode) TransactionFormStep.DETAILS else TransactionFormStep.SELECT_CATEGORY,
-            isLoading = isEditMode,
-        ),
-    )
+    private val _state = MutableStateFlow(draftStore.initialState)
     val state = _state.asStateFlow()
 
     private val _feedback = MutableSharedFlow<UiFeedback>(extraBufferCapacity = 1)
@@ -91,7 +92,10 @@ class TransactionFormViewModel @Inject constructor(
         imageScanner = imageScanner,
         state = _state,
         emitFeedback = { _feedback.emit(it) },
-        onSavedResult = { _savedTransaction.value = it },
+        onSavedResult = {
+            draftStore.sync(null)
+            _savedTransaction.value = it
+        },
     )
 
     init {
@@ -161,11 +165,20 @@ class TransactionFormViewModel @Inject constructor(
                     pendingCreatedCategoryId = null
                 }
                 _state.update { current ->
+                    val restoredCategory = pendingRestoredCategoryId?.let { targetId ->
+                        list.firstOrNull {
+                            it.id == targetId && it.isIncome == (current.type == TransactionType.INCOME)
+                        }
+                    }
+                    if (pendingRestoredCategoryId != null) {
+                        pendingRestoredCategoryId = null
+                    }
+                    val effectiveCategory = restoredCategory ?: current.category
                     val confirmedRemoved = !isEditMode &&
                         current.isCategoryExplicitlySelected &&
-                        current.category.id != pendingCreatedCategoryId &&
+                        effectiveCategory.id != pendingCreatedCategoryId &&
                         list.none {
-                            it.id == current.category.id &&
+                            it.id == effectiveCategory.id &&
                                 it.isIncome == (current.type == TransactionType.INCOME)
                         }
                     if (confirmedRemoved) {
@@ -180,6 +193,7 @@ class TransactionFormViewModel @Inject constructor(
                         current.copy(
                             availableCategories = list,
                             hasLoadedCategories = true,
+                            category = effectiveCategory,
                         )
                     }
                 }
@@ -202,29 +216,54 @@ class TransactionFormViewModel @Inject constructor(
 
             originalTransaction = tx
             val isIncome = tx.type == TransactionType.INCOME
-            val initialSuggestion = suggestCategoryUseCase.suggestDetailed(tx.note, isIncome)
             val amountLong = tx.amount.toMajorUnitLong()
             val calcState = CalculatorState(currentOperand = amountLong.toString())
 
-            _state.update {
-                it.copy(
-                    step = TransactionFormStep.DETAILS,
-                    isLoading = false,
-                    hasLoadedCategories = initialCategories.isNotEmpty() || it.hasLoadedCategories,
-                    isAutoCapture = tx.isAutoCapture,
-                    amountInput = amountLong.toString(),
-                    amount = tx.amount,
-                    calcState = calcState,
-                    type = tx.type,
-                    category = tx.category,
-                    isCategoryExplicitlySelected = true,
-                    note = tx.note,
-                    occurredAt = tx.occurredAt,
-                    walletId = tx.walletId,
-                    availableCategories = initialCategories,
-                    suggestedCategory = initialSuggestion?.category,
-                    suggestionReason = initialSuggestion?.reason?.let { r -> CategorySuggestionUiMapper.toText(context, r) },
-                )
+            _state.update { current ->
+                if (draftStore.hasRestoredDraft) {
+                    val restoredCat = pendingRestoredCategoryId
+                        ?.let { targetId -> initialCategories.firstOrNull { it.id == targetId } }
+                        ?: current.category
+                    pendingRestoredCategoryId = null
+                    val activeNote = if (tx.isAutoCapture) tx.note else current.note
+                    val suggestion = suggestCategoryUseCase.suggestDetailed(activeNote, current.type == TransactionType.INCOME)
+                    current.copy(
+                        step = TransactionFormStep.DETAILS,
+                        isLoading = false,
+                        hasLoadedCategories = initialCategories.isNotEmpty() || current.hasLoadedCategories,
+                        isAutoCapture = tx.isAutoCapture,
+                        amountInput = if (tx.isAutoCapture) amountLong.toString() else current.amountInput,
+                        amount = if (tx.isAutoCapture) tx.amount else current.amount,
+                        calcState = if (tx.isAutoCapture) calcState else current.calcState,
+                        category = restoredCat,
+                        isCategoryExplicitlySelected = true,
+                        note = activeNote,
+                        walletId = current.walletId ?: tx.walletId,
+                        availableCategories = initialCategories,
+                        suggestedCategory = suggestion?.category,
+                        suggestionReason = suggestion?.reason?.let { r -> CategorySuggestionUiMapper.toText(context, r) },
+                    )
+                } else {
+                    val initialSuggestion = suggestCategoryUseCase.suggestDetailed(tx.note, isIncome)
+                    current.copy(
+                        step = TransactionFormStep.DETAILS,
+                        isLoading = false,
+                        hasLoadedCategories = initialCategories.isNotEmpty() || current.hasLoadedCategories,
+                        isAutoCapture = tx.isAutoCapture,
+                        amountInput = amountLong.toString(),
+                        amount = tx.amount,
+                        calcState = calcState,
+                        type = tx.type,
+                        category = tx.category,
+                        isCategoryExplicitlySelected = true,
+                        note = tx.note,
+                        occurredAt = tx.occurredAt,
+                        walletId = tx.walletId,
+                        availableCategories = initialCategories,
+                        suggestedCategory = initialSuggestion?.category,
+                        suggestionReason = initialSuggestion?.reason?.let { r -> CategorySuggestionUiMapper.toText(context, r) },
+                    )
+                }
             }
         }
     }
@@ -274,7 +313,7 @@ class TransactionFormViewModel @Inject constructor(
         val amountInCents = if (majorUnits != null && majorUnits > 0L) majorUnits * 100L else 0L
         val money = if (amountInCents > 0L) Money(amountInCents) else null
 
-        _state.update {
+        val next = _state.updateAndGet {
             it.copy(
                 calcState = calc,
                 amountInput = calc.currentOperand,
@@ -282,6 +321,7 @@ class TransactionFormViewModel @Inject constructor(
                 errors = TransactionFormValidator.amountErrors(it.errors, amountInCents),
             )
         }
+        draftStore.sync(next)
     }
 
     // ── Form field handlers ───────────────────────────────────────────────────
@@ -294,7 +334,7 @@ class TransactionFormViewModel @Inject constructor(
             pendingCreatedCategoryId = null
         }
         val suggestion = suggestCategoryUseCase.suggestDetailed(current.note, type == TransactionType.INCOME)
-        _state.update {
+        val next = _state.updateAndGet {
             it.copy(
                 type = type,
                 step = if (isEditMode) TransactionFormStep.DETAILS else TransactionFormStep.SELECT_CATEGORY,
@@ -304,6 +344,7 @@ class TransactionFormViewModel @Inject constructor(
                 suggestionReason = suggestion?.reason?.let { r -> CategorySuggestionUiMapper.toText(context, r) },
             )
         }
+        draftStore.sync(next)
     }
 
     private fun updateCategory(category: Category) {
@@ -317,22 +358,24 @@ class TransactionFormViewModel @Inject constructor(
             if (pendingCreatedCategoryId != category.id) {
                 pendingCreatedCategoryId = null
             }
-            _state.update {
+            val next = _state.updateAndGet {
                 it.copy(
                     category = category,
                     isCategoryExplicitlySelected = true,
                     step = TransactionFormStep.DETAILS,
                 )
             }
+            draftStore.sync(next)
             return
         }
-        _state.update { it.copy(category = category, isCategoryExplicitlySelected = true) }
+        val next = _state.updateAndGet { it.copy(category = category, isCategoryExplicitlySelected = true) }
+        draftStore.sync(next)
     }
 
     private fun openCategorySelection() {
         if (isEditMode || _state.value.isSaving) return
         selectionGeneration++
-        _state.update {
+        val next = _state.updateAndGet {
             it.copy(
                 step = TransactionFormStep.SELECT_CATEGORY,
                 isDatePickerOpen = false,
@@ -340,6 +383,7 @@ class TransactionFormViewModel @Inject constructor(
                 isNoteSheetOpen = false,
             )
         }
+        draftStore.sync(next)
     }
 
     private fun updateNote(note: String) {
@@ -351,7 +395,7 @@ class TransactionFormViewModel @Inject constructor(
         } else {
             _state.value.category
         }
-        _state.update {
+        val next = _state.updateAndGet {
             it.copy(
                 note = cleanNote,
                 category = finalCategory,
@@ -360,14 +404,15 @@ class TransactionFormViewModel @Inject constructor(
                 errors = TransactionFormValidator.noteErrors(it.errors, note.length),
             )
         }
+        draftStore.sync(next)
     }
 
     private fun updateDate(instant: Instant) {
-        _state.update { it.copy(occurredAt = instant) }
+        draftStore.sync(_state.updateAndGet { it.copy(occurredAt = instant) })
     }
 
     private fun updateWallet(walletId: Long) {
-        _state.update { it.copy(walletId = walletId, errors = it.errors - FieldError.WALLET_MISSING) }
+        draftStore.sync(_state.updateAndGet { it.copy(walletId = walletId, errors = it.errors - FieldError.WALLET_MISSING) })
     }
 
     // ── OCR image scan ────────────────────────────────────────────────────────
@@ -414,7 +459,9 @@ class TransactionFormViewModel @Inject constructor(
                         current
                     }
                 }
-                if (!applied && pendingCreatedCategoryId == newCategory.id) {
+                if (applied) {
+                    draftStore.sync(_state.value)
+                } else if (pendingCreatedCategoryId == newCategory.id) {
                     pendingCreatedCategoryId = null
                 }
             } catch (e: CancellationException) {
@@ -485,5 +532,141 @@ class TransactionFormViewModel @Inject constructor(
             state.isCategoryExplicitlySelected &&
             (state.category.id == pendingCreatedCategoryId ||
                 isCategoryValidForType(state.category, state.type, state.availableCategories, state.hasLoadedCategories))
+}
+
+@Serializable
+private data class PersistedCalculatorState(
+    val currentOperand: String = "0",
+    val leftOperand: String? = null,
+    val pendingOperator: String? = null,
+    val awaitingRightOperand: Boolean = false,
+    val justEvaluated: Boolean = false,
+)
+
+private class TransactionFormDraftStore(
+    private val handle: SavedStateHandle,
+    isEditMode: Boolean,
+) {
+    val hasRestoredDraft: Boolean = handle.get<Boolean>(KEY_HAS_DRAFT) == true
+    val pendingCategoryId: String?
+    val initialState: TransactionFormUiState
+
+    init {
+        val defaultStep = if (isEditMode) TransactionFormStep.DETAILS else TransactionFormStep.SELECT_CATEGORY
+        if (!hasRestoredDraft) {
+            pendingCategoryId = null
+            initialState = TransactionFormUiState(
+                isEditMode = isEditMode,
+                step = defaultStep,
+                isLoading = isEditMode,
+            )
+        } else {
+            val restoredStep = handle.get<String>(KEY_STEP)
+                ?.let { name -> TransactionFormStep.entries.firstOrNull { it.name == name } }
+                ?: defaultStep
+            val restoredType = handle.get<String>(KEY_TYPE)
+                ?.let { name -> TransactionType.entries.firstOrNull { it.name == name } }
+                ?: TransactionType.EXPENSE
+            val restoredAmountInput = handle.get<String>(KEY_AMOUNT_INPUT).orEmpty()
+            val restoredCalc = handle.get<String>(KEY_CALC_EXPR)
+                ?.let { raw ->
+                    runCatching {
+                        draftJson.decodeFromString(PersistedCalculatorState.serializer(), raw)
+                    }.getOrNull()
+                }
+                ?.let { dto ->
+                    CalculatorState(
+                        currentOperand = dto.currentOperand,
+                        leftOperand = dto.leftOperand?.let { runCatching { BigDecimal(it) }.getOrNull() },
+                        pendingOperator = dto.pendingOperator?.firstOrNull(),
+                        awaitingRightOperand = dto.awaitingRightOperand,
+                        justEvaluated = dto.justEvaluated,
+                    )
+                }
+                ?: CalculatorState(currentOperand = restoredAmountInput.ifBlank { "0" })
+            val previewMajor = CalculatorEngine.previewMajorUnits(restoredCalc)
+            val restoredAmount = if (previewMajor != null && previewMajor > 0L) Money(previewMajor * 100L) else null
+            val savedCategoryId = handle.get<String>(KEY_CATEGORY_ID)
+            val matchedCategory = savedCategoryId?.let { id ->
+                Category.getAll().firstOrNull {
+                    it.id == id && it.isIncome == (restoredType == TransactionType.INCOME)
+                }
+            }
+            val fallbackCategory = if (restoredType == TransactionType.INCOME) {
+                Category.DEFAULT_INCOME
+            } else {
+                Category.DEFAULT_EXPENSE
+            }
+            pendingCategoryId = if (savedCategoryId != null && matchedCategory == null) savedCategoryId else null
+            initialState = TransactionFormUiState(
+                isEditMode = isEditMode,
+                step = if (isEditMode) TransactionFormStep.DETAILS else restoredStep,
+                isLoading = isEditMode,
+                amountInput = restoredAmountInput,
+                amount = restoredAmount,
+                calcState = restoredCalc,
+                type = restoredType,
+                category = matchedCategory ?: fallbackCategory,
+                isCategoryExplicitlySelected = handle.get<Boolean>(KEY_CATEGORY_SELECTED) ?: isEditMode,
+                note = handle.get<String>(KEY_NOTE).orEmpty(),
+                walletId = handle.get<Long>(KEY_WALLET_ID),
+                occurredAt = handle.get<Long>(KEY_OCCURRED_AT)
+                    ?.let(Instant::fromEpochMilliseconds)
+                    ?: Clock.System.now(),
+            )
+        }
+    }
+
+    fun sync(state: TransactionFormUiState?) {
+        if (state == null) {
+            ALL_KEYS.forEach { key -> handle.remove<Any>(key) }
+            return
+        }
+        val calcDto = PersistedCalculatorState(
+            currentOperand = state.calcState.currentOperand,
+            leftOperand = state.calcState.leftOperand?.toPlainString(),
+            pendingOperator = state.calcState.pendingOperator?.toString(),
+            awaitingRightOperand = state.calcState.awaitingRightOperand,
+            justEvaluated = state.calcState.justEvaluated,
+        )
+        handle[KEY_HAS_DRAFT] = true
+        handle[KEY_STEP] = state.step.name
+        handle[KEY_AMOUNT_INPUT] = state.amountInput
+        handle[KEY_CALC_EXPR] = draftJson.encodeToString(PersistedCalculatorState.serializer(), calcDto)
+        handle[KEY_TYPE] = state.type.name
+        handle[KEY_CATEGORY_ID] = state.category.id
+        handle[KEY_CATEGORY_SELECTED] = state.isCategoryExplicitlySelected
+        handle[KEY_NOTE] = state.note
+        handle[KEY_WALLET_ID] = state.walletId
+        handle[KEY_OCCURRED_AT] = state.occurredAt.toEpochMilliseconds()
+    }
+
+    private companion object {
+        val draftJson = Json { ignoreUnknownKeys = true }
+
+        const val KEY_HAS_DRAFT = "tx_form_has_draft"
+        const val KEY_STEP = "tx_form_step"
+        const val KEY_AMOUNT_INPUT = "tx_form_amount_input"
+        const val KEY_CALC_EXPR = "tx_form_calc_expression"
+        const val KEY_TYPE = "tx_form_type"
+        const val KEY_CATEGORY_ID = "tx_form_category_id"
+        const val KEY_CATEGORY_SELECTED = "tx_form_category_selected"
+        const val KEY_NOTE = "tx_form_note"
+        const val KEY_WALLET_ID = "tx_form_wallet_id"
+        const val KEY_OCCURRED_AT = "tx_form_occurred_at_epoch_ms"
+
+        val ALL_KEYS = listOf(
+            KEY_HAS_DRAFT,
+            KEY_STEP,
+            KEY_AMOUNT_INPUT,
+            KEY_CALC_EXPR,
+            KEY_TYPE,
+            KEY_CATEGORY_ID,
+            KEY_CATEGORY_SELECTED,
+            KEY_NOTE,
+            KEY_WALLET_ID,
+            KEY_OCCURRED_AT,
+        )
+    }
 }
 

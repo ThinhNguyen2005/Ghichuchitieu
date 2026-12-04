@@ -31,8 +31,6 @@ object MoneyFormatter {
 
     /** Chuỗi che số tiền dùng chung cho mọi màn hình có nút "Ẩn số tiền". */
     const val MASK = "••••••"
-    private val CENTS_DIVISOR = BigDecimal(100)
-
     private var currentConfig by mutableStateOf(MoneyFormatConfig())
 
     val config: MoneyFormatConfig
@@ -121,7 +119,7 @@ object MoneyFormatter {
             DecimalFormat("#,##0", symbols).format(money.amountInCents / 100L)
         } else {
             val converted = BigDecimal(money.amountInCents)
-                .divide(CENTS_DIVISOR, 6, RoundingMode.HALF_UP)
+                .divide(centsDivisor, 6, RoundingMode.HALF_UP)
                 .multiply(ratePerVnd)
                 .setScale(decimalDigits, RoundingMode.HALF_UP)
             if (converted.compareTo(BigDecimal.ZERO) == 0) {
@@ -143,36 +141,100 @@ object MoneyFormatter {
         }
     }
 
-    /** Compact: 1.5M, 250K, 1.2B. Dùng cho chart/dashboard preview (hỗ trợ cả số âm). */
-    fun formatCompact(money: Money): String {
-        val absCents = abs(money.amountInCents)
-        val value = absCents / 100.0
-        val sign = if (money.amountInCents < 0) "-" else ""
+    /** Compact: 1.5M, 250K, 1.2B (or $50, €1.5K, ¥6.2K when configured for foreign currency). */
+    fun formatCompact(
+        money: Money,
+        locale: Locale = Locale.getDefault(),
+    ): String {
+        val cfg = currentConfig
+        val converted = convertedMajorDecimal(money, cfg)
+        val sign = if (converted < BigDecimal.ZERO) "-" else ""
+        val absValue = converted.abs().toDouble()
+        val isForeign = !cfg.currencyCode.equals("VND", ignoreCase = true)
+        val useVietnameseUnits = !isForeign && locale.language.equals("vi", ignoreCase = true)
+        val isZeroDecimal = !isForeign ||
+            cfg.currencyCode.uppercase(Locale.ROOT) in CurrencyConverter.zeroDecimalCurrencies
 
-        val formatted = when {
-            value >= 1_000_000_000 -> "%.1fB".format(Locale.US, value / 1_000_000_000)
-            value >= 1_000_000 -> "%.1fM".format(Locale.US, value / 1_000_000)
-            value >= 1_000 -> "%.1fK".format(Locale.US, value / 1_000)
-            else -> "%.0f".format(Locale.US, value)
-        }
-
-        return "$sign$formatted"
+        val magnitude = formatCompactMagnitude(
+            absValue = absValue,
+            useVietnameseUnits = useVietnameseUnits,
+            isZeroDecimal = isZeroDecimal,
+        )
+        return applyCompactCurrencySymbol(sign, magnitude, cfg, isForeign)
     }
 
-    /** Compact Vietnamese units used by the month calendar (for example, 6500 ₫ → 6k). */
-    fun formatCompactVietnamese(money: Money): String {
-        val dong = money.amountInCents / 100L
-        return when {
-            dong < 1_000L -> dong.toString()
-            dong < 1_000_000L -> "${dong / 1_000L}k"
-            else -> {
-                val millions = dong / 1_000_000.0
-                if (millions % 1.0 == 0.0) {
-                    "${millions.toInt()}Tr"
-                } else {
-                    String.format(Locale.US, "%.1fTr", millions)
+    /**
+     * Compact calendar units (for example, 6500 ₫ → 6k, 1.25M ₫ → 1.3Tr).
+     * Applies active currency conversion & symbol when currency != VND, and K/M/B when locale != vi.
+     */
+    fun formatCompactVietnamese(
+        money: Money,
+        locale: Locale = Locale.forLanguageTag("vi"),
+    ): String {
+        val cfg = currentConfig
+        val isForeign = !cfg.currencyCode.equals("VND", ignoreCase = true)
+        if (!isForeign && locale.language.equals("vi", ignoreCase = true)) {
+            val dong = money.amountInCents / 100L
+            val sign = if (dong < 0L) "-" else ""
+            val absDong = abs(dong)
+            val body = when {
+                absDong < 1_000L -> absDong.toString()
+                absDong < 1_000_000L -> "${absDong / 1_000L}k"
+                else -> {
+                    val millions = absDong / 1_000_000.0
+                    if (millions % 1.0 == 0.0) {
+                        "${millions.toInt()}Tr"
+                    } else {
+                        String.format(Locale.US, "%.1fTr", millions)
+                    }
                 }
             }
+            return "$sign$body"
         }
+        return formatCompact(money, locale)
+    }
+}
+
+private val centsDivisor = BigDecimal(100)
+
+private fun convertedMajorDecimal(money: Money, cfg: MoneyFormatConfig): BigDecimal {
+    val isConverting = !cfg.currencyCode.equals("VND", ignoreCase = true) &&
+        cfg.ratePerVnd.compareTo(BigDecimal.ONE) != 0
+    val major = BigDecimal.valueOf(money.amountInCents)
+        .divide(centsDivisor, 6, RoundingMode.HALF_UP)
+    return if (isConverting) major.multiply(cfg.ratePerVnd) else major
+}
+
+private fun formatCompactMagnitude(
+    absValue: Double,
+    useVietnameseUnits: Boolean,
+    isZeroDecimal: Boolean,
+): String {
+    val billionUnit = if (useVietnameseUnits) "Tỷ" else "B"
+    val millionUnit = if (useVietnameseUnits) "Tr" else "M"
+    return when {
+        absValue >= 1_000_000_000.0 -> formatCompactScaled(absValue / 1_000_000_000.0, billionUnit)
+        absValue >= 1_000_000.0 -> formatCompactScaled(absValue / 1_000_000.0, millionUnit)
+        absValue >= 1_000.0 -> formatCompactScaled(absValue / 1_000.0, "K")
+        isZeroDecimal || absValue == 0.0 -> String.format(Locale.US, "%.0f", absValue)
+        else -> String.format(Locale.US, "%.2f", absValue).removeSuffix(".00")
+    }
+}
+
+private fun formatCompactScaled(scaled: Double, unit: String): String =
+    String.format(Locale.US, "%.1f", scaled).removeSuffix(".0") + unit
+
+private fun applyCompactCurrencySymbol(
+    sign: String,
+    magnitude: String,
+    cfg: MoneyFormatConfig,
+    isForeign: Boolean,
+): String {
+    if (!isForeign) return "$sign$magnitude"
+    val symbol = MoneyFormatter.symbolForCode(cfg.currencyCode)
+    return if (cfg.symbolPosition == "before") {
+        "$sign$symbol$magnitude"
+    } else {
+        "$sign$magnitude $symbol"
     }
 }

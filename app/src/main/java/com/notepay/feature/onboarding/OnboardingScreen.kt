@@ -8,11 +8,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -41,6 +40,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
@@ -199,7 +199,7 @@ private fun OnboardingHeader(
         modifier = modifier
             .fillMaxWidth()
             .statusBarsPadding()
-            .height(60.dp)
+            .defaultMinSize(minHeight = 60.dp)
             .padding(horizontal = 12.dp),
     ) {
         if (currentStep.previousStep != null) {
@@ -240,12 +240,14 @@ private fun OnboardingHeader(
         TextButton(
             onClick = onSkip,
             enabled = !isSaving,
-            modifier = Modifier.heightIn(min = 48.dp),
+            modifier = Modifier.defaultMinSize(minHeight = 48.dp),
         ) {
             Text(
                 text = stringResource(R.string.onboarding_action_skip),
                 style = MaterialTheme.typography.labelLarge,
                 color = AppTheme.colors.textSecondary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }

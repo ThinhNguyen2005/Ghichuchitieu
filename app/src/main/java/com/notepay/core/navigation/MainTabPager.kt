@@ -56,118 +56,60 @@ fun MainTabPager(
     ) { page ->
         when (page) {
             0 -> HomeScreen(
-                onSeeAll = {
-                    navController.navigate(Route.TransactionList.path) {
-                        launchSingleTop = true
-                    }
-                },
-                onAddWallet = { navController.navigate(Route.AddWallet.path) },
-                onOpenBillSplit = {
-                    navController.navigate(Route.BillSplit.path) {
-                        launchSingleTop = true
-                    }
-                },
-                onOpenDebtManagement = {
-                    navController.navigate(Route.DebtManagement.path) {
-                        launchSingleTop = true
-                    }
-                },
-                onOpenSubscription = {
-                    navController.navigate(Route.Subscription.path) {
-                        launchSingleTop = true
-                    }
-                },
+                onSeeAll = { navController.navigateSingleTop(Route.TransactionList.path) },
+                onAddWallet = { navController.navigateSingleTop(Route.AddWallet.path) },
+                onOpenBillSplit = { navController.navigateSingleTop(Route.BillSplit.path) },
+                onOpenDebtManagement = { navController.navigateSingleTop(Route.DebtManagement.path) },
+                onOpenSubscription = { navController.navigateSingleTop(Route.Subscription.path) },
                 onTransactionClick = { txId ->
-                    navController.navigate(Route.TransactionDetail(txId).path)
+                    navController.navigateSingleTop(Route.TransactionDetail(txId).path)
                 },
                 onEditTransaction = { txId ->
-                    navController.navigate(Route.EditTransaction(txId).path)
+                    navController.navigateSingleTop(Route.EditTransaction(txId).path)
                 },
                 onFeedback = showFeedback,
             )
             1 -> StatsScreen(
-                onAddTransaction = { navController.navigate(Route.AddTransaction.path) },
+                onAddTransaction = { navController.navigateSingleTop(Route.AddTransaction.path) },
                 onTransactionClick = { txId ->
-                    navController.navigate(Route.TransactionDetail(txId).path)
+                    navController.navigateSingleTop(Route.TransactionDetail(txId).path)
                 },
-                onConfigureLocalModel = {
-                    navController.navigate(Route.AiSettings.path)
-                },
+                onConfigureLocalModel = { navController.navigateSingleTop(Route.AiSettings.path) },
                 onConfigureBudget = { walletId ->
-                    navController.navigate(
-                        walletId?.let { Route.EditWallet(it).path } ?: Route.Assets.path
-                    ) { launchSingleTop = true }
+                    navController.navigateSingleTop(
+                        walletId?.let { Route.EditWallet(it).path } ?: Route.Assets.path,
+                    )
                 },
                 onFeedback = showFeedback,
             )
             2 -> AssetsScreen(
-                onAddWallet = { navController.navigate(Route.AddWallet.path) },
-                onEditWallet = { walletId -> navController.navigate(Route.EditWallet(walletId).path) },
+                onAddWallet = { navController.navigateSingleTop(Route.AddWallet.path) },
+                onEditWallet = { walletId ->
+                    navController.navigateSingleTop(Route.EditWallet(walletId).path)
+                },
                 onWalletClick = { walletId ->
-                    navController.navigate("${Route.TransactionList.path}?walletId=$walletId")
+                    navController.navigateSingleTop("${Route.TransactionList.path}?walletId=$walletId")
                 },
                 onOpenSharedMembers = { walletId ->
-                    navController.navigate(Route.SharedWalletMembers(walletId).path)
+                    navController.navigateSingleTop(Route.SharedWalletMembers(walletId).path)
                 },
                 onFeedback = showFeedback,
                 onNavigateToDebtManagement = {
-                    navController.navigate(Route.DebtManagement.path) {
-                        launchSingleTop = true
-                    }
+                    navController.navigateSingleTop(Route.DebtManagement.path)
                 },
             )
             3 -> UtilitiesScreen(
                 onFeedback = showFeedback,
-                onNavigateToBillSplit = {
-                    navController.navigate(Route.BillSplit.path) {
-                        launchSingleTop = true
-                    }
-                },
-                onNavigateToSubscription = {
-                    navController.navigate(Route.Subscription.path) {
-                        launchSingleTop = true
-                    }
-                },
-                onNavigateToCurrencySettings = {
-                    navController.navigate(Route.CurrencySettings.path) {
-                        launchSingleTop = true
-                    }
-                },
-                onNavigateToCategoryManagement = {
-                    navController.navigate(Route.CategoryManagement.path) {
-                        launchSingleTop = true
-                    }
-                },
-                onNavigateToAppearanceLanguage = {
-                    navController.navigate(Route.AppearanceLanguage.path) {
-                        launchSingleTop = true
-                    }
-                },
-                onNavigateToAiSettings = {
-                    navController.navigate(Route.AiSettings.path) {
-                        launchSingleTop = true
-                    }
-                },
-                onNavigateToBackupRestore = {
-                    navController.navigate(Route.BackupRestore.path) {
-                        launchSingleTop = true
-                    }
-                },
-                onNavigateToNotificationSettings = {
-                    navController.navigate(Route.NotificationSettings.path) {
-                        launchSingleTop = true
-                    }
-                },
-                onNavigateToAbout = {
-                    navController.navigate(Route.About.path) {
-                        launchSingleTop = true
-                    }
-                },
-                onNavigateToDebtManagement = {
-                    navController.navigate(Route.DebtManagement.path) {
-                        launchSingleTop = true
-                    }
-                },
+                onNavigateToBillSplit = { navController.navigateSingleTop(Route.BillSplit.path) },
+                onNavigateToSubscription = { navController.navigateSingleTop(Route.Subscription.path) },
+                onNavigateToCurrencySettings = { navController.navigateSingleTop(Route.CurrencySettings.path) },
+                onNavigateToCategoryManagement = { navController.navigateSingleTop(Route.CategoryManagement.path) },
+                onNavigateToAppearanceLanguage = { navController.navigateSingleTop(Route.AppearanceLanguage.path) },
+                onNavigateToAiSettings = { navController.navigateSingleTop(Route.AiSettings.path) },
+                onNavigateToBackupRestore = { navController.navigateSingleTop(Route.BackupRestore.path) },
+                onNavigateToNotificationSettings = { navController.navigateSingleTop(Route.NotificationSettings.path) },
+                onNavigateToAbout = { navController.navigateSingleTop(Route.About.path) },
+                onNavigateToDebtManagement = { navController.navigateSingleTop(Route.DebtManagement.path) },
             )
         }
     }

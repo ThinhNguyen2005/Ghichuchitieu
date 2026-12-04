@@ -9,10 +9,15 @@ import androidx.hilt.work.HiltWorker
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.notepay.R
+import com.notepay.core.common.suspendRunCatching
 import com.notepay.data.datastore.AppSettingsDataStore
+import com.notepay.data.remote.CurrencyRateRepository
+import com.notepay.domain.model.CurrencyConverter
+import com.notepay.domain.model.Transaction
 import com.notepay.domain.money.Money
 import com.notepay.domain.model.TransactionType
 import com.notepay.domain.repository.TransactionRepository
+import com.notepay.domain.repository.WalletRepository
 import com.notepay.core.platform.notification.NotificationHelper
 import com.notepay.core.designsystem.formatter.MoneyFormatter
 import com.notepay.core.designsystem.util.localizedName
@@ -20,6 +25,7 @@ import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.firstOrNull
+import java.math.BigDecimal
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.days
 
@@ -29,6 +35,8 @@ class WeeklyDigestWorker @AssistedInject constructor(
     @Assisted workerParams: WorkerParameters,
     private val appSettingsDataStore: AppSettingsDataStore,
     private val transactionRepository: TransactionRepository,
+    private val walletRepository: WalletRepository,
+    private val currencyRateRepository: CurrencyRateRepository,
 ) : CoroutineWorker(context, workerParams) {
 
     companion object {
@@ -46,6 +54,9 @@ class WeeklyDigestWorker @AssistedInject constructor(
         val allTransactions = transactionRepository
             .observeByRange(fourteenDaysAgo.toEpochMilliseconds(), now.toEpochMilliseconds())
             .firstOrNull() ?: emptyList()
+        val wallets = walletRepository.observeAll().firstOrNull().orEmpty()
+        val walletCurrencyById = wallets.associate { it.id to it.currencyCode }
+        val vndRates = suspendRunCatching { currencyRateRepository.getVndRatesOrFallback().rates }.getOrNull()
 
         val thisWeekExpenses = allTransactions.filter { tx ->
             !tx.isInternalTransfer && tx.type == TransactionType.EXPENSE && tx.occurredAt in sevenDaysAgo..now
@@ -54,8 +65,8 @@ class WeeklyDigestWorker @AssistedInject constructor(
             !tx.isInternalTransfer && tx.type == TransactionType.EXPENSE && tx.occurredAt in fourteenDaysAgo..<sevenDaysAgo
         }
 
-        val thisWeekCents = thisWeekExpenses.sumOf { it.amount.amountInCents }
-        val lastWeekCents = lastWeekExpenses.sumOf { it.amount.amountInCents }
+        val thisWeekCents = thisWeekExpenses.sumOf { amountVndCents(it, walletCurrencyById, vndRates) }
+        val lastWeekCents = lastWeekExpenses.sumOf { amountVndCents(it, walletCurrencyById, vndRates) }
 
         if (thisWeekCents == 0L && thisWeekExpenses.isEmpty()) {
             return Result.success()
@@ -79,10 +90,10 @@ class WeeklyDigestWorker @AssistedInject constructor(
 
         val topCategoryGroup = thisWeekExpenses
             .groupBy { it.category }
-            .maxByOrNull { entry -> entry.value.sumOf { it.amount.amountInCents } }
+            .maxByOrNull { entry -> entry.value.sumOf { amountVndCents(it, walletCurrencyById, vndRates) } }
 
         val topCategoryText = if (topCategoryGroup != null) {
-            val catTotal = Money(topCategoryGroup.value.sumOf { it.amount.amountInCents })
+            val catTotal = Money(topCategoryGroup.value.sumOf { amountVndCents(it, walletCurrencyById, vndRates) })
             context.getString(
                 R.string.notif_weekly_digest_top_category,
                 topCategoryGroup.key.localizedName(context),
@@ -105,5 +116,14 @@ class WeeklyDigestWorker @AssistedInject constructor(
         }
 
         return Result.success()
+    }
+
+    private fun amountVndCents(
+        tx: Transaction,
+        walletCurrencyById: Map<Long, String>,
+        vndRates: Map<String, BigDecimal>?,
+    ): Long {
+        val currency = walletCurrencyById[tx.walletId] ?: "VND"
+        return CurrencyConverter.convertToVndCents(tx.amount.amountInCents, currency, vndRates)
     }
 }

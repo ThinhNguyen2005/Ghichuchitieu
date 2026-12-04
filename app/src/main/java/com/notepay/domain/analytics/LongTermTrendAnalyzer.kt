@@ -2,6 +2,7 @@ package com.notepay.domain.analytics
 
 import androidx.compose.runtime.Immutable
 import com.notepay.domain.model.Category
+import com.notepay.domain.model.CurrencyConverter
 import com.notepay.domain.model.Transaction
 import com.notepay.domain.model.TransactionType
 import com.notepay.domain.model.Wallet
@@ -12,6 +13,7 @@ import kotlinx.datetime.minus
 import kotlinx.datetime.number
 import kotlinx.datetime.plus
 import kotlinx.datetime.toLocalDateTime
+import java.math.BigDecimal
 import kotlin.math.abs
 import kotlin.math.roundToLong
 
@@ -99,6 +101,7 @@ class LongTermTrendAnalyzer {
 
     private data class DatedTransaction(
         val tx: Transaction,
+        val amountVndCents: Long,
         val date: LocalDate,
         val yearMonth: Int,
     )
@@ -109,8 +112,18 @@ class LongTermTrendAnalyzer {
         selectedWalletId: Long?,
         anchorDate: LocalDate,
         zone: TimeZone = TimeZone.currentSystemDefault(),
+        walletCurrencyById: Map<Long, String> = emptyMap(),
+        vndRates: Map<String, BigDecimal>? = null,
     ): LongTermTrendAnalysis {
-        val eligible = filterEligible(transactions, wallets, selectedWalletId, anchorDate, zone)
+        val eligible = filterEligible(
+            transactions = transactions,
+            wallets = wallets,
+            selectedWalletId = selectedWalletId,
+            anchorDate = anchorDate,
+            zone = zone,
+            walletCurrencyById = walletCurrencyById,
+            vndRates = vndRates,
+        )
         val anchorYm = toYearMonth(anchorDate.year, anchorDate.month.number)
         val earliestDate = eligible.minOfOrNull { it.date }
         val monthsAvailable = if (earliestDate == null) {
@@ -149,11 +162,16 @@ class LongTermTrendAnalyzer {
         selectedWalletId: Long?,
         anchorDate: LocalDate,
         zone: TimeZone,
+        walletCurrencyById: Map<Long, String>,
+        vndRates: Map<String, BigDecimal>?,
     ): List<DatedTransaction> {
         val excludedWalletIds = if (selectedWalletId == null && wallets.isNotEmpty()) {
             wallets.filterNot { it.includeInTotalBalance }.mapTo(hashSetOf()) { it.id }
         } else {
             emptySet()
+        }
+        val currencyById = walletCurrencyById.ifEmpty {
+            wallets.associate { it.id to it.currencyCode }
         }
         val endOfAnchorMonth = LocalDate(anchorDate.year, anchorDate.month.number, 1)
             .plus(DatePeriod(months = 1))
@@ -169,7 +187,18 @@ class LongTermTrendAnalyzer {
             if (!walletMatches) return@mapNotNull null
             val date = tx.occurredAt.toLocalDateTime(zone).date
             if (date > endOfAnchorMonth) return@mapNotNull null
-            DatedTransaction(tx = tx, date = date, yearMonth = toYearMonth(date.year, date.month.number))
+            val currency = currencyById[tx.walletId] ?: "VND"
+            val vndCents = CurrencyConverter.convertToVndCents(
+                amountCents = tx.amount.amountInCents,
+                fromCurrency = currency,
+                rates = vndRates,
+            )
+            DatedTransaction(
+                tx = tx,
+                amountVndCents = vndCents,
+                date = date,
+                yearMonth = toYearMonth(date.year, date.month.number),
+            )
         }
     }
 
@@ -181,7 +210,7 @@ class LongTermTrendAnalyzer {
         val byYmExpense = eligible
             .filter { it.tx.type == TransactionType.EXPENSE }
             .groupBy { it.yearMonth }
-            .mapValues { (_, items) -> items.sumOf { it.tx.amount.amountInCents } }
+            .mapValues { (_, items) -> items.sumOf { it.amountVndCents } }
 
         val currentExpense = byYmExpense[anchorYm] ?: 0L
         val priorYms = (1..3).map { anchorYm - it }.filter { it >= earliestYm }
@@ -216,10 +245,10 @@ class LongTermTrendAnalyzer {
 
         val curCats = currentRows.filter { it.tx.type == TransactionType.EXPENSE }
             .groupBy { it.tx.category }
-            .mapValues { (_, list) -> list.sumOf { it.tx.amount.amountInCents } }
+            .mapValues { (_, list) -> list.sumOf { it.amountVndCents } }
         val prevCats = priorRows.filter { it.tx.type == TransactionType.EXPENSE }
             .groupBy { it.tx.category }
-            .mapValues { (_, list) -> list.sumOf { it.tx.amount.amountInCents } }
+            .mapValues { (_, list) -> list.sumOf { it.amountVndCents } }
 
         val allCats = (curCats.keys + prevCats.keys).distinct()
         val deltas = allCats.map { cat ->
@@ -255,7 +284,7 @@ class LongTermTrendAnalyzer {
         val expenseByYm = mutableMapOf<Int, Long>()
         val incomeByYm = mutableMapOf<Int, Long>()
         eligible.forEach { item ->
-            val cents = item.tx.amount.amountInCents
+            val cents = item.amountVndCents
             when (item.tx.type) {
                 TransactionType.EXPENSE -> expenseByYm[item.yearMonth] = (expenseByYm[item.yearMonth] ?: 0L) + cents
                 TransactionType.INCOME -> incomeByYm[item.yearMonth] = (incomeByYm[item.yearMonth] ?: 0L) + cents
@@ -287,7 +316,7 @@ class LongTermTrendAnalyzer {
         if (windowStart > anchorDate) return emptyList()
 
         val expenseRows = eligible.filter { it.tx.type == TransactionType.EXPENSE && it.date >= windowStart }
-        val dailyTotals = expenseRows.groupBy { it.date }.mapValues { (_, list) -> list.sumOf { it.tx.amount.amountInCents } }
+        val dailyTotals = expenseRows.groupBy { it.date }.mapValues { (_, list) -> list.sumOf { it.amountVndCents } }
 
         var normalDays = 0
         var normalExpense = 0L
@@ -312,7 +341,7 @@ class LongTermTrendAnalyzer {
         val baselineDailyAvg = normalExpense.toDouble() / normalDays.toDouble()
 
         val categoryBySeason = expenseRows
-            .mapNotNull { item -> VietnameseLunarCalendar.primarySeason(item.date)?.let { it to item.tx } }
+            .mapNotNull { item -> VietnameseLunarCalendar.primarySeason(item.date)?.let { it to item } }
             .groupBy({ it.first }, { it.second })
 
         return VietnameseSeason.entries.mapNotNull { season ->
@@ -328,9 +357,9 @@ class LongTermTrendAnalyzer {
             }
 
             val topCats = categoryBySeason[season].orEmpty()
-                .groupBy { it.category }
+                .groupBy { it.tx.category }
                 .entries
-                .sortedByDescending { (_, txs) -> txs.sumOf { it.amount.amountInCents } }
+                .sortedByDescending { (_, items) -> items.sumOf { it.amountVndCents } }
                 .take(2)
                 .map { it.key }
 
@@ -346,7 +375,7 @@ class LongTermTrendAnalyzer {
     }
 
     private fun sumType(rows: List<DatedTransaction>, type: TransactionType): Long =
-        rows.filter { it.tx.type == type }.sumOf { it.tx.amount.amountInCents }
+        rows.filter { it.tx.type == type }.sumOf { it.amountVndCents }
 
     private fun safePercent(current: Long, previous: Long): Float? {
         if (previous <= 0L) return null
