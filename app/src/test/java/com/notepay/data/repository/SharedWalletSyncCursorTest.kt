@@ -1,0 +1,302 @@
+package com.notepay.data.repository
+
+import android.content.Context
+import androidx.core.content.edit
+import androidx.room.Room
+import com.google.common.truth.Truth.assertThat
+import com.notepay.data.local.NotePayDatabase
+import com.notepay.data.local.entity.WalletEntity
+import com.notepay.data.mapper.WalletMapper
+import com.notepay.data.remote.supabase.SharedTransactionRemoteGateway
+import com.notepay.data.remote.supabase.SupabaseClientProvider
+import com.notepay.data.remote.supabase.dto.RemoteSharedTransactionDto
+import com.notepay.data.sync.SharedWalletRealtimeManager
+import com.notepay.data.sync.SyncOutboxProcessor
+import com.notepay.domain.model.AuthUser
+import com.notepay.domain.model.SharedWalletRole
+import com.notepay.domain.model.SyncStatus
+import com.notepay.domain.repository.AuthRepository
+import io.github.jan.supabase.SupabaseClient
+import io.mockk.coVerify
+import io.mockk.mockk
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
+import org.junit.After
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import java.io.IOException
+import kotlin.test.assertFailsWith
+import kotlin.time.Instant
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], manifest = Config.NONE)
+class SharedWalletSyncCursorTest {
+
+    private lateinit var context: Context
+    private lateinit var database: NotePayDatabase
+    private lateinit var realtimeManager: SharedWalletRealtimeManager
+    private lateinit var cursorStore: SharedPrefsSyncCursorStore
+    private val walletMapper = WalletMapper()
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = false
+    }
+
+    @Before
+    fun setUp() {
+        context = RuntimeEnvironment.getApplication()
+        context.getSharedPreferences(SharedPrefsSyncCursorStore.PREFS_NAME, Context.MODE_PRIVATE)
+            .edit { clear() }
+        database = Room.inMemoryDatabaseBuilder(context, NotePayDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        realtimeManager = mockk(relaxed = true)
+        cursorStore = SharedPrefsSyncCursorStore(context)
+    }
+
+    @After
+    fun tearDown() {
+        database.close()
+        context.getSharedPreferences(SharedPrefsSyncCursorStore.PREFS_NAME, Context.MODE_PRIVATE)
+            .edit { clear() }
+    }
+
+    @Test
+    fun `pullWalletTransactions paginates and advances cursor only after commit`() = runTest {
+        val walletId = insertSharedWallet(remoteId = "remote-w1", role = SharedWalletRole.EDITOR)
+        val wallet = walletMapper.toDomain(requireNotNull(database.walletDao().getById(walletId)))
+        val gateway = FakePaginatedGateway(
+            allRows = listOf(
+                remoteTx("tx-1", "remote-w1", "2026-09-15T10:00:01Z"),
+                remoteTx("tx-2", "remote-w1", "2026-09-15T10:00:02Z"),
+                remoteTx("tx-3", "remote-w1", "2026-09-15T10:00:03Z"),
+                remoteTx("tx-4", "remote-w1", "2026-09-15T10:00:04Z"),
+                remoteTx("tx-5", "remote-w1", "2026-09-15T10:00:05Z"),
+            ),
+        )
+        val repository = newRepository(gateway = gateway, pageSize = 2L)
+
+        val firstPullCount = repository.pullWalletTransactions(wallet)
+
+        assertThat(firstPullCount).isEqualTo(5)
+        assertThat(gateway.requests).containsExactly(
+            FetchRequest("remote-w1", null, 0L, 2L),
+            FetchRequest("remote-w1", null, 2L, 2L),
+            FetchRequest("remote-w1", null, 4L, 2L),
+        ).inOrder()
+        assertThat(database.transactionDao().getAll()).hasSize(5)
+        assertThat(cursorStore.getCursorEpochMs("remote-w1"))
+            .isEqualTo(Instant.parse("2026-09-15T10:00:05Z").toEpochMilliseconds())
+
+        gateway.requests.clear()
+        gateway.allRows += remoteTx("tx-6", "remote-w1", "2026-09-15T10:05:00Z")
+
+        val secondPullCount = repository.pullWalletTransactions(wallet)
+
+        assertThat(secondPullCount).isEqualTo(1)
+        assertThat(gateway.requests).containsExactly(
+            FetchRequest("remote-w1", "2026-09-15T10:00:05Z", 0L, 2L),
+        )
+        assertThat(database.transactionDao().getAll()).hasSize(6)
+        assertThat(cursorStore.getCursorEpochMs("remote-w1"))
+            .isEqualTo(Instant.parse("2026-09-15T10:05:00Z").toEpochMilliseconds())
+    }
+
+    @Test
+    fun `pullWalletTransactions leaves cursor unchanged when later page fails`() = runTest {
+        val walletId = insertSharedWallet(remoteId = "remote-w1", role = SharedWalletRole.EDITOR)
+        val wallet = walletMapper.toDomain(requireNotNull(database.walletDao().getById(walletId)))
+        val gateway = FakePaginatedGateway(
+            allRows = listOf(
+                remoteTx("tx-1", "remote-w1", "2026-09-15T10:00:01Z"),
+                remoteTx("tx-2", "remote-w1", "2026-09-15T10:00:02Z"),
+                remoteTx("tx-3", "remote-w1", "2026-09-15T10:00:03Z"),
+            ),
+            failOnOffset = 2L,
+        )
+        val repository = newRepository(gateway = gateway, pageSize = 2L)
+
+        assertFailsWith<IOException> {
+            repository.pullWalletTransactions(wallet)
+        }
+
+        assertThat(cursorStore.getCursorEpochMs("remote-w1")).isNull()
+    }
+
+    @Test
+    fun `cleanupRemovedSharedWallets demotes kicked wallet stops realtime and clears cursor`() = runTest {
+        val keptId = insertSharedWallet(remoteId = "remote-keep", role = SharedWalletRole.OWNER)
+        val kickedId = insertSharedWallet(remoteId = "remote-kicked", role = SharedWalletRole.VIEWER)
+        cursorStore.setCursorEpochMs("remote-keep", 1_760_000_001_000L)
+        cursorStore.setCursorEpochMs("remote-kicked", 1_760_000_002_000L)
+        val repository = newRepository(gateway = FakePaginatedGateway())
+
+        val demotedCount = repository.cleanupRemovedSharedWallets(joinedRemoteIds = setOf("remote-keep"))
+
+        assertThat(demotedCount).isEqualTo(1)
+        val kickedWallet = requireNotNull(database.walletDao().getById(kickedId))
+        assertThat(kickedWallet.isShared).isFalse()
+        assertThat(kickedWallet.sharedRole).isNull()
+        assertThat(kickedWallet.syncStatus).isEqualTo(SyncStatus.LOCAL_ONLY.name)
+
+        val keptWallet = requireNotNull(database.walletDao().getById(keptId))
+        assertThat(keptWallet.isShared).isTrue()
+        assertThat(keptWallet.sharedRole).isEqualTo(SharedWalletRole.OWNER.name)
+        assertThat(keptWallet.syncStatus).isEqualTo(SyncStatus.SYNCED.name)
+
+        coVerify(exactly = 1) { realtimeManager.stopForWallet("remote-kicked") }
+        coVerify(exactly = 0) { realtimeManager.stopForWallet("remote-keep") }
+        assertThat(cursorStore.getCursorEpochMs("remote-kicked")).isNull()
+        assertThat(cursorStore.getCursorEpochMs("remote-keep")).isEqualTo(1_760_000_001_000L)
+    }
+
+    @Test
+    fun `cleanupRemovedSharedWallets demotes all shared wallets when remote memberships empty`() = runTest {
+        val lastWalletId = insertSharedWallet(remoteId = "remote-last", role = SharedWalletRole.EDITOR)
+        cursorStore.setCursorEpochMs("remote-last", 1_760_000_003_000L)
+        val repository = newRepository(gateway = FakePaginatedGateway())
+
+        val demotedCount = repository.cleanupRemovedSharedWallets(joinedRemoteIds = emptySet())
+
+        assertThat(demotedCount).isEqualTo(1)
+        val demoted = requireNotNull(database.walletDao().getById(lastWalletId))
+        assertThat(demoted.isShared).isFalse()
+        assertThat(demoted.sharedRole).isNull()
+        assertThat(demoted.syncStatus).isEqualTo(SyncStatus.LOCAL_ONLY.name)
+        coVerify(exactly = 1) { realtimeManager.stopForWallet("remote-last") }
+        assertThat(cursorStore.getCursorEpochMs("remote-last")).isNull()
+    }
+
+    private suspend fun insertSharedWallet(remoteId: String, role: SharedWalletRole): Long =
+        database.walletDao().upsert(
+            WalletEntity(
+                name = "Shared $remoteId",
+                initialBalanceCents = 0L,
+                iconKey = "bank",
+                colorKey = "primary",
+                isActive = false,
+                createdAt = 1_760_000_000_000L,
+                remoteId = remoteId,
+                isShared = true,
+                syncStatus = SyncStatus.SYNCED.name,
+                sharedRole = role.name,
+                updatedAtEpochMs = 1_760_000_000_000L,
+            ),
+        )
+
+    private fun newRepository(
+        gateway: SharedTransactionRemoteGateway,
+        pageSize: Long = SharedTransactionRemoteGateway.DEFAULT_PAGE_SIZE,
+    ): SharedWalletRepositoryImpl {
+        val outboxProcessor = SyncOutboxProcessor(
+            outboxDao = database.syncOutboxDao(),
+            transactionDao = database.transactionDao(),
+            remoteGateway = gateway,
+            json = json,
+            nowEpochMs = { 1_760_000_000_000L },
+            database = database,
+        )
+        val clientProvider = object : SupabaseClientProvider(json) {
+            override val isConfigured: Boolean = false
+            override val client: SupabaseClient? = null
+        }
+        val authRepo = object : AuthRepository {
+            override fun observeAuthState(): Flow<AuthUser?> = flowOf(null)
+            override val currentUser: AuthUser? = null
+            override suspend fun signInWithGoogle(idToken: String, rawNonce: String?): Result<AuthUser> =
+                Result.failure(UnsupportedOperationException())
+            override suspend fun signOut(): Result<Unit> = Result.success(Unit)
+        }
+        return SharedWalletRepositoryImpl(
+            clientProvider = clientProvider,
+            remoteGateway = gateway,
+            outboxProcessor = outboxProcessor,
+            realtimeManager = realtimeManager,
+            walletDao = database.walletDao(),
+            syncOutboxDao = database.syncOutboxDao(),
+            walletMapper = walletMapper,
+            authRepository = authRepo,
+            database = database,
+            cursorStore = cursorStore,
+            ioDispatcher = Dispatchers.Unconfined,
+            pageSize = pageSize,
+        )
+    }
+
+    private fun remoteTx(
+        id: String,
+        walletRemoteId: String,
+        updatedAtIso: String,
+    ): RemoteSharedTransactionDto = RemoteSharedTransactionDto(
+        id = id,
+        operationId = "op-$id",
+        walletId = walletRemoteId,
+        createdBy = "uid-1",
+        createdByName = "Alice",
+        type = "EXPENSE",
+        amountMinor = 50_000_00L,
+        categoryId = "FOOD",
+        note = "Lunch $id",
+        occurredAt = updatedAtIso,
+        updatedAt = updatedAtIso,
+        deletedAt = null,
+    )
+
+    private data class FetchRequest(
+        val walletRemoteId: String,
+        val updatedAfterIso: String?,
+        val offset: Long,
+        val limit: Long,
+    )
+
+    private class FakePaginatedGateway(
+        allRows: List<RemoteSharedTransactionDto> = emptyList(),
+        private val failOnOffset: Long? = null,
+    ) : SharedTransactionRemoteGateway {
+        val allRows = allRows.toMutableList()
+        val requests = mutableListOf<FetchRequest>()
+
+        override val isAvailable: Boolean = true
+
+        override suspend fun upsertTransaction(payload: RemoteSharedTransactionDto): RemoteSharedTransactionDto =
+            payload
+
+        override suspend fun fetchTransactions(walletRemoteId: String): List<RemoteSharedTransactionDto> =
+            fetchTransactions(
+                walletRemoteId = walletRemoteId,
+                updatedAfterIso = null,
+                offset = 0L,
+                limit = SharedTransactionRemoteGateway.DEFAULT_PAGE_SIZE,
+            )
+
+        override suspend fun fetchTransactions(
+            walletRemoteId: String,
+            updatedAfterIso: String?,
+            offset: Long,
+            limit: Long,
+        ): List<RemoteSharedTransactionDto> {
+            requests += FetchRequest(walletRemoteId, updatedAfterIso, offset, limit)
+            if (failOnOffset != null && offset == failOnOffset) {
+                throw IOException("Simulated network drop at offset=$offset")
+            }
+            val afterMs = updatedAfterIso?.let { Instant.parse(it).toEpochMilliseconds() }
+            val filtered = allRows
+                .filter { row ->
+                    row.walletId == walletRemoteId &&
+                        (afterMs == null || Instant.parse(requireNotNull(row.updatedAt)).toEpochMilliseconds() > afterMs)
+                }
+                .sortedBy { Instant.parse(requireNotNull(it.updatedAt)).toEpochMilliseconds() }
+            val start = offset.toInt().coerceAtLeast(0)
+            if (start >= filtered.size) return emptyList()
+            val endExclusive = (start + limit.toInt()).coerceAtMost(filtered.size)
+            return filtered.subList(start, endExclusive)
+        }
+    }
+}

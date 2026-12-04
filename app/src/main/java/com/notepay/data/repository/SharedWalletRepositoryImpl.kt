@@ -1,5 +1,9 @@
 package com.notepay.data.repository
 
+import android.content.Context
+import androidx.core.content.edit
+import androidx.room.withTransaction
+import com.notepay.data.local.NotePayDatabase
 import com.notepay.data.local.dao.WalletDao
 import com.notepay.data.local.dao.SyncOutboxDao
 import com.notepay.data.mapper.WalletMapper
@@ -27,6 +31,7 @@ import com.notepay.domain.model.WalletType
 import com.notepay.domain.money.Money
 import com.notepay.domain.repository.AuthRepository
 import com.notepay.domain.repository.SharedWalletRepository
+import dagger.hilt.android.qualifiers.ApplicationContext
 import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.postgrest.postgrest
@@ -41,8 +46,41 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Instant
 
+internal interface SharedWalletSyncCursorStore {
+    fun getCursorEpochMs(walletRemoteId: String): Long?
+    fun setCursorEpochMs(walletRemoteId: String, epochMs: Long)
+    fun clearCursor(walletRemoteId: String)
+}
+
+internal class SharedPrefsSyncCursorStore(
+    context: Context,
+) : SharedWalletSyncCursorStore {
+    private val prefs by lazy {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    }
+
+    override fun getCursorEpochMs(walletRemoteId: String): Long? {
+        val value = prefs.getLong(walletRemoteId, -1L)
+        return value.takeIf { it > 0L }
+    }
+
+    override fun setCursorEpochMs(walletRemoteId: String, epochMs: Long) {
+        if (epochMs <= 0L) return
+        prefs.edit { putLong(walletRemoteId, epochMs) }
+    }
+
+    override fun clearCursor(walletRemoteId: String) {
+        prefs.edit { remove(walletRemoteId) }
+    }
+
+    companion object {
+        const val PREFS_NAME = "shared_wallet_sync_cursors"
+    }
+}
+
 @Singleton
-class SharedWalletRepositoryImpl @Inject constructor(
+@Suppress("LongParameterList")
+class SharedWalletRepositoryImpl internal constructor(
     private val clientProvider: SupabaseClientProvider,
     private val remoteGateway: SharedTransactionRemoteGateway,
     private val outboxProcessor: SyncOutboxProcessor,
@@ -51,8 +89,39 @@ class SharedWalletRepositoryImpl @Inject constructor(
     private val syncOutboxDao: SyncOutboxDao,
     private val walletMapper: WalletMapper,
     private val authRepository: AuthRepository,
+    private val database: NotePayDatabase?,
+    private val cursorStore: SharedWalletSyncCursorStore,
     @param:IoDispatcher private val ioDispatcher: CoroutineDispatcher,
+    private val pageSize: Long = SharedTransactionRemoteGateway.DEFAULT_PAGE_SIZE,
 ) : SharedWalletRepository {
+
+    @Inject
+    constructor(
+        clientProvider: SupabaseClientProvider,
+        remoteGateway: SharedTransactionRemoteGateway,
+        outboxProcessor: SyncOutboxProcessor,
+        realtimeManager: SharedWalletRealtimeManager,
+        walletDao: WalletDao,
+        syncOutboxDao: SyncOutboxDao,
+        walletMapper: WalletMapper,
+        authRepository: AuthRepository,
+        database: NotePayDatabase,
+        @ApplicationContext context: Context,
+        @IoDispatcher ioDispatcher: CoroutineDispatcher,
+    ) : this(
+        clientProvider,
+        remoteGateway,
+        outboxProcessor,
+        realtimeManager,
+        walletDao,
+        syncOutboxDao,
+        walletMapper,
+        authRepository,
+        database,
+        SharedPrefsSyncCursorStore(context),
+        ioDispatcher,
+        SharedTransactionRemoteGateway.DEFAULT_PAGE_SIZE,
+    )
 
     override val isCloudConfigured: Boolean
         get() = clientProvider.isConfigured
@@ -249,6 +318,8 @@ class SharedWalletRepositoryImpl @Inject constructor(
         val memberships = client.postgrest["shared_wallet_members"]
             .select { filter { eq("user_id", userId) } }
             .decodeList<RemoteSharedWalletMemberDto>()
+        val joinedRemoteIds = memberships.mapTo(hashSetOf()) { it.walletId }
+        cleanupRemovedSharedWallets(joinedRemoteIds)
         if (memberships.isEmpty()) return 0
 
         val roleByWallet = memberships.associate {
@@ -271,15 +342,84 @@ class SharedWalletRepositoryImpl @Inject constructor(
         return remoteWallets.size
     }
 
-    private suspend fun pullWalletTransactions(wallet: Wallet): Int {
-        val remoteId = wallet.remoteId ?: return 0
-        if (!remoteGateway.isAvailable) return 0
-        val rows = remoteGateway.fetchTransactions(remoteId)
-        for (row in rows) {
-            outboxProcessor.applyRemoteTransaction(row, wallet.id)
+    internal suspend fun cleanupRemovedSharedWallets(joinedRemoteIds: Set<String>): Int {
+        val localSharedWallets = walletDao.getSharedWallets()
+        val removed = localSharedWallets.filter { entity ->
+            val remoteId = entity.remoteId
+            remoteId.isNullOrBlank() || remoteId !in joinedRemoteIds
         }
-        return rows.size
+        if (removed.isEmpty()) return 0
+
+        val now = System.currentTimeMillis()
+        runInTransaction {
+            for (entity in removed) {
+                walletDao.upsert(
+                    entity.copy(
+                        isShared = false,
+                        sharedRole = null,
+                        syncStatus = SyncStatus.LOCAL_ONLY.name,
+                        updatedAtEpochMs = maxOf(entity.updatedAtEpochMs, now),
+                    ),
+                )
+            }
+        }
+        for (entity in removed) {
+            val remoteId = entity.remoteId?.takeIf { it.isNotBlank() } ?: continue
+            realtimeManager.stopForWallet(remoteId)
+            cursorStore.clearCursor(remoteId)
+        }
+        return removed.size
     }
+
+    internal suspend fun pullWalletTransactions(wallet: Wallet): Int {
+        val remoteId = wallet.remoteId?.takeIf { it.isNotBlank() } ?: return 0
+        if (!remoteGateway.isAvailable) return 0
+
+        val savedCursorMs = cursorStore.getCursorEpochMs(remoteId)
+        val updatedAfterIso = savedCursorMs?.let { Instant.fromEpochMilliseconds(it).toString() }
+        val effectivePageSize = pageSize.coerceAtLeast(1L)
+        var offset = 0L
+        var totalPulled = 0
+        var maxUpdatedMs = savedCursorMs ?: 0L
+
+        var hasMore = true
+        while (hasMore) {
+            val rows = remoteGateway.fetchTransactions(
+                walletRemoteId = remoteId,
+                updatedAfterIso = updatedAfterIso,
+                offset = offset,
+                limit = effectivePageSize,
+            )
+            if (rows.isNotEmpty()) {
+                runInTransaction {
+                    for (row in rows) {
+                        outboxProcessor.applyRemoteTransaction(row, wallet.id)
+                    }
+                }
+                for (row in rows) {
+                    val rowUpdatedMs = parseEpochMsOrZero(row.updatedAt)
+                    if (rowUpdatedMs > maxUpdatedMs) {
+                        maxUpdatedMs = rowUpdatedMs
+                    }
+                }
+                totalPulled += rows.size
+                offset += rows.size.toLong()
+            }
+            hasMore = rows.size.toLong() >= effectivePageSize
+        }
+
+        if (totalPulled > 0 && maxUpdatedMs > (savedCursorMs ?: 0L)) {
+            cursorStore.setCursorEpochMs(remoteId, maxUpdatedMs)
+        }
+        return totalPulled
+    }
+
+    private suspend fun <T> runInTransaction(block: suspend () -> T): T =
+        if (database != null) {
+            database.withTransaction { block() }
+        } else {
+            block()
+        }
 
     private suspend fun upsertLocalSharedWallet(
         remoteId: String,

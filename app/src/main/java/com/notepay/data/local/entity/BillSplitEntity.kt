@@ -16,7 +16,11 @@ import androidx.room.PrimaryKey
             onDelete = ForeignKey.CASCADE
         )
     ],
-    indices = [Index("transaction_id")]
+    indices = [
+        Index("transaction_id"),
+        Index("is_paid"),
+        Index("memo_code"),
+    ]
 )
 data class BillSplitEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,

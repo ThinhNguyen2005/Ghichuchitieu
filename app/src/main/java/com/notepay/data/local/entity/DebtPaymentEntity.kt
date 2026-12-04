@@ -29,6 +29,7 @@ import androidx.room.PrimaryKey
         Index("debt_id"),
         Index("transaction_id"),
         Index("paid_at"),
+        Index("wallet_id"),
     ]
 )
 data class DebtPaymentEntity(

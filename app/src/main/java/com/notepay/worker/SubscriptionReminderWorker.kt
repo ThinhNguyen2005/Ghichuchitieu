@@ -1,6 +1,5 @@
 package com.notepay.worker
 
-import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
 import androidx.core.app.NotificationCompat
@@ -19,6 +18,7 @@ import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.datetime.TimeZone
+import kotlinx.datetime.daysUntil
 import kotlinx.datetime.toLocalDateTime
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.days
@@ -35,24 +35,30 @@ class SubscriptionReminderWorker @AssistedInject constructor(
     private val subscriptionRepository: SubscriptionRepository,
 ) : CoroutineWorker(context, workerParams) {
 
-    override suspend fun doWork(): Result {
-        createNotificationChannel()
+    internal var clock: Clock = Clock.System
+    internal var timeZone: TimeZone = TimeZone.currentSystemDefault()
 
-        val now = Clock.System.now()
-        // Lấy tất cả subscription sắp đến hạn trong 7 ngày tới
-        val upcomingLimit = now + 7.days
+    override suspend fun doWork(): Result {
+        NotificationHelper.createNotificationChannels(context)
+
+        val now = clock.now()
+        // Cover the full remindDaysBefore range (1..30 days) across timezone boundaries.
+        val upcomingLimit = now + UPCOMING_WINDOW_DAYS.days
         val upcoming = subscriptionRepository.observeUpcoming(upcomingLimit).firstOrNull() ?: emptyList()
 
+        val tz = timeZone
+        val todayDate = now.toLocalDateTime(tz).date
         upcoming.forEach { subscription ->
-            val daysUntilDue = (subscription.nextDueDate - now).inWholeDays
-            if (daysUntilDue <= subscription.remindDaysBefore) {
+            if (!subscription.isActive) return@forEach
+            val dueDate = subscription.nextDueDate.toLocalDateTime(tz).date
+            val daysUntilDue = todayDate.daysUntil(dueDate)
+            if (daysUntilDue in 0..subscription.remindDaysBefore) {
                 sendNotification(
                     id = subscription.id.toInt(),
                     name = subscription.name,
                     daysLeft = daysUntilDue,
                     amount = MoneyFormatter.format(subscription.amount),
-                    dueDate = subscription.nextDueDate
-                        .toLocalDateTime(TimeZone.currentSystemDefault()).date.toString(),
+                    dueDate = dueDate.toString(),
                 )
             }
         }
@@ -63,18 +69,19 @@ class SubscriptionReminderWorker @AssistedInject constructor(
     private fun sendNotification(
         id: Int,
         name: String,
-        daysLeft: Long,
+        daysLeft: Int,
         amount: String,
         dueDate: String,
     ) {
-        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            ?: return
 
-        val title = when {
-            daysLeft <= 0 -> context.getString(R.string.notif_subscription_due_today, name)
-            daysLeft == 1L -> context.getString(R.string.notif_subscription_due_tomorrow, name)
+        val title = when (daysLeft) {
+            0 -> context.getString(R.string.notif_subscription_due_today, name)
+            1 -> context.getString(R.string.notif_subscription_due_tomorrow, name)
             else -> context.resources.getQuantityString(
                 R.plurals.notif_subscription_due_days,
-                daysLeft.toInt(),
+                daysLeft,
                 name,
                 daysLeft,
             )
@@ -83,8 +90,8 @@ class SubscriptionReminderWorker @AssistedInject constructor(
 
         val notification = NotificationHelper.applyFinancialPrivacy(
             context = context,
-            channelId = CHANNEL_ID,
-            builder = NotificationCompat.Builder(context, CHANNEL_ID)
+            channelId = NotificationHelper.CHANNEL_SUBSCRIPTION_REMINDERS,
+            builder = NotificationCompat.Builder(context, NotificationHelper.CHANNEL_SUBSCRIPTION_REMINDERS)
                 .setContentTitle(title)
                 .setContentText(body)
                 .setSmallIcon(R.drawable.ic_notification)
@@ -95,21 +102,9 @@ class SubscriptionReminderWorker @AssistedInject constructor(
         manager.notify(NOTIFICATION_BASE_ID + id, notification)
     }
 
-    private fun createNotificationChannel() {
-        val channel = NotificationChannel(
-            CHANNEL_ID,
-            context.getString(R.string.utilities_reminder_title),
-            NotificationManager.IMPORTANCE_HIGH,
-        ).apply {
-            description = context.getString(R.string.notif_channel_subscription_desc)
-        }
-        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        manager.createNotificationChannel(channel)
-    }
-
     companion object {
-        const val CHANNEL_ID = "notepay_subscription_reminder"
-        const val NOTIFICATION_BASE_ID = 2000
+        const val NOTIFICATION_BASE_ID = 3000
+        internal const val UPCOMING_WINDOW_DAYS = 31
         const val WORK_NAME = "subscription_reminder_daily"
 
         /** Lên lịch chạy mỗi ngày một lần. Gọi từ Application.onCreate() */

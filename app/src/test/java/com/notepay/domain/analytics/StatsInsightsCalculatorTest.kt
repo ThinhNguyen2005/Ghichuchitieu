@@ -2,8 +2,6 @@ package com.notepay.domain.analytics
 
 import com.google.common.truth.Truth.assertThat
 import com.notepay.domain.model.Category
-import com.notepay.domain.model.Subscription
-import kotlinx.datetime.LocalDate
 import org.junit.Test
 import kotlin.time.Instant
 
@@ -22,6 +20,38 @@ class StatsInsightsCalculatorTest {
         assertThat(result.dailyAverageInCents).isEqualTo(0L)
         assertThat(result.projectedSpendInCents).isEqualTo(0L)
         assertThat(result.trendPercent).isEqualTo(-100f)
+    }
+
+    @Test
+    fun `forecast computes exact daily average and projected spend without 2x inflation`() {
+        val result = StatsInsightsCalculator.computeForecast(
+            currentMonthExpenseInCents = 1_000_000_00L,
+            currentDay = 10,
+            daysInMonth = 30,
+            limitInCents = 2_500_000_00L,
+            previousMonthDailyAverageInCents = 80_000_00L,
+        )
+
+        assertThat(result.dailyAverageInCents).isEqualTo(100_000_00L)
+        assertThat(result.projectedSpendInCents).isEqualTo(3_000_000_00L)
+        assertThat(result.isProjectedToExceed).isTrue()
+        assertThat(result.trendPercent).isEqualTo(25f)
+    }
+
+    @Test
+    fun `forecast on day one matches day one spend times days in month`() {
+        val result = StatsInsightsCalculator.computeForecast(
+            currentMonthExpenseInCents = 50_000_00L,
+            currentDay = 1,
+            daysInMonth = 31,
+            limitInCents = 2_000_000_00L,
+            previousMonthDailyAverageInCents = null,
+        )
+
+        assertThat(result.dailyAverageInCents).isEqualTo(50_000_00L)
+        assertThat(result.projectedSpendInCents).isEqualTo(1_550_000_00L)
+        assertThat(result.isProjectedToExceed).isFalse()
+        assertThat(result.trendPercent).isNull()
     }
 
     @Test

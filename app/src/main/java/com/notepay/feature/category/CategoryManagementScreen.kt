@@ -470,7 +470,10 @@ private fun CategoryEditDialog(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         contentPadding = PaddingValues(horizontal = 2.dp),
                     ) {
-                        items(categoryPaletteColors) { colorLong ->
+                        items(
+                            items = categoryPaletteColors,
+                            key = { it },
+                        ) { colorLong ->
                             val color = Color(colorLong)
                             val isSelected = selectedColor == colorLong
                             Box(
@@ -510,7 +513,10 @@ private fun CategoryEditDialog(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         contentPadding = PaddingValues(horizontal = 2.dp),
                     ) {
-                        items(customCategoryIconOptions) { option ->
+                        items(
+                            items = customCategoryIconOptions,
+                            key = { it.id },
+                        ) { option ->
                             val isSelected = selectedIconId == option.id
                             Box(
                                 modifier = Modifier

@@ -21,6 +21,9 @@ import androidx.room.PrimaryKey
         Index("occurred_at"),
         Index(value = ["remote_id"], unique = true),
         Index(value = ["operation_id"], unique = true),
+        Index(value = ["transfer_group_id"]),
+        Index(value = ["wallet_id", "deleted_at_epoch_ms", "occurred_at"]),
+        Index(value = ["deleted_at_epoch_ms", "occurred_at"]),
     ],
 )
 data class TransactionEntity(

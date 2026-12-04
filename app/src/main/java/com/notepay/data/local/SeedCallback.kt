@@ -2,42 +2,60 @@ package com.notepay.data.local
 
 import androidx.room.RoomDatabase
 import androidx.sqlite.db.SupportSQLiteDatabase
-import com.notepay.data.local.dao.WalletDao
-import com.notepay.data.local.entity.WalletEntity
 import com.notepay.domain.model.Wallet
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import javax.inject.Inject
-import javax.inject.Provider
 import javax.inject.Singleton
 
 /**
  * Seed data khi DB tạo lần đầu:
  *  - 1 ví mặc định "Tiền mặt"
  *
- * Phase 1: chỉ ví. Không seed transaction mẫu để tránh data giả.
+ * Chèn đồng bộ ngay trong onCreate(db) để tránh race condition trước truy vấn đầu tiên.
  */
 @Singleton
-class SeedCallback @Inject constructor(
-    private val walletDaoProvider: Provider<WalletDao>,
-) : RoomDatabase.Callback() {
+class SeedCallback @Inject constructor() : RoomDatabase.Callback() {
 
     override fun onCreate(db: SupportSQLiteDatabase) {
         super.onCreate(db)
-        CoroutineScope(Dispatchers.IO).launch {
-            val wallet = Wallet.default()
-            val entity = WalletEntity(
-                id = 0L,
-                name = wallet.name,
-                initialBalanceCents = wallet.initialBalance.amountInCents,
-                iconKey = wallet.iconKey,
-                colorKey = wallet.colorKey,
-                isActive = wallet.isActive,
-                createdAt = System.currentTimeMillis(),
-            )
-            val id = walletDaoProvider.get().upsert(entity)
-            walletDaoProvider.get().setActiveExclusive(id)
-        }
+        val wallet = Wallet.default()
+        val nowMs = System.currentTimeMillis()
+        db.execSQL(
+            """
+            INSERT INTO wallets (
+                name,
+                initial_balance_cents,
+                icon_key,
+                color_key,
+                is_active,
+                created_at,
+                wallet_type,
+                account_nature,
+                currency_code,
+                is_archived,
+                purpose,
+                include_in_total_balance,
+                is_shared,
+                sync_status,
+                updated_at_epoch_ms
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """.trimIndent(),
+            arrayOf<Any>(
+                wallet.name,
+                wallet.initialBalance.amountInCents,
+                wallet.iconKey,
+                wallet.colorKey,
+                if (wallet.isActive) 1 else 0,
+                nowMs,
+                wallet.type.name,
+                wallet.nature.name,
+                wallet.currencyCode,
+                if (wallet.isArchived) 1 else 0,
+                wallet.purpose.name,
+                if (wallet.includeInTotalBalance) 1 else 0,
+                if (wallet.isShared) 1 else 0,
+                wallet.syncStatus.name,
+                wallet.updatedAtEpochMs,
+            ),
+        )
     }
 }

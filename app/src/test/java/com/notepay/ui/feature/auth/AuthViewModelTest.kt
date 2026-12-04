@@ -27,8 +27,13 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
 @OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], manifest = Config.NONE)
 class AuthViewModelTest {
 
     @get:Rule
@@ -180,6 +185,7 @@ class AuthViewModelTest {
             assertThat(awaitItem().user).isEqualTo(testUser)
 
             val mockActivityContext = mockk<Context>(relaxed = true)
+            every { mockActivityContext.getSystemService(any()) } returns null
             viewModel.signOut(mockActivityContext)
 
             // 2. isSigningOut becomes true

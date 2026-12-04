@@ -5,64 +5,92 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.content.ContextCompat
+import com.notepay.core.common.suspendRunCatching
+import com.notepay.core.designsystem.formatter.MoneyFormatter
 import com.notepay.data.datastore.AppSettingsDataStore
 import com.notepay.data.datastore.BudgetSettingsStore
+import com.notepay.data.remote.CurrencyRateRepository
+import com.notepay.domain.model.CurrencyConverter
+import com.notepay.domain.model.Transaction
+import com.notepay.domain.model.TransactionType
 import com.notepay.domain.money.Money
+import com.notepay.domain.repository.TransactionRepository
 import com.notepay.domain.repository.WalletRepository
 import com.notepay.domain.usecase.GetMonthlySummaryUseCase
-import com.notepay.core.designsystem.formatter.MoneyFormatter
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.number
 import kotlinx.datetime.toLocalDateTime
+import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Clock
 
 @Singleton
-class BudgetAlertNotifier @Inject constructor(
+class BudgetAlertNotifier internal constructor(
     private val appSettingsDataStore: AppSettingsDataStore,
     private val budgetSettingsStore: BudgetSettingsStore,
     private val walletRepository: WalletRepository,
     private val getMonthlySummaryUseCase: GetMonthlySummaryUseCase,
-    @param:ApplicationContext private val context: Context,
+    private val context: Context,
+    private val transactionRepository: TransactionRepository? = null,
+    private val currencyRateRepository: CurrencyRateRepository? = null,
+    private val clock: Clock = Clock.System,
+    private val timeZone: TimeZone = TimeZone.currentSystemDefault(),
 ) {
+    @Inject
+    constructor(
+        appSettingsDataStore: AppSettingsDataStore,
+        budgetSettingsStore: BudgetSettingsStore,
+        walletRepository: WalletRepository,
+        getMonthlySummaryUseCase: GetMonthlySummaryUseCase,
+        @ApplicationContext context: Context,
+        transactionRepository: TransactionRepository,
+        currencyRateRepository: CurrencyRateRepository,
+    ) : this(
+        appSettingsDataStore,
+        budgetSettingsStore,
+        walletRepository,
+        getMonthlySummaryUseCase,
+        context,
+        transactionRepository,
+        currencyRateRepository,
+        Clock.System,
+        TimeZone.currentSystemDefault(),
+    )
 
     suspend fun checkAndNotify(walletId: Long? = null) {
         val enabled = appSettingsDataStore.budgetAlertsEnabled.firstOrNull() ?: false
         if (!enabled) return
 
-        val now = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault())
+        val now = clock.now().toLocalDateTime(timeZone)
         val year = now.year
         val month = now.month.number
-        val monthKey = "%d-%02d".format(year, month)
-
-        val lastNotifiedMonth = appSettingsDataStore.lastNotifiedBudgetMonth.firstOrNull() ?: ""
-        val lastNotifiedThreshold = if (lastNotifiedMonth == monthKey) {
-            appSettingsDataStore.lastNotifiedBudgetThreshold.firstOrNull() ?: 0
-        } else {
-            0
-        }
+        val monthKey = "%d-%02d".format(Locale.US, year, month)
 
         val activeWallet = if (walletId != null) {
             walletRepository.getById(walletId)
         } else {
-            walletRepository.observeActive().firstOrNull() ?: walletRepository.observeAll().firstOrNull()?.firstOrNull()
+            walletRepository.observeActive().firstOrNull()
+                ?: walletRepository.observeAll().firstOrNull()?.firstOrNull()
         }
 
-        val walletBudget = activeWallet?.budgetLimit
+        val walletBudget = activeWallet?.budgetLimit?.takeIf { it.amountInCents > 0L }
         val globalBudgetCents = budgetSettingsStore.settings.firstOrNull()?.monthlyBudgetCents ?: 0L
         val globalBudget = if (globalBudgetCents > 0L) Money(globalBudgetCents) else null
 
-        val effectiveBudget = if (walletBudget != null && walletBudget.amountInCents > 0L) {
-            walletBudget
-        } else {
-            globalBudget
-        } ?: return
+        val scopedWalletId = if (walletBudget != null) activeWallet?.id else null
+        val effectiveBudget = walletBudget ?: globalBudget ?: return
 
-        val summary = getMonthlySummaryUseCase(year, month, activeWallet?.id).firstOrNull()
-        val totalExpense = summary?.totalExpense ?: Money.ZERO
+        val scopeKey = if (scopedWalletId != null) "$SCOPE_WALLET_PREFIX$scopedWalletId" else SCOPE_GLOBAL
+        val lastNotifiedThreshold = appSettingsDataStore.getBudgetAlertThreshold(scopeKey, monthKey)
+
+        val totalExpense = resolveMonthlyExpense(
+            year = year,
+            month = month,
+            walletIdForScopedBudget = scopedWalletId,
+        )
 
         val spentCents = totalExpense.amountInCents
         val limitCents = effectiveBudget.amountInCents
@@ -73,7 +101,7 @@ class BudgetAlertNotifier @Inject constructor(
             PackageManager.PERMISSION_GRANTED
         if (!canNotify) return
 
-        if (percent >= 100 && lastNotifiedThreshold < 100) {
+        if (percent >= THRESHOLD_EXCEEDED && lastNotifiedThreshold < THRESHOLD_EXCEEDED) {
             NotificationHelper.sendBudgetAlert(
                 context = context,
                 isOverspent = true,
@@ -81,8 +109,8 @@ class BudgetAlertNotifier @Inject constructor(
                 limitFormatted = MoneyFormatter.format(effectiveBudget),
                 percentage = percent,
             )
-            appSettingsDataStore.recordBudgetAlertNotification(monthKey, 100)
-        } else if (percent >= 80 && lastNotifiedThreshold < 80) {
+            appSettingsDataStore.recordBudgetAlertNotification(scopeKey, monthKey, THRESHOLD_EXCEEDED)
+        } else if (percent >= THRESHOLD_WARNING && lastNotifiedThreshold < THRESHOLD_WARNING) {
             NotificationHelper.sendBudgetAlert(
                 context = context,
                 isOverspent = false,
@@ -90,7 +118,61 @@ class BudgetAlertNotifier @Inject constructor(
                 limitFormatted = MoneyFormatter.format(effectiveBudget),
                 percentage = percent,
             )
-            appSettingsDataStore.recordBudgetAlertNotification(monthKey, 80)
+            appSettingsDataStore.recordBudgetAlertNotification(scopeKey, monthKey, THRESHOLD_WARNING)
         }
+    }
+
+    private suspend fun resolveMonthlyExpense(
+        year: Int,
+        month: Int,
+        walletIdForScopedBudget: Long?,
+    ): Money {
+        if (walletIdForScopedBudget != null) {
+            return getMonthlySummaryUseCase(year, month, walletIdForScopedBudget)
+                .firstOrNull()?.totalExpense ?: Money.ZERO
+        }
+        val txRepo = transactionRepository
+            ?: return getMonthlySummaryUseCase(year, month, null).firstOrNull()?.totalExpense ?: Money.ZERO
+        return resolveGlobalMonthlyExpense(year, month, txRepo)
+    }
+
+    private suspend fun resolveGlobalMonthlyExpense(
+        year: Int,
+        month: Int,
+        txRepo: TransactionRepository,
+    ): Money {
+        val allWallets = walletRepository.observeAll().firstOrNull().orEmpty()
+        val activeWallets = allWallets.filterNot { it.isArchived }
+        val activeWalletIds = activeWallets.map { it.id }.toSet()
+        val walletCurrencyById = activeWallets.associate { it.id to it.currencyCode }
+        val rates = currencyRateRepository?.let { repo ->
+            suspendRunCatching { repo.getVndRatesOrFallback().rates }.getOrNull()
+        }
+        val transactions = txRepo.observeByMonth(year, month).firstOrNull().orEmpty()
+        val totalVndCents = transactions
+            .asSequence()
+            .filter { tx -> isIncludedGlobalExpense(tx, allWallets.isNotEmpty(), activeWalletIds) }
+            .sumOf { tx ->
+                val walletCurrency = walletCurrencyById[tx.walletId] ?: DEFAULT_CURRENCY
+                CurrencyConverter.convertToVndCents(tx.amount.amountInCents, walletCurrency, rates)
+            }
+        return Money(totalVndCents)
+    }
+
+    private fun isIncludedGlobalExpense(
+        tx: Transaction,
+        hasWalletCatalog: Boolean,
+        activeWalletIds: Set<Long>,
+    ): Boolean {
+        if (tx.isInternalTransfer || tx.type != TransactionType.EXPENSE) return false
+        return !hasWalletCatalog || tx.walletId in activeWalletIds
+    }
+
+    companion object {
+        internal const val SCOPE_GLOBAL = "global"
+        internal const val SCOPE_WALLET_PREFIX = "wallet_"
+        private const val DEFAULT_CURRENCY = "VND"
+        private const val THRESHOLD_WARNING = 80
+        private const val THRESHOLD_EXCEEDED = 100
     }
 }

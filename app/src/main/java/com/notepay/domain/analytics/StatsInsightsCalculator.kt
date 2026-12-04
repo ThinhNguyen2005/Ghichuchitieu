@@ -121,11 +121,11 @@ object StatsInsightsCalculator {
         previousMonthDailyAverageInCents: Long? = null,
     ): StatsForecastResult {
         val dailyAverage = if (currentDay > 0) {
-            (currentMonthExpenseInCents.toDouble() * 2 / (currentDay + 1)).toLong()
+            currentMonthExpenseInCents / currentDay.coerceAtLeast(1)
         } else {
             0L
         }
-        val projectedSpend = (dailyAverage.toDouble() * daysInMonth.coerceAtLeast(0)).toLong()
+        val projectedSpend = dailyAverage * daysInMonth.coerceAtLeast(0)
         val trendPercent = previousMonthDailyAverageInCents
             ?.takeIf { it > 0L }
             ?.let { previous ->

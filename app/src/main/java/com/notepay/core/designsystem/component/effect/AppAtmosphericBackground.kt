@@ -6,6 +6,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
@@ -53,6 +55,8 @@ import com.notepay.core.designsystem.theme.HomePresetWarmSilkDarkTop
 import com.notepay.core.designsystem.theme.HomePresetWarmSilkLightBottom
 import com.notepay.core.designsystem.theme.HomePresetWarmSilkLightMid
 import com.notepay.core.designsystem.theme.HomePresetWarmSilkLightTop
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 
 @Immutable
@@ -79,8 +83,15 @@ fun AppAtmosphericBackground(
 ) {
     val colors = AppTheme.colors
     val isLight = colors.isLight
-    val customFile = remember(config.customImagePath) {
-        config.customImagePath?.let(::File)?.takeIf { it.exists() && it.canRead() }
+    val customFile by produceState<File?>(initialValue = null, config.customImagePath) {
+        val path = config.customImagePath
+        value = if (path.isNullOrBlank()) {
+            null
+        } else {
+            withContext(Dispatchers.IO) {
+                File(path).takeIf { it.exists() && it.canRead() }
+            }
+        }
     }
     val useCustomImage = config.presetId == "custom" && customFile != null
     val effectiveBlur = config.blurEnabled || forceSoftBlurOnPhoto

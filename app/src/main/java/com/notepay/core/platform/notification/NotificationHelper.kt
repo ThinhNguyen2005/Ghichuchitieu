@@ -22,6 +22,7 @@ object NotificationHelper {
     const val CHANNEL_WEEKLY_DIGEST = "notepay_weekly_digest"
     const val CHANNEL_DAILY_REMINDERS = "daily_reminders_channel"
     const val CHANNEL_SUBSCRIPTION_REMINDERS = "subscription_reminders"
+    internal const val LEGACY_CHANNEL_SUBSCRIPTION_REMINDER = "notepay_subscription_reminder"
 
     const val NOTIFICATION_ID_BUDGET = 2001
     const val NOTIFICATION_ID_WEEKLY_DIGEST = 2002
@@ -29,6 +30,8 @@ object NotificationHelper {
     fun createNotificationChannels(context: Context) {
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
             ?: return
+
+        manager.deleteNotificationChannel(LEGACY_CHANNEL_SUBSCRIPTION_REMINDER)
 
         val budgetChannel = NotificationChannel(
             CHANNEL_BUDGET_ALERTS,

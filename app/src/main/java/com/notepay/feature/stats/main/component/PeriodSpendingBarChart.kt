@@ -27,6 +27,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -319,80 +320,82 @@ internal fun PeriodSpendingBarChart(
                     verticalAlignment = Alignment.Bottom,
                 ) {
                     bars.forEachIndexed { index, point ->
-                        val targetFraction = if (axisScale.topInCents > 0L) {
-                            (point.amount.amountInCents.toFloat() / axisScale.topInCents).coerceIn(0f, 1f)
-                        } else {
-                            0f
-                        }
-                        val valueFraction by animateFloatAsState(
-                            targetValue = targetFraction,
-                            animationSpec = animSpec,
-                            label = "period-bar-${point.key}",
-                        )
-                        val isBarSelected = validSelectedIndex == index
-                        val barAlpha = when {
-                            validSelectedIndex == null -> if (point.isCurrentBucket) 1f else DefaultBarAlpha
-                            isBarSelected -> 1f
-                            else -> DimmedBarAlpha
-                        }
-                        val fillWidthFraction = when {
-                            bars.size <= 7 -> 0.56f
-                            bars.size <= InteractiveBarLimit -> 0.72f
-                            else -> 0.85f
-                        }
-
-                        if (!isCompactDense) {
-                            val pointLabel = formatFullBucketLabel(point)
-                            val pointAmount = MoneyFormatter.format(point.amount, showAmounts)
-                            val pointCd = stringResource(
-                                R.string.stats_period_bar_point_cd_format,
-                                pointLabel,
-                                pointAmount,
-                            )
-                            val stateDesc = stringResource(
-                                if (isBarSelected) {
-                                    R.string.stats_allocation_selected
-                                } else {
-                                    R.string.stats_allocation_unselected
-                                },
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxHeight()
-                                    .heightIn(min = 48.dp)
-                                    .semantics(mergeDescendants = true) {
-                                        contentDescription = pointCd
-                                        role = Role.Button
-                                        stateDescription = stateDesc
-                                    }
-                                    .clickable {
-                                        selectedIndex = if (selectedIndex == index) null else index
-                                    },
-                                contentAlignment = Alignment.BottomCenter,
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth(fillWidthFraction)
-                                        .fillMaxHeight(valueFraction)
-                                        .clip(barShape)
-                                        .background(barColor.copy(alpha = barAlpha)),
-                                )
+                        key(point.key) {
+                            val targetFraction = if (axisScale.topInCents > 0L) {
+                                (point.amount.amountInCents.toFloat() / axisScale.topInCents).coerceIn(0f, 1f)
+                            } else {
+                                0f
                             }
-                        } else {
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxHeight(),
-                                contentAlignment = Alignment.BottomCenter,
-                            ) {
+                            val valueFraction by animateFloatAsState(
+                                targetValue = targetFraction,
+                                animationSpec = animSpec,
+                                label = "period-bar-${point.key}",
+                            )
+                            val isBarSelected = validSelectedIndex == index
+                            val barAlpha = when {
+                                validSelectedIndex == null -> if (point.isCurrentBucket) 1f else DefaultBarAlpha
+                                isBarSelected -> 1f
+                                else -> DimmedBarAlpha
+                            }
+                            val fillWidthFraction = when {
+                                bars.size <= 7 -> 0.56f
+                                bars.size <= InteractiveBarLimit -> 0.72f
+                                else -> 0.85f
+                            }
+
+                            if (!isCompactDense) {
+                                val pointLabel = formatFullBucketLabel(point)
+                                val pointAmount = MoneyFormatter.format(point.amount, showAmounts)
+                                val pointCd = stringResource(
+                                    R.string.stats_period_bar_point_cd_format,
+                                    pointLabel,
+                                    pointAmount,
+                                )
+                                val stateDesc = stringResource(
+                                    if (isBarSelected) {
+                                        R.string.stats_allocation_selected
+                                    } else {
+                                        R.string.stats_allocation_unselected
+                                    },
+                                )
                                 Box(
                                     modifier = Modifier
-                                        .fillMaxWidth(fillWidthFraction)
-                                        .fillMaxHeight(valueFraction)
-                                        .clip(barShape)
-                                        .background(barColor.copy(alpha = barAlpha)),
-                                )
+                                        .weight(1f)
+                                        .fillMaxHeight()
+                                        .heightIn(min = 48.dp)
+                                        .semantics(mergeDescendants = true) {
+                                            contentDescription = pointCd
+                                            role = Role.Button
+                                            stateDescription = stateDesc
+                                        }
+                                        .clickable {
+                                            selectedIndex = if (selectedIndex == index) null else index
+                                        },
+                                    contentAlignment = Alignment.BottomCenter,
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth(fillWidthFraction)
+                                            .fillMaxHeight(valueFraction)
+                                            .clip(barShape)
+                                            .background(barColor.copy(alpha = barAlpha)),
+                                    )
+                                }
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxHeight(),
+                                    contentAlignment = Alignment.BottomCenter,
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth(fillWidthFraction)
+                                            .fillMaxHeight(valueFraction)
+                                            .clip(barShape)
+                                            .background(barColor.copy(alpha = barAlpha)),
+                                    )
+                                }
                             }
                         }
                     }
