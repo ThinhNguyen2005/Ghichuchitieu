@@ -1,6 +1,7 @@
 package com.notepay.feature.stats.main
 
 import android.content.Context
+import androidx.lifecycle.viewModelScope
 import app.cash.turbine.test
 import com.google.common.truth.Truth.assertThat
 import com.notepay.MainDispatcherRule
@@ -23,6 +24,8 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
 import kotlinx.datetime.LocalDate
@@ -30,6 +33,7 @@ import kotlinx.datetime.LocalDateTime
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toInstant
 import kotlinx.datetime.toLocalDateTime
+import org.junit.After
 import org.junit.Rule
 import org.junit.Test
 import kotlin.time.Clock
@@ -38,8 +42,15 @@ import kotlin.time.Instant
 @OptIn(ExperimentalCoroutinesApi::class)
 class StatsViewModelTest {
 
+    private val viewModelJobs = mutableListOf<Job>()
+
     @get:Rule
     val mainDispatcherRule = MainDispatcherRule()
+
+    @After
+    fun clearViewModels() = runTest(mainDispatcherRule.testDispatcher) {
+        viewModelJobs.forEach { it.cancelAndJoin() }
+    }
 
     private class MutableClock(var current: Instant) : Clock {
         override fun now(): Instant = current
@@ -107,10 +118,13 @@ class StatsViewModelTest {
 
             vm.selectRange(StatsRange.WEEK)
             var weekState = awaitItem()
-            while (weekState.currentPeriod?.range != StatsRange.WEEK) {
+            while (
+                weekState.currentPeriod?.range != StatsRange.WEEK ||
+                weekState.selectedCategory != null
+            ) {
                 weekState = awaitItem()
             }
-            assertThat(weekState.selectedCategory).isNull()
+            assertThat(weekState.selectedCategory as Category?).isNull()
             assertThat(weekState.periodExpenseBars).hasSize(7)
             assertThat(weekState.periodExpenseBars.map { it.bucketKind }.distinct())
                 .containsExactly(PeriodBarBucketKind.WEEKDAY)
@@ -368,6 +382,8 @@ class StatsViewModelTest {
             context = context,
             budgetAdvisor = budgetAdvisor,
             clock = clock,
-        )
+        ).also { viewModel ->
+            viewModelJobs += checkNotNull(viewModel.viewModelScope.coroutineContext[Job])
+        }
     }
 }
