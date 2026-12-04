@@ -109,7 +109,7 @@ class StatsViewModelTest {
             ) {
                 weekState = awaitItem()
             }
-            assertThat(weekState.selectedCategory).isNull()
+            assertThat(weekState.selectedCategory as Category?).isNull()
             assertThat(weekState.periodExpenseBars).hasSize(7)
             assertThat(weekState.periodExpenseBars.map { it.bucketKind }.distinct())
                 .containsExactly(PeriodBarBucketKind.WEEKDAY)
