@@ -37,8 +37,13 @@ interface TransactionRepository {
 
     suspend fun getById(id: Long): Transaction?
 
+    suspend fun getByOperationId(operationId: String): Transaction?
+
     /** Insert hoặc update. Trả về row id. */
     suspend fun upsert(transaction: Transaction): Long
+
+    /** Insert an approved notification capture once for its stable operation ID. */
+    suspend fun upsertPendingAutoCapture(transaction: Transaction): Long
 
     /**
      * Ghi cặp giao dịch chuyển khoản nội bộ (trừ ví nguồn + cộng ví đích) trong

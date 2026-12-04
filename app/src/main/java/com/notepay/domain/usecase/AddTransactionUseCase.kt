@@ -41,7 +41,12 @@ class AddTransactionUseCase internal constructor(
         budgetAlertNotifier: BudgetAlertNotifier?,
     ) : this(transactionRepo, walletRepo, dispatcher, budgetAlertNotifier, sharedWalletCoordinator)
 
-    suspend operator fun invoke(transaction: Transaction): Result<Long> = try {
+    suspend operator fun invoke(transaction: Transaction): Result<Long> = invoke(transaction, pendingAutoCapture = false)
+
+    suspend fun addPendingAutoCapture(transaction: Transaction): Result<Long> =
+        invoke(transaction, pendingAutoCapture = true)
+
+    private suspend fun invoke(transaction: Transaction, pendingAutoCapture: Boolean): Result<Long> = try {
         Result.success(
             withContext(dispatcher) {
                 val wallet = walletRepo.getById(transaction.walletId)
@@ -59,9 +64,15 @@ class AddTransactionUseCase internal constructor(
 
                 val id = if (wallet.isShared && sharedWalletCoordinator != null) {
                     sharedWalletCoordinator.saveSharedTransaction(wallet) {
-                        val insertedId = transactionRepo.upsert(prepared)
+                        val insertedId = if (pendingAutoCapture) {
+                            transactionRepo.upsertPendingAutoCapture(prepared)
+                        } else {
+                            transactionRepo.upsert(prepared)
+                        }
                         prepared.id.takeIf { it > 0L } ?: insertedId
                     }
+                } else if (pendingAutoCapture) {
+                    transactionRepo.upsertPendingAutoCapture(prepared)
                 } else {
                     transactionRepo.upsert(prepared)
                 }
@@ -81,5 +92,9 @@ class AddTransactionUseCase internal constructor(
         throw cancellation
     } catch (error: Throwable) {
         Result.failure(error)
+    }
+
+    suspend fun isAutoCaptureSaved(operationId: String): Boolean = withContext(dispatcher) {
+        transactionRepo.getByOperationId(operationId)?.isAutoCapture == true
     }
 }
