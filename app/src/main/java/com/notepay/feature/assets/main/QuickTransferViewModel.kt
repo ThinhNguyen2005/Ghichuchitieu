@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -101,6 +102,9 @@ class QuickTransferViewModel @Inject constructor(
         .catch { error ->
             if (error is CancellationException) throw error
             emit(WalletSnapshot(isLoaded = true))
+        }
+        .onEach { snapshot ->
+            if (snapshot.isLoaded) transferController.syncAvailableWallets(snapshot.wallets)
         }
         .stateIn(
             scope = viewModelScope,

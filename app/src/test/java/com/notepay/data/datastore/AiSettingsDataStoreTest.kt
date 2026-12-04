@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import java.util.concurrent.CountDownLatch
@@ -168,6 +169,7 @@ class AiSettingsDataStoreTest {
         assertThat(rawStore.data.first()[stringPreferencesKey("gemini_api_key")]).isEqualTo("enc:v2:opaque")
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     @Test
     fun `concurrent key saves persist in request order`() = runTest {
         val firstEncryptionStarted = CountDownLatch(1)

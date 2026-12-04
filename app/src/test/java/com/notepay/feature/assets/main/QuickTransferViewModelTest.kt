@@ -1,6 +1,7 @@
 package com.notepay.feature.assets.main
 
 import android.content.Context
+import androidx.lifecycle.SavedStateHandle
 import app.cash.turbine.test
 import com.google.common.truth.Truth.assertThat
 import com.notepay.MainDispatcherRule
@@ -57,6 +58,7 @@ class QuickTransferViewModelTest {
     private fun createViewModel(
         transferUseCase: TransferBetweenWalletsUseCase = mockk(relaxed = true),
         walletsFlow: Flow<List<Wallet>> = flowOf(listOf(cashWallet, bankWallet)),
+        savedStateHandle: SavedStateHandle = SavedStateHandle(),
     ): QuickTransferViewModel {
         val walletRepo = mockk<WalletRepository> {
             every { observeAll() } returns walletsFlow
@@ -73,6 +75,7 @@ class QuickTransferViewModelTest {
             transactionRepository = txRepo,
             transferBetweenWalletsUseCase = transferUseCase,
             currencyRateRepository = ratesRepo,
+            savedStateHandle = savedStateHandle,
         )
     }
 
@@ -191,6 +194,51 @@ class QuickTransferViewModelTest {
             val loaded = awaitItem()
             assertThat(loaded.isLoaded).isTrue()
             assertThat(loaded.wallets).isEmpty()
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun `open before wallets load populates default wallets once snapshot emits`() = runTest {
+        val walletEmission = CompletableDeferred<List<Wallet>>()
+        val viewModel = createViewModel(walletsFlow = flow { emit(walletEmission.await()) })
+        viewModel.open()
+
+        viewModel.walletSnapshot.test {
+            assertThat(awaitItem().isLoaded).isFalse()
+
+            walletEmission.complete(listOf(cashWallet, bankWallet))
+            runCurrent()
+
+            val loaded = awaitItem()
+            assertThat(loaded.isLoaded).isTrue()
+            assertThat(viewModel.form.value.fromWalletId).isEqualTo(cashWallet.id)
+            assertThat(viewModel.form.value.toWalletId).isEqualTo(bankWallet.id)
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun `loading wallets preserves restored saved state selection`() = runTest {
+        val handle = SavedStateHandle()
+        val first = createViewModel(savedStateHandle = handle)
+        first.open()
+        first.onFromWalletChanged(bankWallet.id)
+        first.onToWalletChanged(cashWallet.id)
+
+        val walletEmission = CompletableDeferred<List<Wallet>>()
+        val restored = createViewModel(
+            walletsFlow = flow { emit(walletEmission.await()) },
+            savedStateHandle = handle,
+        )
+        restored.walletSnapshot.test {
+            assertThat(awaitItem().isLoaded).isFalse()
+            walletEmission.complete(listOf(cashWallet, bankWallet))
+            runCurrent()
+
+            assertThat(awaitItem().isLoaded).isTrue()
+            assertThat(restored.form.value.fromWalletId).isEqualTo(bankWallet.id)
+            assertThat(restored.form.value.toWalletId).isEqualTo(cashWallet.id)
             cancelAndIgnoreRemainingEvents()
         }
     }

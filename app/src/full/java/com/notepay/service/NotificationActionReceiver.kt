@@ -18,7 +18,9 @@ import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.days
 import kotlin.time.Instant
@@ -130,7 +132,13 @@ class NotificationActionReceiver : BroadcastReceiver() {
                 val pendingResult = goAsync()
                 receiverScope.launch {
                     try {
-                        val result = suspendRunCatching { addTransaction(transaction) }.getOrNull()
+                        val result = try {
+                            withTimeout(GO_ASYNC_TIMEOUT_MILLIS) {
+                                suspendRunCatching { addTransaction(transaction) }.getOrNull()
+                            }
+                        } catch (_: TimeoutCancellationException) {
+                            null
+                        }
                         if (result?.isSuccess == true) {
                             showStatus(context, notificationManager, notificationId, context.getString(R.string.autocapture_save_success))
                         } else {
@@ -167,14 +175,20 @@ class NotificationActionReceiver : BroadcastReceiver() {
                     nextDueDate = Clock.System.now() + 30.days,
                     repeatMonths = 1,
                     remindDaysBefore = 1,
-                    note = "Tự động phát hiện từ thông báo",
+                    note = context.getString(R.string.autocapture_subscription_default_note),
                     isActive = true
                 )
 
                 val pendingResult = goAsync()
                 receiverScope.launch {
                     try {
-                        val result = suspendRunCatching { subscriptionRepository.upsert(subscription) }
+                        val result = try {
+                            withTimeout(GO_ASYNC_TIMEOUT_MILLIS) {
+                                suspendRunCatching { subscriptionRepository.upsert(subscription) }
+                            }
+                        } catch (_: TimeoutCancellationException) {
+                            Result.failure(IllegalStateException("Subscription save timed out"))
+                        }
                         if (result.isSuccess) {
                             showStatus(
                                 context,
@@ -216,10 +230,17 @@ class NotificationActionReceiver : BroadcastReceiver() {
         val pendingResult = goAsync()
         receiverScope.launch {
             try {
-                val decisionResult = suspendRunCatching {
-                    notificationCaptureStore.processPendingDecision(pendingId) { pending ->
-                        resolvePendingDecision(pending, approved)
+                val decisionResult = try {
+                    withTimeout(GO_ASYNC_TIMEOUT_MILLIS) {
+                        suspendRunCatching {
+                            notificationCaptureStore.processPendingDecision(pendingId) { pending ->
+                                resolvePendingDecision(pending, approved)
+                            }
+                        }
                     }
+                } catch (_: TimeoutCancellationException) {
+                    showStatus(context, notificationManager, notificationId, context.getString(R.string.autocapture_save_error))
+                    return@launch
                 }
                 val decision = decisionResult.getOrNull()
                 if (decisionResult.isFailure) {
@@ -250,6 +271,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
     }
 
     private companion object {
+        const val GO_ASYNC_TIMEOUT_MILLIS = 8_000L
         const val STATUS_NOTIFICATION_ID = 900_001
         const val STATUS_NOTIFICATION_TIMEOUT_MILLIS = 5_000L
     }
