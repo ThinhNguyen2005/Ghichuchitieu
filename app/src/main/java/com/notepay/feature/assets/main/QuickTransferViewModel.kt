@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -39,6 +40,11 @@ class QuickTransferViewModel @Inject constructor(
     private val currencyRateRepository: CurrencyRateRepository,
     savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
+
+    internal data class WalletSnapshot(
+        val wallets: List<WalletAssetItem> = emptyList(),
+        val isLoaded: Boolean = false,
+    )
 
     internal constructor(
         context: Context,
@@ -64,7 +70,7 @@ class QuickTransferViewModel @Inject constructor(
         scope = viewModelScope,
         context = context,
         transferBetweenWalletsUseCase = transferBetweenWalletsUseCase,
-        walletsProvider = { wallets.value },
+        walletsProvider = { walletSnapshot.value.wallets },
         onFeedback = { _feedback.tryEmit(it) },
         savedStateHandle = savedStateHandle,
     )
@@ -78,21 +84,32 @@ class QuickTransferViewModel @Inject constructor(
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    val wallets: StateFlow<List<WalletAssetItem>> = assetsPeriodFlow()
+    internal val walletSnapshot: StateFlow<WalletSnapshot> = assetsPeriodFlow()
         .flatMapLatest { period ->
             combine(
                 walletRepository.observeAll(),
                 transactionRepository.observeWalletStats(period.monthStartMillis, period.monthEndMillis),
                 _ratesSnapshot,
             ) { allWallets, statsList, ratesSnapshot ->
-                AssetsPortfolioAggregator
-                    .buildWalletItems(allWallets.filterNot { it.isArchived }, statsList, ratesSnapshot?.rates)
+                WalletSnapshot(
+                    wallets = AssetsPortfolioAggregator
+                        .buildWalletItems(allWallets.filterNot { it.isArchived }, statsList, ratesSnapshot?.rates),
+                    isLoaded = true,
+                )
             }
         }
         .catch { error ->
             if (error is CancellationException) throw error
-            emit(emptyList())
+            emit(WalletSnapshot(isLoaded = true))
         }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = WalletSnapshot(),
+        )
+
+    val wallets: StateFlow<List<WalletAssetItem>> = walletSnapshot
+        .map { it.wallets }
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5_000),
