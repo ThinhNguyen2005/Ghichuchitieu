@@ -41,6 +41,7 @@ object DatabaseModule {
             NotePayDatabase.MIGRATION_7_8,
             NotePayDatabase.MIGRATION_8_9,
             NotePayDatabase.MIGRATION_9_10,
+            NotePayDatabase.MIGRATION_10_11,
         )
         .build()
 

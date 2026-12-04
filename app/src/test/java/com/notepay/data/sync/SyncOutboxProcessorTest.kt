@@ -9,9 +9,10 @@ import com.notepay.data.local.entity.WalletEntity
 import com.notepay.data.remote.supabase.SharedTransactionRemoteGateway
 import com.notepay.data.remote.supabase.dto.RemoteSharedTransactionDto
 import com.notepay.domain.model.SyncStatus
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import org.junit.After
@@ -73,6 +74,7 @@ class SyncOutboxProcessorTest {
             remoteGateway = gateway,
             json = json,
             nowEpochMs = { fixedTimeMs },
+            database = database,
         )
 
     @Test
@@ -313,6 +315,154 @@ class SyncOutboxProcessorTest {
         val deletedOutcome = processor.applyRemoteTransaction(softDeletedRemote, walletId)
         assertThat(deletedOutcome).isEqualTo(ConflictResolutionOutcome.SOFT_DELETED)
         assertThat(database.transactionDao().observeByWallet(walletId).first()).isEmpty()
+    }
+
+    @Test
+    fun `pending local row with different operationId is protected from remote overwrite`() = runTest {
+        val walletId = insertSharedWallet()
+        val txId = database.transactionDao().upsert(
+            TransactionEntity(
+                amountCents = 75_000_00L,
+                type = "EXPENSE",
+                category = "FOOD",
+                note = "Local pending edit",
+                occurredAt = fixedTimeMs,
+                walletId = walletId,
+                createdAt = fixedTimeMs,
+                remoteId = "remote-pending-1",
+                operationId = "local-op-1",
+                syncStatus = SyncStatus.PENDING.name,
+                updatedAtEpochMs = fixedTimeMs,
+            ),
+        )
+        val processor = newProcessor(FakeRemoteGateway(isAvailable = true))
+
+        val incomingRemote = RemoteSharedTransactionDto(
+            id = "remote-pending-1",
+            operationId = "remote-op-different",
+            walletId = "wallet-uuid-1",
+            createdBy = "uid-2",
+            createdByName = "An",
+            type = "EXPENSE",
+            amountMinor = 99_000_00L,
+            categoryId = "SHOPPING",
+            note = "Remote overwrite attempt",
+            occurredAt = "2026-01-01T00:00:00Z",
+            updatedAt = "2026-01-01T00:00:00Z",
+        )
+
+        val outcome = processor.applyRemoteTransaction(incomingRemote, walletId)
+
+        assertThat(outcome).isEqualTo(ConflictResolutionOutcome.KEPT_LOCAL_NEWER)
+        val local = database.transactionDao().getById(txId)!!
+        assertThat(local.note).isEqualTo("Local pending edit")
+        assertThat(local.operationId).isEqualTo("local-op-1")
+        assertThat(local.syncStatus).isEqualTo(SyncStatus.PENDING.name)
+    }
+
+    @Test
+    fun `concurrent processPending and applyRemoteTransaction are serialized by syncMutex`() = runTest {
+        val walletId = insertSharedWallet()
+        val opId = UUID.randomUUID().toString()
+        val txId = database.transactionDao().upsert(
+            TransactionEntity(
+                amountCents = 60_000_00L,
+                type = "EXPENSE",
+                category = "FOOD",
+                note = "Shared lunch",
+                occurredAt = fixedTimeMs,
+                walletId = walletId,
+                createdAt = fixedTimeMs,
+                operationId = opId,
+                syncStatus = SyncStatus.PENDING.name,
+                updatedAtEpochMs = fixedTimeMs,
+            ),
+        )
+        val enteredGateway = CompletableDeferred<Unit>()
+        val releaseGateway = CompletableDeferred<Unit>()
+        val gateway = FakeRemoteGateway(isAvailable = true) {
+            enteredGateway.complete(Unit)
+            releaseGateway.await()
+        }
+        val processor = newProcessor(gateway)
+        processor.enqueueTransactionUpsert("wallet-uuid-1", database.transactionDao().getById(txId)!!)
+
+        val processing = async(start = CoroutineStart.UNDISPATCHED) { processor.processPending() }
+        enteredGateway.await()
+
+        val remoteEcho = RemoteSharedTransactionDto(
+            id = "remote-$opId",
+            operationId = opId,
+            walletId = "wallet-uuid-1",
+            createdBy = "uid-1",
+            createdByName = "Thịnh",
+            type = "EXPENSE",
+            amountMinor = 60_000_00L,
+            categoryId = "FOOD",
+            note = "Shared lunch",
+            occurredAt = "2025-10-15T12:00:00Z",
+            updatedAt = "2025-10-15T12:00:00Z",
+        )
+        val applying = async(start = CoroutineStart.UNDISPATCHED) {
+            processor.applyRemoteTransaction(remoteEcho, walletId)
+        }
+        assertThat(applying.isCompleted).isFalse()
+
+        releaseGateway.complete(Unit)
+        val syncResult = processing.await()
+        val applyOutcome = applying.await()
+
+        assertThat(syncResult.syncedCount).isEqualTo(1)
+        assertThat(applyOutcome).isEqualTo(ConflictResolutionOutcome.UPDATED_FROM_REMOTE)
+        val rows = database.transactionDao().observeByWallet(walletId).first()
+        assertThat(rows).hasSize(1)
+        assertThat(rows.single().remoteId).isEqualTo("remote-$opId")
+        assertThat(rows.single().syncStatus).isEqualTo(SyncStatus.SYNCED.name)
+    }
+
+    @Test
+    fun `remote echo preserves local isInternalTransfer and transferGroupId`() = runTest {
+        val walletId = insertSharedWallet()
+        val opId = UUID.randomUUID().toString()
+        val txId = database.transactionDao().upsert(
+            TransactionEntity(
+                amountCents = 250_000_00L,
+                type = "EXPENSE",
+                category = "OTHER",
+                note = "Transfer out",
+                occurredAt = fixedTimeMs,
+                walletId = walletId,
+                createdAt = fixedTimeMs,
+                isInternalTransfer = true,
+                transferGroupId = "transfer-grp-1",
+                remoteId = "remote-transfer-1",
+                operationId = opId,
+                syncStatus = SyncStatus.SYNCED.name,
+                updatedAtEpochMs = fixedTimeMs,
+            ),
+        )
+        val processor = newProcessor(FakeRemoteGateway(isAvailable = true))
+
+        val echo = RemoteSharedTransactionDto(
+            id = "remote-transfer-1",
+            operationId = opId,
+            walletId = "wallet-uuid-1",
+            createdBy = "uid-1",
+            createdByName = "Thịnh",
+            type = "EXPENSE",
+            amountMinor = 250_000_00L,
+            categoryId = "OTHER",
+            note = "Transfer out",
+            occurredAt = "2025-10-15T12:00:00Z",
+            updatedAt = "2025-10-15T12:05:00Z",
+        )
+
+        val outcome = processor.applyRemoteTransaction(echo, walletId)
+
+        assertThat(outcome).isEqualTo(ConflictResolutionOutcome.UPDATED_FROM_REMOTE)
+        val local = database.transactionDao().getById(txId)!!
+        assertThat(local.isInternalTransfer).isTrue()
+        assertThat(local.transferGroupId).isEqualTo("transfer-grp-1")
     }
 
     private class FakeRemoteGateway(

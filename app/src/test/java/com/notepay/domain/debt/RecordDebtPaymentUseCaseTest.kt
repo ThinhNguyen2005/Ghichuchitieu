@@ -2,17 +2,20 @@ package com.notepay.domain.debt
 
 import com.google.common.truth.Truth.assertThat
 import com.notepay.domain.model.Category
-import com.notepay.domain.money.Money
-import com.notepay.domain.model.Transaction
-import com.notepay.domain.model.TransactionType
 import com.notepay.domain.model.Debt
 import com.notepay.domain.model.DebtPayment
 import com.notepay.domain.model.DebtType
+import com.notepay.domain.model.Transaction
+import com.notepay.domain.model.TransactionType
+import com.notepay.domain.money.Money
 import com.notepay.domain.repository.DebtRepository
+import com.notepay.domain.shared.SharedWalletPermissionDeniedException
 import com.notepay.domain.usecase.AddTransactionUseCase
 import com.notepay.domain.usecase.debt.RecordDebtPaymentUseCase
+import io.mockk.Runs
 import io.mockk.coEvery
 import io.mockk.coVerify
+import io.mockk.just
 import io.mockk.mockk
 import io.mockk.slot
 import kotlinx.coroutines.CancellationException
@@ -32,7 +35,7 @@ class RecordDebtPaymentUseCaseTest {
     private val useCase = RecordDebtPaymentUseCase(debtRepo, addTransactionUseCase, dispatcher)
 
     @Test
-    fun `repay lend debt with wallet sync creates income transaction`() = runTest(dispatcher) {
+    fun `repay lend debt with wallet sync creates income transaction atomically`() = runTest(dispatcher) {
         val debt = Debt(
             id = 10L,
             personName = "Minh Tri",
@@ -56,13 +59,19 @@ class RecordDebtPaymentUseCaseTest {
         )
 
         val txSlot = slot<Transaction>()
-        coEvery { addTransactionUseCase(capture(txSlot)) } returns Result.success(99L)
-        coEvery { debtRepo.recordPayment(any()) } returns 201L
+        var createdTxId: Long? = null
+        coEvery { addTransactionUseCase.invokeInTransaction(capture(txSlot)) } returns 99L
+        coEvery { addTransactionUseCase.afterTransactionCommitted(any()) } just Runs
+        coEvery { debtRepo.recordPaymentAtomically(payment, any()) } coAnswers {
+            createdTxId = secondArg<suspend () -> Long>().invoke()
+            201L
+        }
 
         val result = useCase(debt, payment, syncWithWallet = true, transactionNote = "Thu nợ từ Minh Tri (Tra dot 1)")
 
         assertThat(result.isSuccess).isTrue()
         assertThat(result.getOrNull()).isEqualTo(201L)
+        assertThat(createdTxId).isEqualTo(99L)
 
         val tx = txSlot.captured
         assertThat(tx.type).isEqualTo(TransactionType.INCOME)
@@ -70,13 +79,12 @@ class RecordDebtPaymentUseCaseTest {
         assertThat(tx.amount).isEqualTo(Money(400_000_00L))
         assertThat(tx.note).isEqualTo("Thu nợ từ Minh Tri (Tra dot 1)")
 
-        coVerify(exactly = 1) {
-            debtRepo.recordPayment(match { it.transactionId == 99L && it.amount == Money(400_000_00L) })
-        }
+        coVerify(exactly = 1) { debtRepo.recordPaymentAtomically(payment, any()) }
+        coVerify(exactly = 1) { addTransactionUseCase.afterTransactionCommitted(tx) }
     }
 
     @Test
-    fun `repay borrow debt with wallet sync creates expense transaction`() = runTest(dispatcher) {
+    fun `repay borrow debt with wallet sync creates expense transaction atomically`() = runTest(dispatcher) {
         val debt = Debt(
             id = 20L,
             personName = "Anh Hoang",
@@ -100,13 +108,18 @@ class RecordDebtPaymentUseCaseTest {
         )
 
         val txSlot = slot<Transaction>()
-        coEvery { addTransactionUseCase(capture(txSlot)) } returns Result.success(100L)
-        coEvery { debtRepo.recordPayment(any()) } returns 202L
+        coEvery { addTransactionUseCase.invokeInTransaction(capture(txSlot)) } returns 100L
+        coEvery { addTransactionUseCase.afterTransactionCommitted(any()) } just Runs
+        coEvery { debtRepo.recordPaymentAtomically(payment, any()) } coAnswers {
+            secondArg<suspend () -> Long>().invoke()
+            202L
+        }
 
         val result = useCase(debt, payment, syncWithWallet = true, transactionNote = "Trả nợ cho Anh Hoang (Tra nua tien)")
 
         assertThat(result.isSuccess).isTrue()
         assertThat(result.getOrNull()).isEqualTo(202L)
+        coVerify(exactly = 1) { addTransactionUseCase.afterTransactionCommitted(txSlot.captured) }
 
         val tx = txSlot.captured
         assertThat(tx.type).isEqualTo(TransactionType.EXPENSE)
@@ -145,9 +158,51 @@ class RecordDebtPaymentUseCaseTest {
 
         assertThat(result.isSuccess).isTrue()
         assertThat(result.getOrNull()).isEqualTo(203L)
-        coVerify(exactly = 0) { addTransactionUseCase(any()) }
+        coVerify(exactly = 0) { debtRepo.recordPaymentAtomically(any(), any()) }
+        coVerify(exactly = 0) { addTransactionUseCase.invokeInTransaction(any()) }
+        coVerify(exactly = 0) { addTransactionUseCase.afterTransactionCommitted(any()) }
         coVerify(exactly = 1) { debtRepo.recordPayment(payment) }
     }
+
+    @Test
+    fun `propagates failure when invokeInTransaction throws instead of recording unlinked payment`() =
+        runTest(dispatcher) {
+            val debt = Debt(
+                id = 50L,
+                personName = "Viewer Shared",
+                phoneNumber = null,
+                type = DebtType.BORROW,
+                originalAmount = Money(500_000_00L),
+                walletId = 5L,
+                createdAt = Clock.System.now(),
+                dueDate = null,
+                note = "",
+                isSettled = false,
+            )
+
+            val payment = DebtPayment(
+                id = 0L,
+                debtId = 50L,
+                amount = Money(250_000_00L),
+                walletId = 5L,
+                paidAt = Clock.System.now(),
+                note = "Tra no",
+            )
+
+            coEvery { addTransactionUseCase.invokeInTransaction(any()) } throws
+                SharedWalletPermissionDeniedException("viewer cannot add")
+            coEvery { debtRepo.recordPaymentAtomically(payment, any()) } coAnswers {
+                secondArg<suspend () -> Long>().invoke()
+                205L
+            }
+
+            val result = useCase(debt, payment, syncWithWallet = true, transactionNote = "Trả nợ")
+
+            assertThat(result.isFailure).isTrue()
+            assertThat(result.exceptionOrNull()).isInstanceOf(SharedWalletPermissionDeniedException::class.java)
+            coVerify(exactly = 0) { debtRepo.recordPayment(any()) }
+            coVerify(exactly = 0) { addTransactionUseCase.afterTransactionCommitted(any()) }
+        }
 
     @Test
     fun `preserves CancellationException`() = runTest(dispatcher) {

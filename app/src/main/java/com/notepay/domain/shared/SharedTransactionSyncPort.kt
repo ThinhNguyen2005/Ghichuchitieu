@@ -34,4 +34,10 @@ interface SharedTransactionSyncPort {
         txId: Long,
         nowEpochMs: Long = System.currentTimeMillis(),
     ): Boolean
+
+    suspend fun deleteSharedTransactionInTransaction(
+        wallet: Wallet,
+        txId: Long,
+        nowEpochMs: Long = System.currentTimeMillis(),
+    ): Boolean
 }

@@ -31,9 +31,8 @@ class RecordDebtPaymentUseCase @Inject constructor(
         transactionNote: String = "",
     ): Result<Long> = try {
         withContext(ioDispatcher) {
-            var createdTxId: Long? = null
-
-            if (syncWithWallet && payment.walletId != null && payment.walletId > 0L) {
+            val walletId = payment.walletId?.takeIf { syncWithWallet && it > 0L }
+            if (walletId != null) {
                 val isLend = debt.type == DebtType.LEND
                 val txType = if (isLend) TransactionType.INCOME else TransactionType.EXPENSE
                 val category = if (isLend) Category.INCOME_OTHER else Category.BILL
@@ -45,21 +44,17 @@ class RecordDebtPaymentUseCase @Inject constructor(
                     category = category,
                     note = transactionNote,
                     occurredAt = payment.paidAt,
-                    walletId = payment.walletId,
+                    walletId = walletId,
                     createdAt = Clock.System.now(),
                 )
-                val txResult = addTransactionUseCase(transaction)
-                createdTxId = txResult.getOrNull()
-            }
-
-            val paymentToSave = if (createdTxId != null) {
-                payment.copy(transactionId = createdTxId)
+                val paymentId = debtRepository.recordPaymentAtomically(payment) {
+                    addTransactionUseCase.invokeInTransaction(transaction)
+                }
+                addTransactionUseCase.afterTransactionCommitted(transaction)
+                Result.success(paymentId)
             } else {
-                payment
+                Result.success(debtRepository.recordPayment(payment))
             }
-
-            val paymentId = debtRepository.recordPayment(paymentToSave)
-            Result.success(paymentId)
         }
     } catch (cancellation: CancellationException) {
         throw cancellation

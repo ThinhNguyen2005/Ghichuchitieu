@@ -1,14 +1,20 @@
 package com.notepay.data.repository
 
-import com.notepay.data.local.dao.DebtDao
-import com.notepay.data.local.dao.TransactionDao
+import android.content.Context
+import androidx.room.withTransaction
+import com.notepay.core.platform.widget.WidgetUpdateHelper
+import com.notepay.data.local.NotePayDatabase
 import com.notepay.data.mapper.DebtMapper
+import com.notepay.data.mapper.WalletMapper
 import com.notepay.di.IoDispatcher
 import com.notepay.domain.model.Debt
 import com.notepay.domain.model.DebtPayment
 import com.notepay.domain.model.DebtType
 import com.notepay.domain.model.DebtWithHistory
 import com.notepay.domain.repository.DebtRepository
+import com.notepay.domain.shared.SharedTransactionSyncPort
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOn
@@ -17,11 +23,17 @@ import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
 class DebtRepositoryImpl @Inject constructor(
-    private val dao: DebtDao,
-    private val transactionDao: TransactionDao,
+    private val database: NotePayDatabase,
     private val mapper: DebtMapper,
+    private val walletMapper: WalletMapper,
+    private val sharedTransactionSyncPort: SharedTransactionSyncPort,
+    @param:ApplicationContext private val context: Context,
     @param:IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) : DebtRepository {
+
+    private val dao get() = database.debtDao()
+    private val transactionDao get() = database.transactionDao()
+    private val walletDao get() = database.walletDao()
 
     override fun observeAll(): Flow<List<DebtWithHistory>> =
         dao.observeAllWithPayments()
@@ -43,60 +55,74 @@ class DebtRepositoryImpl @Inject constructor(
     }
 
     override suspend fun upsertDebt(debt: Debt): Long = withContext(ioDispatcher) {
-        val entity = mapper.toEntityDebt(debt)
-        if (entity.id == 0L) {
-            dao.insertDebt(entity)
-        } else {
-            dao.updateDebt(entity)
-            entity.id
+        upsertDebtInTx(debt)
+    }
+
+    override suspend fun createDebtAtomically(
+        debt: Debt,
+        beforeCommit: suspend () -> Unit,
+    ): Long = withContext(ioDispatcher) {
+        database.withTransaction {
+            beforeCommit()
+            upsertDebtInTx(debt)
         }
     }
 
     override suspend fun deleteDebt(id: Long) = withContext(ioDispatcher) {
-        // Dọn dẹp toàn bộ các giao dịch ví liên kết với các khoản trả nợ của nợ này
-        val payments = dao.getPaymentsByDebtId(id)
-        payments.forEach { payment ->
-            payment.transactionId?.let { txId ->
-                transactionDao.delete(txId)
+        val outcome = database.withTransaction {
+            var anyDeleted = false
+            var anyShared = false
+            val payments = dao.getPaymentsByDebtId(id)
+            payments.forEach { payment ->
+                payment.transactionId?.let { txId ->
+                    val txOutcome = deleteLinkedTransactionInTx(txId)
+                    anyDeleted = anyDeleted || txOutcome.deleted
+                    anyShared = anyShared || txOutcome.shared
+                }
             }
+            dao.deleteDebtById(id)
+            DeleteTxOutcome(deleted = anyDeleted, shared = anyShared)
         }
-        dao.deleteDebtById(id)
+        afterLinkedTransactionDeleted(outcome)
     }
 
     override suspend fun recordPayment(payment: DebtPayment): Long = withContext(ioDispatcher) {
-        val entity = mapper.toEntityPayment(payment)
-        val paymentId = dao.insertPayment(entity)
-
-        // Sau khi thêm khoản trả nợ, tự động kiểm tra xem tổng trả đã >= số tiền ban đầu chưa
-        val debtWithPayments = dao.getWithPaymentsById(payment.debtId)
-        if (debtWithPayments != null) {
-            val totalPaidCents = debtWithPayments.payments.sumOf { it.amountCents }
-            val originalCents = debtWithPayments.debt.originalAmountCents
-            if (totalPaidCents >= originalCents && !debtWithPayments.debt.isSettled) {
-                dao.updateDebt(debtWithPayments.debt.copy(isSettled = true))
-            }
+        database.withTransaction {
+            recordPaymentInTx(payment)
         }
-        paymentId
+    }
+
+    override suspend fun recordPaymentAtomically(
+        payment: DebtPayment,
+        createLinkedTransaction: suspend () -> Long,
+    ): Long = withContext(ioDispatcher) {
+        database.withTransaction {
+            val txId = createLinkedTransaction()
+            recordPaymentInTx(payment.copy(transactionId = txId))
+        }
     }
 
     override suspend fun deletePayment(id: Long) = withContext(ioDispatcher) {
-        val payment = dao.getPaymentById(id) ?: return@withContext
-        // 1. Nếu có giao dịch ví tương ứng, xóa giao dịch ví để hoàn tiền chính xác
-        payment.transactionId?.let { txId ->
-            transactionDao.delete(txId)
-        }
-        // 2. Xóa bản ghi thanh toán
-        dao.deletePaymentById(id)
-
-        // 3. Tự động kiểm tra lại tổng tiền đã trả: nếu bị hụt dưới nợ gốc, bỏ cờ isSettled
-        val debtWithPayments = dao.getWithPaymentsById(payment.debtId)
-        if (debtWithPayments != null) {
-            val totalPaidCents = debtWithPayments.payments.sumOf { it.amountCents }
-            val originalCents = debtWithPayments.debt.originalAmountCents
-            if (totalPaidCents < originalCents && debtWithPayments.debt.isSettled) {
-                dao.updateDebt(debtWithPayments.debt.copy(isSettled = false))
+        val outcome = database.withTransaction {
+            val payment = dao.getPaymentById(id) ?: return@withTransaction DeleteTxOutcome(
+                deleted = false,
+                shared = false,
+            )
+            val txOutcome = payment.transactionId?.let { txId ->
+                deleteLinkedTransactionInTx(txId)
+            } ?: DeleteTxOutcome(deleted = false, shared = false)
+            dao.deletePaymentById(id)
+            val debtWithPayments = dao.getWithPaymentsById(payment.debtId)
+            if (debtWithPayments != null) {
+                val totalPaidCents = debtWithPayments.payments.sumOf { it.amountCents }
+                val originalCents = debtWithPayments.debt.originalAmountCents
+                if (totalPaidCents < originalCents && debtWithPayments.debt.isSettled) {
+                    dao.updateDebt(debtWithPayments.debt.copy(isSettled = false))
+                }
             }
+            txOutcome
         }
+        afterLinkedTransactionDeleted(outcome)
     }
 
     override suspend fun markSettled(debtId: Long, isSettled: Boolean) = withContext(ioDispatcher) {
@@ -108,4 +134,70 @@ class DebtRepositoryImpl @Inject constructor(
         withContext(ioDispatcher) {
             dao.getDebtsDueInRange(startMillis, endMillis).map(mapper::toDomainDebt)
         }
+
+    private suspend fun upsertDebtInTx(debt: Debt): Long {
+        val entity = mapper.toEntityDebt(debt)
+        return if (entity.id == 0L) {
+            dao.insertDebt(entity)
+        } else {
+            dao.updateDebt(entity)
+            entity.id
+        }
+    }
+
+    private suspend fun recordPaymentInTx(payment: DebtPayment): Long {
+        val entity = mapper.toEntityPayment(payment)
+        val paymentId = dao.insertPayment(entity)
+        val debtWithPayments = dao.getWithPaymentsById(payment.debtId)
+        if (debtWithPayments != null) {
+            val totalPaidCents = debtWithPayments.payments.sumOf { it.amountCents }
+            val originalCents = debtWithPayments.debt.originalAmountCents
+            if (totalPaidCents >= originalCents && !debtWithPayments.debt.isSettled) {
+                dao.updateDebt(debtWithPayments.debt.copy(isSettled = true))
+            }
+        }
+        return paymentId
+    }
+
+    private suspend fun deleteLinkedTransactionInTx(txId: Long): DeleteTxOutcome {
+        val txEntity = transactionDao.getById(txId) ?: return DeleteTxOutcome(
+            deleted = false,
+            shared = false,
+        )
+        val walletEntity = walletDao.getById(txEntity.walletId)
+        return if (walletEntity?.isShared == true) {
+            sharedTransactionSyncPort.deleteSharedTransactionInTransaction(
+                wallet = walletMapper.toDomain(walletEntity),
+                txId = txId,
+            )
+            DeleteTxOutcome(deleted = true, shared = true)
+        } else {
+            transactionDao.delete(txId)
+            DeleteTxOutcome(deleted = true, shared = false)
+        }
+    }
+
+    private fun afterLinkedTransactionDeleted(outcome: DeleteTxOutcome) {
+        if (outcome.shared) {
+            sharedTransactionSyncPort.scheduleSync()
+        }
+        if (outcome.deleted) {
+            notifyWidgetsSafely()
+        }
+    }
+
+    private fun notifyWidgetsSafely() {
+        try {
+            WidgetUpdateHelper.notifyWidgetsDataChanged(context)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Database commit succeeded; widget refresh failure must not fail the caller.
+        }
+    }
+
+    private data class DeleteTxOutcome(
+        val deleted: Boolean,
+        val shared: Boolean,
+    )
 }
