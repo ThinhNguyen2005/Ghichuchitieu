@@ -12,13 +12,14 @@ object TransactionDateHeaderFormatter {
         yesterdayFormat: String,
         otherFormat: String,
         dayOfWeek: String,
+        monthLabel: String? = null,
     ): String {
         val day = target.day
-        val month = target.month.number
+        val monthArg: Any = monthLabel ?: target.month.number
         return when (target.toEpochDays() - today.toEpochDays()) {
-            0L -> todayFormat.format(day, month)
-            -1L -> yesterdayFormat.format(day, month)
-            else -> otherFormat.format(dayOfWeek, day, month)
+            0L -> todayFormat.format(day, monthArg)
+            -1L -> yesterdayFormat.format(day, monthArg)
+            else -> otherFormat.format(dayOfWeek, day, monthArg)
         }
     }
 }

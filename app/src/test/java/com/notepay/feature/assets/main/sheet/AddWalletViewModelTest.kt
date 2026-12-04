@@ -235,4 +235,78 @@ class AddWalletViewModelTest {
             )
         }
     }
+
+    @Test
+    fun `creating and editing USD wallet preserves decimal cents and resanitizes when switching to VND`() = runTest {
+        coEvery { walletRepository.observeAll() } returns flowOf(emptyList())
+        coEvery { vietQrBankRepository.getBanks() } returns emptyList()
+        coEvery { walletRepository.upsert(any()) } returns 5L
+        every { context.getString(R.string.wallet_created) } returns "Wallet created"
+
+        val createVm = AddWalletViewModel(
+            walletRepository = walletRepository,
+            transactionRepository = transactionRepository,
+            savedStateHandle = SavedStateHandle(),
+            vietQrBankRepository = vietQrBankRepository,
+            context = context,
+        )
+        advanceUntilIdle()
+
+        createVm.onNameChanged("USD Travel")
+        createVm.onCurrencyChanged("USD")
+        createVm.onInitialBalanceChanged("100.50")
+        createVm.onHasBudgetLimitChanged(true)
+        createVm.onBudgetPeriodChanged(BudgetPeriod.DAILY)
+        createVm.onBudgetLimitChanged("50.25")
+        createVm.onNatureChanged(AccountNature.LIABILITY)
+        createVm.onWalletTypeChanged(WalletType.CREDIT_CARD)
+        createVm.onCreditLimitChanged("1000.50")
+        createVm.onPurposeChanged(WalletPurpose.SAVINGS_GOAL)
+        createVm.onTargetAmountChanged("250.75")
+        createVm.save()
+        advanceUntilIdle()
+
+        coVerify {
+            walletRepository.upsert(
+                match { wallet ->
+                    wallet.currencyCode == "USD" &&
+                        wallet.initialBalance == Money(10_050L) &&
+                        wallet.budgetLimit == Money(5_025L * 30L) &&
+                        wallet.creditLimit == Money(100_050L) &&
+                        wallet.targetAmount == Money(25_075L)
+                },
+            )
+        }
+
+        createVm.onCurrencyChanged("VND")
+        assertThat(createVm.state.value.initialBalanceInput).isEqualTo("100")
+
+        val usdWallet = Wallet(
+            id = 55L,
+            name = "USD Cash",
+            initialBalance = Money(10_050L),
+            iconKey = "cash",
+            colorKey = "primary",
+            currencyCode = "USD",
+            budgetLimit = Money(5_025L),
+            targetAmount = Money(25_075L),
+            purpose = WalletPurpose.SAVINGS_GOAL,
+        )
+        coEvery { walletRepository.getById(55L) } returns usdWallet
+        coEvery { walletRepository.observeAll() } returns flowOf(listOf(usdWallet))
+        coEvery { transactionRepository.observeWalletStats(any(), any()) } returns flowOf(emptyList())
+
+        val editVm = AddWalletViewModel(
+            walletRepository = walletRepository,
+            transactionRepository = transactionRepository,
+            savedStateHandle = SavedStateHandle(mapOf("id" to 55L)),
+            vietQrBankRepository = vietQrBankRepository,
+            context = context,
+        )
+        advanceUntilIdle()
+
+        assertThat(editVm.state.value.initialBalanceInput).isEqualTo("100.50")
+        assertThat(editVm.state.value.budgetLimitInput).isEqualTo("50.25")
+        assertThat(editVm.state.value.targetAmountInput).isEqualTo("250.75")
+    }
 }

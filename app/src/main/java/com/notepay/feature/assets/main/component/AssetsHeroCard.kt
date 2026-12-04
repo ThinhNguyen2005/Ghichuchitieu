@@ -37,6 +37,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLocale
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
@@ -46,6 +47,7 @@ import androidx.compose.ui.unit.dp
 import com.notepay.R
 import com.notepay.core.designsystem.component.effect.iosCardShadow
 import com.notepay.core.designsystem.formatter.MoneyFormatter
+import com.notepay.core.designsystem.formatter.PresentationDateFormatter
 import com.notepay.core.designsystem.theme.AppTheme
 import com.notepay.core.designsystem.theme.HomeHeroCardDarkBottom
 import com.notepay.core.designsystem.theme.HomeHeroCardDarkRim
@@ -136,7 +138,7 @@ internal fun AssetsInkHeroCard(
 
                     Spacer(modifier = Modifier.width(AppTheme.dimensions.spaceSmall))
 
-                    if (changePercentage != null && changePercentage != 0f) {
+                    if (changePercentage != null && abs(changePercentage) >= 0.05f) {
                         val isPositive = changePercentage >= 0f
                         val absChange = abs(changePercentage)
                         val trendColor = if (isPositive) colors.success else colors.error
@@ -260,10 +262,10 @@ internal fun AssetsInkHeroCard(
                     PortfolioKpiTile(
                         label = stringResource(R.string.assets_total_assets_label),
                         amountText = MoneyFormatter.format(totalAssetsVnd),
-                        countText = stringResource(
-                            R.string.assets_wallets_count_format,
+                        countText = pluralStringResource(
+                            R.plurals.assets_wallets_count,
                             assetCount,
-                            stringResource(R.string.wallet_fallback),
+                            assetCount,
                         ),
                         accentColor = colors.success,
                         containerAlpha = assetsTintAlpha,
@@ -272,10 +274,10 @@ internal fun AssetsInkHeroCard(
                     PortfolioKpiTile(
                         label = stringResource(R.string.assets_total_liabilities_label),
                         amountText = MoneyFormatter.format(totalLiabilitiesVnd),
-                        countText = stringResource(
-                            R.string.assets_wallets_count_format,
+                        countText = pluralStringResource(
+                            R.plurals.assets_liabilities_count,
                             liabilityCount,
-                            stringResource(R.string.wallet_type_loan),
+                            liabilityCount,
                         ),
                         accentColor = colors.error,
                         containerAlpha = liabilitiesTintAlpha,
@@ -290,10 +292,10 @@ internal fun AssetsInkHeroCard(
                     PortfolioKpiTile(
                         label = stringResource(R.string.assets_total_assets_label),
                         amountText = MoneyFormatter.format(totalAssetsVnd),
-                        countText = stringResource(
-                            R.string.assets_wallets_count_format,
+                        countText = pluralStringResource(
+                            R.plurals.assets_wallets_count,
                             assetCount,
-                            stringResource(R.string.wallet_fallback),
+                            assetCount,
                         ),
                         accentColor = colors.success,
                         containerAlpha = assetsTintAlpha,
@@ -302,10 +304,10 @@ internal fun AssetsInkHeroCard(
                     PortfolioKpiTile(
                         label = stringResource(R.string.assets_total_liabilities_label),
                         amountText = MoneyFormatter.format(totalLiabilitiesVnd),
-                        countText = stringResource(
-                            R.string.assets_wallets_count_format,
+                        countText = pluralStringResource(
+                            R.plurals.assets_liabilities_count,
                             liabilityCount,
-                            stringResource(R.string.wallet_type_loan),
+                            liabilityCount,
                         ),
                         accentColor = colors.error,
                         containerAlpha = liabilitiesTintAlpha,
@@ -326,10 +328,13 @@ internal fun AssetsInkHeroCard(
                         tint = colors.textSecondary,
                         modifier = Modifier.size(13.dp),
                     )
+                    val formattedRateDate = remember(ratesLastUpdated) {
+                        PresentationDateFormatter.formatExchangeRateTimestamp(ratesLastUpdated)
+                    }
                     Text(
                         text = stringResource(
                             R.string.assets_rates_updated_format,
-                            ratesLastUpdated ?: stringResource(R.string.assets_rate_today),
+                            formattedRateDate ?: stringResource(R.string.assets_rate_today),
                         ),
                         style = AppTheme.typography.bodySmall,
                         color = colors.textSecondary,

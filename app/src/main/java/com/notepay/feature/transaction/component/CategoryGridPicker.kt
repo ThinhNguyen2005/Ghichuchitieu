@@ -609,7 +609,8 @@ private fun CategoryGridCell(
             ),
             color = if (isSelected) AppTheme.colors.textPrimary else AppTheme.colors.textSecondary,
             textAlign = TextAlign.Center,
-            maxLines = 2,
+            maxLines = 1,
+            softWrap = false,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.fillMaxWidth(),
         )

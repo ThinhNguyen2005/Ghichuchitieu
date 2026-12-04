@@ -130,18 +130,6 @@ fun CategoryManagementScreen(
                 },
             )
         },
-        floatingActionButton = {
-            FloatingActionButton(
-                onClick = { isAddingCategory = true },
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary,
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Add,
-                    contentDescription = stringResource(R.string.category_dialog_add_title),
-                )
-            }
-        },
         modifier = modifier.fillMaxSize(),
     ) { paddingValues ->
         Column(

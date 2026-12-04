@@ -53,6 +53,7 @@ class TransactionListViewModel internal constructor(
     private val appSettingsDataStore: AppSettingsDataStore? = null,
     private val sharedWalletRepository: SharedWalletRepository? = null,
     private val getString: (Int) -> String,
+    private val getStringArray: (Int) -> Array<String> = { emptyArray() },
 ) : ViewModel() {
 
     @Suppress("LongParameterList")
@@ -77,6 +78,7 @@ class TransactionListViewModel internal constructor(
         appSettingsDataStore = appSettingsDataStore,
         sharedWalletRepository = sharedWalletRepository,
         getString = context::getString,
+        getStringArray = { resId -> context.resources.getStringArray(resId) },
     )
 
     val hapticFeedbackEnabled: StateFlow<Boolean> = appSettingsDataStore?.hapticFeedbackEnabled?.stateIn(
@@ -119,7 +121,7 @@ class TransactionListViewModel internal constructor(
         // Group by date
         val tz = TimeZone.currentSystemDefault()
         val today = Clock.System.now().toLocalDateTime(tz).date
-        val dayGroups = groupTransactionsByDay(filtered, tz, today, getString)
+        val dayGroups = groupTransactionsByDay(filtered, tz, today, getString, getStringArray)
         val transactionsByDate = filtered.groupBy { tx ->
             tx.occurredAt.toLocalDateTime(tz).date
         }
@@ -396,6 +398,7 @@ private fun groupTransactionsByDay(
     tz: TimeZone,
     today: LocalDate,
     getString: (Int) -> String,
+    getStringArray: (Int) -> Array<String>,
 ): List<TransactionDayGroup> {
     val grouped = transactions
         .sortedByDescending { it.occurredAt }
@@ -421,13 +424,21 @@ private fun groupTransactionsByDay(
             DayOfWeek.SUNDAY -> getString(R.string.day_sunday)
         }
 
+        val todayFormat = getString(R.string.date_today_format)
+        val monthLabel = getStringArray(R.array.months_short).getOrNull(date.month.number - 1)
+            ?: if (todayFormat.contains("%2\$s") || todayFormat.contains("%s")) {
+                date.month.number.toString()
+            } else {
+                null
+            }
         val headerText = TransactionDateHeaderFormatter.format(
             target = date,
             today = today,
-            todayFormat = getString(R.string.date_today_format),
+            todayFormat = todayFormat,
             yesterdayFormat = getString(R.string.date_yesterday_format),
             otherFormat = getString(R.string.date_other_format),
             dayOfWeek = dayOfWeekStr,
+            monthLabel = monthLabel,
         )
 
         TransactionDayGroup(

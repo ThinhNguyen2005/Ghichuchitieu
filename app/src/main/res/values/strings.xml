@@ -98,6 +98,20 @@
     <string name="date_today_prefix">Hôm nay, </string>
     <string name="date_yesterday_prefix">Hôm qua, </string>
     <string name="date_month_suffix">Th%1$d</string>
+    <string-array name="months_short">
+        <item>Th1</item>
+        <item>Th2</item>
+        <item>Th3</item>
+        <item>Th4</item>
+        <item>Th5</item>
+        <item>Th6</item>
+        <item>Th7</item>
+        <item>Th8</item>
+        <item>Th9</item>
+        <item>Th10</item>
+        <item>Th11</item>
+        <item>Th12</item>
+    </string-array>
 
     <!-- Number-to-words helper -->
     <string name="number_words_zero">Không</string>
@@ -183,8 +197,8 @@
     <string name="action_search">Tìm kiếm</string>
     <string name="cd_switch_to_list">Chuyển sang danh sách</string>
     <string name="cd_switch_to_calendar">Chuyển sang lịch</string>
-    <string name="date_today_format">Hôm nay, %1$d Th%2$d</string>
-    <string name="date_yesterday_format">Hôm qua, %1$d Th%2$d</string>
+    <string name="date_today_format">Hôm nay, %1$d %2$s</string>
+    <string name="date_yesterday_format">Hôm qua, %1$d %2$s</string>
     <string name="day_monday">Thứ 2</string>
     <string name="day_tuesday">Thứ 3</string>
     <string name="day_wednesday">Thứ 4</string>
@@ -192,7 +206,7 @@
     <string name="day_friday">Thứ 6</string>
     <string name="day_saturday">Thứ 7</string>
     <string name="day_sunday">Chủ nhật</string>
-    <string name="date_other_format">%1$s, %2$d Th%3$d</string>
+    <string name="date_other_format">%1$s, %2$d %3$s</string>
     <string name="cd_clear_search">Xóa tìm kiếm</string>
     <string name="date_today">Hôm nay</string>
     <plurals name="date_days_remaining">
@@ -525,7 +539,7 @@ Bạn có muốn thêm vào danh sách hóa đơn định kỳ để NotePay t�
     <string name="billsplit_collect_debt_format">Thu tiền nợ từ %1$s</string>
     <string name="billsplit_total_debt_format">Tổng dư nợ: %1$s</string>
     <string name="billsplit_cash_payment">Nhận bằng Tiền mặt</string>
-    <string name="billsplit_cash_payment_desc">Giảm trực tiếp chi tiêu gốc, không đối soát giao dịch.</string>
+    <string name="billsplit_cash_payment_desc">Đánh dấu đã thu tiền mặt, không liên kết giao dịch ngân hàng.</string>
     <string name="billsplit_transfer_payment_desc">Đối soát và tự động liên kết với biến động số dư từ ngân hàng.</string>
     <string name="billsplit_choose_matching_transaction">Chọn giao dịch ngân hàng khớp đối soát:</string>
     <string name="billsplit_no_recent_income">Không tìm thấy giao dịch thu nhập gần đây</string>
@@ -828,7 +842,7 @@ Bạn có muốn thêm vào danh sách hóa đơn định kỳ để NotePay t�
     <string name="utilities_backup_restore_title">Sao lưu &amp; Phục hồi</string>
     <string name="utilities_backup_restore_subtitle">Đồng bộ hoặc khôi phục dữ liệu</string>
     <string name="utilities_app_info_title">Thông tin ứng dụng</string>
-    <string name="utilities_app_info_subtitle">NotePay v1.0.0</string>
+    <string name="utilities_app_info_subtitle">NotePay v%1$s</string>
 
     <!-- Currency settings screen -->
     <string name="currency_settings_title">Tiền tệ &amp; Định dạng</string>
@@ -1054,16 +1068,21 @@ Bạn có muốn thêm vào danh sách hóa đơn định kỳ để NotePay t�
     <string name="debt_tx_note_repay_borrow">Trả nợ cho %1$s</string>
     <string name="debt_tx_note_repay_borrow_with_note">Trả nợ cho %1$s (%2$s)</string>
     <string name="day_detail_date_format">%1$s, %2$02d/%3$02d/%4$d</string>
-    <string name="extracted_string">!</string>
-    <string name="ui_0">0</string>
-    <string name="ui_debt_reminder">debt_reminder</string>
-    <string name="ui_50">50%</string>
+    <string name="calendar_upcoming_subscription_badge">!</string>
+    <string name="transfer_amount_placeholder">0</string>
+    <string name="debt_reminder_share_title">Nhắc thanh toán</string>
+    <string name="debt_chip_half_percent">50%</string>
     <string name="percent_change_positive">+%1$s%%</string>
     <string name="percent_change_negative">-%1$s%%</string>
     <string name="amount_positive_format">+%1$s</string>
     <string name="amount_negative_format">-%1$s</string>
     <string name="percent_format">%1$d%%</string>
-    <string name="assets_wallets_count_format">%1$d %2$s</string>
+    <plurals name="assets_wallets_count">
+        <item quantity="other">%1$d ví</item>
+    </plurals>
+    <plurals name="assets_liabilities_count">
+        <item quantity="other">%1$d khoản vay</item>
+    </plurals>
     <string name="ui_version_appinfo">Phiên bản %1$s</string>
     <string name="ui_samplepositive">+%1$s</string>
     <string name="ui_samplenegative">-%1$s</string>

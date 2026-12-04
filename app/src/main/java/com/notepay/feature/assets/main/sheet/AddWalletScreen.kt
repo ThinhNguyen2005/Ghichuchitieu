@@ -165,6 +165,7 @@ fun AddWalletScreen(
                 onBudgetPeriodChanged = viewModel::onBudgetPeriodChanged,
                 budgetLimitInput = state.budgetLimitInput,
                 onBudgetLimitChanged = viewModel::onBudgetLimitChanged,
+                currencyCode = state.currencyCode,
                 currencyTransformation = currencyTransformation,
             )
 

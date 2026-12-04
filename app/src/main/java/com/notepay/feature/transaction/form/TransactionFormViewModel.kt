@@ -305,7 +305,18 @@ class TransactionFormViewModel @Inject constructor(
         if (amountVnd <= 0L) return
         val currentState = _state.value
         if (currentState.isEditMode && currentState.isAutoCapture) return
-        commitCalcState(CalculatorState(currentOperand = amountVnd.toString()))
+        val currentCalc = currentState.calcState
+        val nextCalc = if (currentCalc.leftOperand != null && currentCalc.pendingOperator != null) {
+            currentCalc.copy(
+                currentOperand = amountVnd.toString(),
+                awaitingRightOperand = false,
+                justEvaluated = false,
+                error = null,
+            )
+        } else {
+            CalculatorState(currentOperand = amountVnd.toString())
+        }
+        commitCalcState(nextCalc)
     }
 
     private fun commitCalcState(calc: CalculatorState) {

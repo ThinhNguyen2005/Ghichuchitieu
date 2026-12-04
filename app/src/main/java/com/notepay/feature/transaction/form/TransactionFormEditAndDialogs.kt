@@ -66,12 +66,17 @@ internal fun EditModeFormContent(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 8.dp)
             .imePadding()
             .navigationBarsPadding(),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
         Surface(
             shape = AppTheme.shapes.corner28,
             color = Color.Transparent,
@@ -171,8 +176,7 @@ internal fun EditModeFormContent(
                 onClick = { onEvent(TransactionFormUiEvent.SetNoteSheetVisible(true)) },
             )
         }
-
-        Spacer(modifier = Modifier.height(4.dp))
+        }
 
         TransactionCustomKeypad(
             dateLabel = dateLabel,
@@ -181,7 +185,9 @@ internal fun EditModeFormContent(
             isSaving = state.isSaving,
             activeOperator = state.activePendingOperator,
             isAmountLocked = state.isAutoCapture,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
             onKey = { key ->
                 when (key) {
                     CalcKey.Date -> onEvent(TransactionFormUiEvent.SetDatePickerVisible(true))

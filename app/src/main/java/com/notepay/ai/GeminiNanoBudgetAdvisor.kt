@@ -12,6 +12,8 @@ import com.notepay.domain.analytics.BudgetAdvisorInput
 import com.notepay.domain.analytics.BudgetAdvisorResult
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.text.NumberFormat
 import java.util.Locale
 import javax.inject.Inject
@@ -24,34 +26,36 @@ class GeminiNanoBudgetAdvisor @Inject constructor(
     private val model by lazy { Generation.getClient() }
 
     /** Safe preflight for zero-config UI. Unsupported devices simply use statistical analysis. */
-    suspend fun isGeminiNanoAvailable(): Boolean = try {
-        model.checkStatus() == FeatureStatus.AVAILABLE
-    } catch (cancelled: CancellationException) {
-        throw cancelled
-    } catch (_: Throwable) {
-        false
+    suspend fun isGeminiNanoAvailable(): Boolean = withContext(Dispatchers.IO) {
+        try {
+            model.checkStatus() == FeatureStatus.AVAILABLE
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     /**
      * Chỉ gọi từ thao tác chủ động trên UI vì Prompt API không cho inference ở background.
      * Nếu máy không hỗ trợ, dữ liệu vẫn được phân tích bằng mô hình thống kê local.
      */
-    suspend fun generate(input: BudgetAdvisorInput): BudgetAdvisorResult {
-        return try {
+    suspend fun generate(input: BudgetAdvisorInput): BudgetAdvisorResult = withContext(Dispatchers.IO) {
+        try {
             when (model.checkStatus()) {
-                FeatureStatus.UNAVAILABLE -> return fallback(
+                FeatureStatus.UNAVAILABLE -> return@withContext fallback(
                     input,
                     context.getString(R.string.ai_gemini_unavailable),
                 )
                 FeatureStatus.DOWNLOADABLE -> model.download().collect { status ->
                     if (status is DownloadStatus.DownloadFailed) throw status.e
                 }
-                FeatureStatus.DOWNLOADING -> return fallback(
+                FeatureStatus.DOWNLOADING -> return@withContext fallback(
                     input,
                     context.getString(R.string.ai_gemini_downloading),
                 )
                 FeatureStatus.AVAILABLE -> Unit
-                else -> return fallback(
+                else -> return@withContext fallback(
                     input,
                     context.getString(R.string.ai_gemini_unknown_status),
                 )
@@ -66,7 +70,7 @@ class GeminiNanoBudgetAdvisor @Inject constructor(
             }
             val raw = model.generateContent(request).candidates.firstOrNull()?.text.orEmpty()
             val parsed = AdvisorResponseParser.parse(raw)
-                ?: return fallback(input, context.getString(R.string.ai_gemini_invalid_response))
+                ?: return@withContext fallback(input, context.getString(R.string.ai_gemini_invalid_response))
             BudgetAdvisorResult(
                 title = parsed.title,
                 content = "${parsed.observation} ${parsed.action}",

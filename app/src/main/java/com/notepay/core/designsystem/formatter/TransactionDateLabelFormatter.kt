@@ -9,6 +9,7 @@ object TransactionDateLabelFormatter {
         todayPrefix: String,
         yesterdayPrefix: String,
         monthSuffixFormat: String,
+        monthNames: Array<String>? = null,
     ): String {
         val prefix = when (today.toEpochDays() - target.toEpochDays()) {
             0L -> todayPrefix
@@ -20,6 +21,9 @@ object TransactionDateLabelFormatter {
         } else {
             prefix
         }
-        return "$normalizedPrefix${target.day} ${monthSuffixFormat.format(target.month.ordinal + 1)}"
+        val monthIndex = target.month.ordinal
+        val monthLabel = monthNames?.getOrNull(monthIndex)
+            ?: monthSuffixFormat.format(monthIndex + 1)
+        return "$normalizedPrefix${target.day} $monthLabel"
     }
 }

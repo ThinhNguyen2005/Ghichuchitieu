@@ -96,6 +96,7 @@ import com.notepay.core.navigation.NotePayStaggeredEntrance
 import com.notepay.core.navigation.rememberMainTabBottomClearance
 import com.notepay.core.navigation.shakeOnError
 import com.notepay.domain.model.CurrencyConverter
+import com.notepay.domain.money.CurrencyAmountParser
 import com.notepay.feature.assets.export.ExportReportBottomSheet
 import com.notepay.feature.assets.main.component.AssetsInkHeroCard
 import com.notepay.feature.assets.main.component.WalletAssetCard
@@ -715,11 +716,12 @@ private fun AdjustBalanceBottomSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val currencyTransformation = remember { VietnamCurrencyVisualTransformation() }
-    val isVnd = item.wallet.currencyCode.equals("VND", ignoreCase = true)
+    val currencyCode = item.wallet.currencyCode
+    val isVnd = currencyCode.equals("VND", ignoreCase = true)
+    val isZeroDecimal = CurrencyAmountParser.isZeroDecimal(currencyCode)
     var input by remember {
         mutableStateOf(
-            if (isVnd) (item.balance.amountInCents / 100L).toString()
-            else (item.balance.amountInCents / 100.0).toString(),
+            CurrencyAmountParser.formatForInput(item.balance.amountInCents, currencyCode),
         )
     }
     var hasError by remember { mutableStateOf(false) }
@@ -760,13 +762,19 @@ private fun AdjustBalanceBottomSheet(
             OutlinedTextField(
                 value = input,
                 onValueChange = { raw ->
-                    val clean = if (isVnd) raw.filter(Char::isDigit) else raw.filter { it.isDigit() || it == '.' }
-                    input = clean
+                    input = CurrencyAmountParser.sanitizeInput(raw, currencyCode, allowNegative = true)
                     if (hasError) hasError = false
                 },
                 label = { Text(stringResource(R.string.wallet_adjust_new_balance_label)) },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = if (isZeroDecimal) KeyboardType.Number else KeyboardType.Decimal,
+                ),
                 visualTransformation = if (isVnd) currencyTransformation else VisualTransformation.None,
+                suffix = if (!isVnd) {
+                    { Text(text = currencyCode, style = MaterialTheme.typography.labelMedium) }
+                } else {
+                    null
+                },
                 singleLine = true,
                 isError = hasError,
                 supportingText = {
@@ -792,11 +800,12 @@ private fun AdjustBalanceBottomSheet(
                 }
                 Button(
                     onClick = {
-                        val parsedCents = if (isVnd) {
-                            input.toLongOrNull()?.times(100L)
-                        } else {
-                            input.toDoubleOrNull()?.times(100.0)?.toLong()
-                        }
+                        val parsedCents = CurrencyAmountParser.parseToMoney(
+                            raw = input,
+                            currencyCode = currencyCode,
+                            allowZero = true,
+                            allowNegative = true,
+                        )?.amountInCents
                         if (parsedCents == null) {
                             hasError = true
                             shakeTrigger++

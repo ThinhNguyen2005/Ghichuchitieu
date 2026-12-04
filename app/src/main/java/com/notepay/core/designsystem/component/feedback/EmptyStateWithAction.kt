@@ -47,6 +47,7 @@ fun EmptyStateWithAction(
     iconBackground: Color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.15f),
     actionLabel: String? = null,
     onClick: (() -> Unit)? = null,
+    compact: Boolean = false,
 ) {
     // Tự động phân tách tiêu đề và mô tả nếu tiêu đề chứa ký tự xuống dòng
     val (displayTitle, displayDescription) = remember(title, description) {
@@ -62,13 +63,13 @@ fun EmptyStateWithAction(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 24.dp, vertical = 32.dp),
+            .padding(horizontal = 24.dp, vertical = if (compact) 16.dp else 32.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
         Box(
             modifier = Modifier
-                .size(96.dp)
+                .size(if (compact) 64.dp else 96.dp)
                 .clip(AppTheme.shapes.circle)
                 .background(iconBackground),
             contentAlignment = Alignment.Center,
@@ -77,10 +78,10 @@ fun EmptyStateWithAction(
                 imageVector = icon,
                 contentDescription = null,
                 tint = iconTint,
-                modifier = Modifier.size(48.dp),
+                modifier = Modifier.size(if (compact) 32.dp else 48.dp),
             )
         }
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(if (compact) 12.dp else 20.dp))
         Text(
             text = displayTitle,
             style = MaterialTheme.typography.titleMedium,

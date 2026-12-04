@@ -69,6 +69,8 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -180,14 +182,26 @@ private fun RowScope.NotePayBottomTabItem(
                 modifier = Modifier.size(24.dp),
             )
             Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = tabLabel,
-                style = AppTheme.typography.labelMedium.copy(
-                    fontSize = 12.sp,
-                    fontWeight = if (isSourceActiveRow) FontWeight.Bold else FontWeight.Normal,
-                ),
-                color = contentColor,
-            )
+            val currentDensity = LocalDensity.current
+            val cappedDensity = remember(currentDensity) {
+                Density(
+                    density = currentDensity.density,
+                    fontScale = currentDensity.fontScale.coerceAtMost(1.25f),
+                )
+            }
+            CompositionLocalProvider(LocalDensity provides cappedDensity) {
+                Text(
+                    text = tabLabel,
+                    style = AppTheme.typography.labelMedium.copy(
+                        fontSize = 12.sp,
+                        fontWeight = if (isSourceActiveRow) FontWeight.Bold else FontWeight.Normal,
+                    ),
+                    color = contentColor,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }

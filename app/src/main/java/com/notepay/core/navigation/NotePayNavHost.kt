@@ -343,6 +343,7 @@ fun NotePayNavHost(
                                 navController = navController,
                                 showFeedback = showFeedback,
                                 onFeedbackAfterReturn = ::showFeedbackAfterReturn,
+                                onDismissFeedback = feedbackDispatcher::dismiss,
                             )
                         }
                     }

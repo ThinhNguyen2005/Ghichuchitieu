@@ -16,10 +16,10 @@ import com.notepay.domain.model.VietQrBank
 import com.notepay.domain.model.Wallet
 import com.notepay.domain.model.WalletPurpose
 import com.notepay.domain.model.WalletType
+import com.notepay.domain.money.CurrencyAmountParser
 import com.notepay.domain.money.Money
 import com.notepay.domain.repository.TransactionRepository
 import com.notepay.domain.repository.WalletRepository
-import com.notepay.feature.transaction.form.calculator.AmountParser
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
@@ -106,9 +106,14 @@ class AddWalletViewModel @Inject constructor(
                         } else {
                             current.copy(
                                 name = wallet.name,
-                                initialBalanceInput = (wallet.initialBalance.amountInCents / 100).toString(),
+                                initialBalanceInput = CurrencyAmountParser.formatForInput(
+                                    wallet.initialBalance.amountInCents,
+                                    wallet.currencyCode,
+                                ),
                                 hasBudgetLimit = wallet.budgetLimit != null && wallet.budgetLimit.amountInCents > 0L,
-                                budgetLimitInput = if (wallet.budgetLimit != null) (wallet.budgetLimit.amountInCents / 100).toString() else "",
+                                budgetLimitInput = wallet.budgetLimit?.let {
+                                    CurrencyAmountParser.formatForInput(it.amountInCents, wallet.currencyCode)
+                                } ?: "",
                                 budgetPeriod = BudgetPeriod.MONTHLY,
                                 iconKey = wallet.iconKey,
                                 colorKey = wallet.colorKey,
@@ -126,10 +131,14 @@ class AddWalletViewModel @Inject constructor(
                                 accountNature = wallet.nature,
                                 walletType = wallet.type,
                                 currencyCode = wallet.currencyCode,
-                                creditLimitInput = if (wallet.creditLimit != null) (wallet.creditLimit.amountInCents / 100).toString() else "",
+                                creditLimitInput = wallet.creditLimit?.let {
+                                    CurrencyAmountParser.formatForInput(it.amountInCents, wallet.currencyCode)
+                                } ?: "",
                                 isArchived = wallet.isArchived,
                                 purpose = wallet.purpose,
-                                targetAmountInput = wallet.targetAmount?.let { (it.amountInCents / 100).toString() } ?: "",
+                                targetAmountInput = wallet.targetAmount?.let {
+                                    CurrencyAmountParser.formatForInput(it.amountInCents, wallet.currencyCode)
+                                } ?: "",
                                 targetDateEpochDay = wallet.targetDateEpochDay,
                                 includeInTotalBalance = wallet.includeInTotalBalance,
                             )
@@ -166,7 +175,12 @@ class AddWalletViewModel @Inject constructor(
     }
 
     fun onInitialBalanceChanged(input: String) {
-        val clean = input.filter(Char::isDigit).take(AmountParser.MAX_DIGITS)
+        val current = _state.value
+        val clean = CurrencyAmountParser.sanitizeInput(
+            raw = input,
+            currencyCode = current.currencyCode,
+            allowNegative = current.accountNature == AccountNature.LIABILITY || input.startsWith('-'),
+        )
         draftStore.sync(_state.updateAndGet { it.copy(initialBalanceInput = clean) })
     }
 
@@ -175,7 +189,7 @@ class AddWalletViewModel @Inject constructor(
     }
 
     fun onBudgetLimitChanged(input: String) {
-        val clean = input.filter(Char::isDigit).take(AmountParser.MAX_DIGITS)
+        val clean = CurrencyAmountParser.sanitizeInput(input, _state.value.currencyCode)
         draftStore.sync(_state.updateAndGet { it.copy(budgetLimitInput = clean) })
     }
 
@@ -235,11 +249,38 @@ class AddWalletViewModel @Inject constructor(
 
     fun onCurrencyChanged(currencyCode: String) {
         if (_state.value.isCurrencyLocked) return
-        draftStore.sync(_state.updateAndGet { it.copy(currencyCode = currencyCode) })
+        val next = _state.updateAndGet { current ->
+            current.copy(
+                currencyCode = currencyCode,
+                initialBalanceInput = resanitizeForCurrency(
+                    raw = current.initialBalanceInput,
+                    targetCurrency = currencyCode,
+                    allowNegative = current.accountNature == AccountNature.LIABILITY,
+                ),
+                budgetLimitInput = resanitizeForCurrency(current.budgetLimitInput, currencyCode),
+                creditLimitInput = resanitizeForCurrency(current.creditLimitInput, currencyCode),
+                targetAmountInput = resanitizeForCurrency(current.targetAmountInput, currencyCode),
+            )
+        }
+        draftStore.sync(next)
+    }
+
+    private fun resanitizeForCurrency(
+        raw: String,
+        targetCurrency: String,
+        allowNegative: Boolean = false,
+    ): String {
+        if (raw.isBlank()) return ""
+        val trimmed = if (CurrencyAmountParser.isZeroDecimal(targetCurrency) && raw.contains('.')) {
+            raw.substringBefore('.')
+        } else {
+            raw
+        }
+        return CurrencyAmountParser.sanitizeInput(trimmed, targetCurrency, allowNegative = allowNegative)
     }
 
     fun onCreditLimitChanged(input: String) {
-        val clean = input.filter(Char::isDigit).take(AmountParser.MAX_DIGITS)
+        val clean = CurrencyAmountParser.sanitizeInput(input, _state.value.currencyCode)
         draftStore.sync(_state.updateAndGet { it.copy(creditLimitInput = clean) })
     }
 
@@ -261,7 +302,7 @@ class AddWalletViewModel @Inject constructor(
     }
 
     fun onTargetAmountChanged(input: String) {
-        val clean = input.filter(Char::isDigit).take(AmountParser.MAX_DIGITS)
+        val clean = CurrencyAmountParser.sanitizeInput(input, _state.value.currencyCode)
         draftStore.sync(_state.updateAndGet { it.copy(targetAmountInput = clean) })
     }
 
@@ -352,33 +393,50 @@ class AddWalletViewModel @Inject constructor(
         _state.update { it.copy(isSaving = true) }
         viewModelScope.launch {
             try {
-                val initialBalanceCents = if (current.isEditMode && current.hasTransactions) {
-                    loadedWallet?.initialBalance?.amountInCents ?: 0L
+                val initialBalanceMoney = if (current.isEditMode && current.hasTransactions) {
+                    loadedWallet?.initialBalance ?: Money.ZERO
                 } else {
-                    current.initialBalanceInput.toLongOrNull()?.let { it * 100 } ?: 0L
+                    CurrencyAmountParser.parseToMoney(
+                        raw = current.initialBalanceInput.trimEnd('.'),
+                        currencyCode = current.currencyCode,
+                        allowZero = true,
+                        allowNegative = true,
+                    ) ?: Money.ZERO
                 }
+                val initialBalanceCents = initialBalanceMoney.amountInCents
                 val budgetLimit = if (current.hasBudgetLimit) {
-                    val rawLimit = current.budgetLimitInput.toLongOrNull() ?: 0L
-                    val monthlyLimit = when (current.budgetPeriod) {
-                        BudgetPeriod.DAILY -> rawLimit * 30
-                        BudgetPeriod.WEEKLY -> rawLimit * 4
-                        BudgetPeriod.MONTHLY -> rawLimit
+                    val parsedLimit = CurrencyAmountParser.parseToMoney(
+                        raw = current.budgetLimitInput.trimEnd('.'),
+                        currencyCode = current.currencyCode,
+                    )
+                    if (parsedLimit != null) {
+                        val periodMultiplier = when (current.budgetPeriod) {
+                            BudgetPeriod.DAILY -> 30L
+                            BudgetPeriod.WEEKLY -> 4L
+                            BudgetPeriod.MONTHLY -> 1L
+                        }
+                        parsedLimit * periodMultiplier
+                    } else {
+                        null
                     }
-                    Money(monthlyLimit * 100)
                 } else {
                     null
                 }
 
                 val creditLimit = if (current.walletType.isCreditCardOrLine && current.creditLimitInput.isNotBlank()) {
-                    val rawLimit = current.creditLimitInput.toLongOrNull() ?: 0L
-                    Money(rawLimit * 100)
+                    CurrencyAmountParser.parseToMoney(
+                        raw = current.creditLimitInput.trimEnd('.'),
+                        currencyCode = current.currencyCode,
+                    )
                 } else {
                     null
                 }
 
                 val targetAmount = if (current.purpose.supportsGoalTarget) {
-                    val rawTarget = current.targetAmountInput.toLongOrNull() ?: 0L
-                    if (rawTarget > 0L) Money.fromMajorUnit(rawTarget) else null
+                    CurrencyAmountParser.parseToMoney(
+                        raw = current.targetAmountInput.trimEnd('.'),
+                        currencyCode = current.currencyCode,
+                    )
                 } else {
                     null
                 }

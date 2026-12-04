@@ -108,7 +108,7 @@ fun RecordPaymentDialog(
                     if (remainingMajor >= 2) {
                         SuggestionChip(
                             onClick = { amountText = (remainingMajor / 2).toString() },
-                            label = { Text(stringResource(R.string.ui_50)) }
+                            label = { Text(stringResource(R.string.debt_chip_half_percent)) }
                         )
                     }
                 }
@@ -128,15 +128,6 @@ fun RecordPaymentDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                     shape = AppTheme.shapes.corner16,
-                    trailingIcon = {
-                        Text(
-                            text = stringResource(R.string.extracted_string),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.padding(end = 12.dp)
-                        )
-                    }
                 )
 
                 // Ghi chú

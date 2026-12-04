@@ -505,13 +505,13 @@ private fun DebtorHistoryItemCard(
                         style = MaterialTheme.typography.bodyLarge,
                         fontWeight = FontWeight.SemiBold,
                         color = AppTheme.colors.textPrimary,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                     )
                     Spacer(Modifier.width(8.dp))
-                    val badgeBg = if (isPaid) AppTheme.colors.success.copy(alpha = 0.14f) else AppTheme.colors.error.copy(alpha = 0.12f)
-                    val badgeFg = if (isPaid) AppTheme.colors.success else AppTheme.colors.error
+                    val badgeBg = if (isPaid) AppTheme.colors.success.copy(alpha = 0.14f) else AppTheme.colors.warning.copy(alpha = 0.14f)
+                    val badgeFg = if (isPaid) AppTheme.colors.success else AppTheme.colors.warning
                     Surface(shape = AppTheme.shapes.corner12, color = badgeBg) {
                         Text(
                             text = stringResource(if (isPaid) R.string.debt_paid else R.string.debt_pending_collection),
@@ -536,7 +536,7 @@ private fun DebtorHistoryItemCard(
                 text = MoneyFormatter.format(item.split.amount),
                 style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
                 fontWeight = FontWeight.Bold,
-                color = if (isPaid) AppTheme.colors.success else AppTheme.colors.error,
+                color = if (isPaid) AppTheme.colors.success else AppTheme.colors.warning,
             )
         }
     }
@@ -550,7 +550,7 @@ private fun DebtorSplitSummaryCard(
     modifier: Modifier = Modifier,
 ) {
     val isSettled = outstandingAmount.amountInCents <= 0L
-    val accent = if (isSettled) AppTheme.colors.success else AppTheme.colors.error
+    val accent = if (isSettled) AppTheme.colors.success else AppTheme.colors.warning
     val isLight = AppTheme.colors.isLight
     val shape = AppTheme.shapes.corner24
     val heroGradient = remember(isLight) {
@@ -596,7 +596,7 @@ private fun DebtorSplitSummaryCard(
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
                         color = AppTheme.colors.textPrimary,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
