@@ -61,6 +61,18 @@ interface DebtDao {
     @Query("SELECT * FROM debt_payments WHERE id = :id LIMIT 1")
     suspend fun getPaymentById(id: Long): DebtPaymentEntity?
 
+    @Query("SELECT * FROM debts ORDER BY id ASC")
+    suspend fun getAllDebts(): List<DebtEntity>
+
+    @Query("SELECT * FROM debt_payments ORDER BY id ASC")
+    suspend fun getAllPayments(): List<DebtPaymentEntity>
+
+    @Query("DELETE FROM debts")
+    suspend fun deleteAllDebts()
+
+    @Query("DELETE FROM debt_payments")
+    suspend fun deleteAllPayments()
+
     @Transaction
     @Query("SELECT * FROM debts WHERE is_settled = 0 AND due_date IS NOT NULL AND due_date BETWEEN :startMillis AND :endMillis")
     suspend fun getDebtsDueInRange(startMillis: Long, endMillis: Long): List<DebtEntity>

@@ -143,4 +143,49 @@ class DatabaseTest {
         assertThat(updatedTxs).hasSize(1)
         assertThat(updatedTxs[0].category).isEqualTo("FOOD")
     }
+
+    @Test
+    fun observeWalletStats_keepsTransfersInAllTimeBalance_andExcludesFromMonthlyStats() = runTest {
+        walletDao.upsert(
+            WalletEntity(
+                id = 1L,
+                name = "Ví chính",
+                initialBalanceCents = 0L,
+                iconKey = "cash",
+                colorKey = "primary",
+                isActive = true,
+                createdAt = 1_000L,
+            ),
+        )
+        transactionDao.upsert(
+            TransactionEntity(
+                id = 1L,
+                amountCents = 10_000_000_00L,
+                type = "EXPENSE",
+                category = "OTHER",
+                note = "Chuyển sang ngân hàng",
+                occurredAt = 5_000L,
+                walletId = 1L,
+                createdAt = 5_000L,
+                isInternalTransfer = true,
+                transferGroupId = "grp-wallet-stats",
+            ),
+        )
+        transactionDao.upsert(
+            TransactionEntity(
+                id = 2L,
+                amountCents = 50_000_00L,
+                type = "EXPENSE",
+                category = "FOOD",
+                note = "Ăn trưa",
+                occurredAt = 5_000L,
+                walletId = 1L,
+                createdAt = 5_000L,
+            ),
+        )
+
+        val stats = transactionDao.observeWalletStats(0L, 10_000L).first().single()
+        assertThat(stats.allTimeExpenseCents).isEqualTo(10_050_000_00L)
+        assertThat(stats.monthExpenseCents).isEqualTo(50_000_00L)
+    }
 }

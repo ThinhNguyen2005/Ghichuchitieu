@@ -101,4 +101,30 @@ class GetMonthlySummaryUseCaseTest {
             awaitComplete()
         }
     }
+
+    @Test
+    fun `internal transfers are excluded from income expense and category totals`() = runTest {
+        val transferOut = TestTransactionFactory.expense(
+            amount = Money(10_000_000_00L),
+            category = Category.OTHER,
+        ).copy(isInternalTransfer = true, transferGroupId = "grp-1")
+        val transferIn = TestTransactionFactory.income(
+            amount = Money(10_000_000_00L),
+            category = Category.OTHER,
+        ).copy(isInternalTransfer = true, transferGroupId = "grp-1")
+        val lunch = TestTransactionFactory.expense(
+            amount = Money(50_000_00L),
+            category = Category.FOOD,
+        )
+        every { transactionRepo.observeByMonth(2026, 6) } returns flowOf(listOf(transferOut, transferIn, lunch))
+
+        useCase(2026, 6).test {
+            val summary = awaitItem()
+            assertThat(summary.totalIncome).isEqualTo(Money.ZERO)
+            assertThat(summary.totalExpense).isEqualTo(Money(50_000_00L))
+            assertThat(summary.byCategory).containsExactly(Category.FOOD, Money(50_000_00L))
+            assertThat(summary.transactionCount).isEqualTo(3)
+            awaitComplete()
+        }
+    }
 }

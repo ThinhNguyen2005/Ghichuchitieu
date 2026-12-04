@@ -173,6 +173,7 @@ object StatsChartCalculator {
         zone: TimeZone,
     ): List<PeriodBarData> {
         val datedAmounts = transactions.mapNotNull { tx ->
+            if (tx.isInternalTransfer) return@mapNotNull null
             if (tx.type != type) return@mapNotNull null
             if (selectedCategory != null && tx.category != selectedCategory) return@mapNotNull null
             val date = tx.occurredAt.toLocalDateTime(zone).date
