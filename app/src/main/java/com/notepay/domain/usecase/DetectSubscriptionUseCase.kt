@@ -45,7 +45,7 @@ object DetectSubscriptionUseCase {
         val candidates = mutableListOf<SubscriptionCandidate>()
 
         val groupedExpenses = transactions
-            .filter { it.type == TransactionType.EXPENSE }
+            .filter { it.type == TransactionType.EXPENSE && !it.isInternalTransfer }
             .groupBy { it.category.id to it.amount.amountInCents / AMOUNT_BUCKET_CENTS }
 
         for ((_, txList) in groupedExpenses) {

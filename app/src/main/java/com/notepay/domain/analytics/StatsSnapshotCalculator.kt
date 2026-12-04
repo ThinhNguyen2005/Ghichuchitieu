@@ -66,7 +66,7 @@ data class StatsSnapshot(
 object StatsSnapshotCalculator {
 
     fun snapshot(input: StatsSnapshotInput): StatsSnapshot {
-        val transactions = input.transactions
+        val transactions = input.transactions.filterNot { it.isInternalTransfer }
         val period = input.period
         val today = input.today
         val zone = input.zone

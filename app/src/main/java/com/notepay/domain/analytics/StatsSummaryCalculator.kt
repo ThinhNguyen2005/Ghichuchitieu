@@ -19,8 +19,9 @@ data class StatsSummaryResult(
 
 object StatsSummaryCalculator {
     fun summarize(transactions: List<Transaction>): StatsSummaryResult {
-        val income = transactions.filter { it.type == TransactionType.INCOME }
-        val expenses = transactions.filter { it.type == TransactionType.EXPENSE }
+        val nonTransfers = transactions.filterNot { it.isInternalTransfer }
+        val income = nonTransfers.filter { it.type == TransactionType.INCOME }
+        val expenses = nonTransfers.filter { it.type == TransactionType.EXPENSE }
         val totalIncome = income.sumOf { it.amount.amountInCents }
         val totalExpense = expenses.sumOf { it.amount.amountInCents }
         return StatsSummaryResult(

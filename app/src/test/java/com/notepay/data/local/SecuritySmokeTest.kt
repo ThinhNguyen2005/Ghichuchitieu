@@ -82,4 +82,25 @@ class SecuritySmokeTest {
         assertThat(notificationListeners.single().permission)
             .isEqualTo("android.permission.BIND_NOTIFICATION_LISTENER_SERVICE")
     }
+
+    @Test
+    fun verifyPlayFlavorExcludesNotificationComponents() {
+        if (BuildConfig.FLAVOR == "full") return
+
+        val context = RuntimeEnvironment.getApplication()
+        val packageInfo = context.packageManager.getPackageInfo(
+            context.packageName,
+            PackageManager.GET_RECEIVERS or PackageManager.GET_SERVICES,
+        )
+
+        assertThat(packageInfo.receivers.orEmpty().none { receiver ->
+            receiver.name == "com.notepay.service.NotificationActionReceiver"
+        }).isTrue()
+        assertThat(packageInfo.services.orEmpty().none { service ->
+            service.name == "com.notepay.service.NotePayNotificationListenerService"
+        }).isTrue()
+        assertThat(packageInfo.services.orEmpty().none { service ->
+            service.permission == "android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"
+        }).isTrue()
+    }
 }

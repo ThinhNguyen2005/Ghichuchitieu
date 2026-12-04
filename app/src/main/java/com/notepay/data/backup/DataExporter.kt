@@ -2,18 +2,21 @@ package com.notepay.data.backup
 
 import android.content.Context
 import android.net.Uri
-import com.notepay.data.local.dao.BillSplitDao
-import com.notepay.data.local.dao.SubscriptionDao
-import com.notepay.data.local.dao.TransactionDao
-import com.notepay.data.local.dao.WalletDao
 import com.notepay.R
+import com.notepay.data.datastore.AppSettingsDataStore
+import com.notepay.data.datastore.BudgetSettings
 import com.notepay.data.datastore.BudgetSettingsStore
+import com.notepay.data.local.NotePayDatabase
+import com.notepay.data.local.entity.BillSplitEntity
+import com.notepay.data.local.entity.DebtEntity
+import com.notepay.data.local.entity.DebtPaymentEntity
+import com.notepay.data.local.entity.SubscriptionEntity
+import com.notepay.data.local.entity.TransactionEntity
+import com.notepay.data.local.entity.WalletEntity
 import com.notepay.data.repository.CategoryRepositoryImpl
-import com.notepay.domain.usecase.SuggestCategoryUseCase
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.firstOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
@@ -21,45 +24,53 @@ import java.io.InputStreamReader
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 import javax.inject.Inject
 import javax.inject.Singleton
 
 @Singleton
 class DataExporter @Inject constructor(
-    private val transactionDao: TransactionDao,
-    private val walletDao: WalletDao,
-    private val billSplitDao: BillSplitDao,
-    private val subscriptionDao: SubscriptionDao,
+    private val database: NotePayDatabase,
     private val categoryRepository: CategoryRepositoryImpl,
     private val budgetSettingsStore: BudgetSettingsStore,
+    private val appSettingsDataStore: AppSettingsDataStore,
     @param:ApplicationContext private val context: Context,
 ) {
     suspend fun exportToJson(): String {
-        val wallets = walletDao.getAll()
-        val transactions = transactionDao.getAll()
-        val billSplits = billSplitDao.getAll()
-        val subscriptions = subscriptionDao.getAll()
+        val wallets = database.walletDao().getAll()
+        val transactions = database.transactionDao().getAll()
+        val billSplits = database.billSplitDao().getAll()
+        val subscriptions = database.subscriptionDao().getAll()
+        val debts = database.debtDao().getAllDebts()
+        val debtPayments = database.debtDao().getAllPayments()
         val categories = categoryRepository.getCategories().filter { it.isCustom }
 
-        val prefs = context.getSharedPreferences("notepay_settings", Context.MODE_PRIVATE)
-        val themeColor = prefs.getString("theme_color", "green") ?: "green"
-        val themeCustomColor = prefs.getString("theme_custom_color", "#1B7F4F") ?: "#1B7F4F"
-
-        val habitsPrefs = context.getSharedPreferences("notepay_category_habits", Context.MODE_PRIVATE)
-        val habits = mutableMapOf<String, Int>()
-        for ((k, v) in habitsPrefs.all) {
-            if (v is Int) habits[k] = v
+        val themeColor = try {
+            appSettingsDataStore.themeColor.first()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            "green"
         }
 
-        val settings = try {
+        val habitsPrefs = context.getSharedPreferences("notepay_category_habits", Context.MODE_PRIVATE)
+        val habits = buildMap {
+            for ((k, v) in habitsPrefs.all) {
+                if (v is Int) put(k, v)
+            }
+        }
+
+        val budgetSettings = try {
             budgetSettingsStore.settings.first()
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            com.notepay.data.datastore.BudgetSettings()
+            BudgetSettings()
         }
 
-        val dateFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US)
+        val dateFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }
         val backup = BackupPackage(
             exportedAt = dateFormat.format(Date()),
             data = BackupData(
@@ -67,12 +78,15 @@ class DataExporter @Inject constructor(
                 transactions = transactions,
                 billSplits = billSplits,
                 subscriptions = subscriptions,
+                debts = debts,
+                debtPayments = debtPayments,
                 customCategories = categories.map {
                     CustomCategoryDto(it.id, it.displayName, it.colorArgb, it.iconId, it.isIncome)
                 },
                 preferences = BackupPreferences(
                     themeColor = themeColor,
-                    themeCustomColor = themeCustomColor,
+                    themeCustomColor = "#1B7F4F",
+                    monthlyBudgetCents = budgetSettings.monthlyBudgetCents,
                     categoryHabits = habits,
                 ),
             ),
@@ -87,16 +101,26 @@ class DataExporter @Inject constructor(
     }
 
     private fun backupToJson(backup: BackupPackage): String {
-        val root = JSONObject()
-        root.put("version", backup.version)
-        root.put("exportedAt", backup.exportedAt)
+        val data = JSONObject().apply {
+            put("wallets", serializeWallets(backup.data.wallets))
+            put("transactions", serializeTransactions(backup.data.transactions))
+            put("billSplits", serializeBillSplits(backup.data.billSplits))
+            put("subscriptions", serializeSubscriptions(backup.data.subscriptions))
+            put("debts", serializeDebts(backup.data.debts))
+            put("debtPayments", serializeDebtPayments(backup.data.debtPayments))
+            put("customCategories", serializeCategories(backup.data.customCategories))
+            put("preferences", serializePreferences(backup.data.preferences))
+        }
+        return JSONObject().apply {
+            put("version", backup.version)
+            put("exportedAt", backup.exportedAt)
+            put("data", data)
+        }.toString(2)
+    }
 
-        val data = JSONObject()
-
-        // Wallets
-        val walletsArr = JSONArray()
-        for (w in backup.data.wallets) {
-            walletsArr.put(JSONObject().apply {
+    private fun serializeWallets(wallets: List<WalletEntity>): JSONArray = JSONArray().apply {
+        wallets.forEach { w ->
+            put(JSONObject().apply {
                 put("id", w.id)
                 put("name", w.name)
                 put("initialBalanceCents", w.initialBalanceCents)
@@ -120,12 +144,11 @@ class DataExporter @Inject constructor(
                 put("includeInTotalBalance", w.includeInTotalBalance)
             })
         }
-        data.put("wallets", walletsArr)
+    }
 
-        // Transactions
-        val txArr = JSONArray()
-        for (t in backup.data.transactions) {
-            txArr.put(JSONObject().apply {
+    private fun serializeTransactions(transactions: List<TransactionEntity>): JSONArray = JSONArray().apply {
+        transactions.forEach { t ->
+            put(JSONObject().apply {
                 put("id", t.id)
                 put("amountCents", t.amountCents)
                 put("type", t.type)
@@ -139,12 +162,11 @@ class DataExporter @Inject constructor(
                 put("transferGroupId", t.transferGroupId ?: JSONObject.NULL)
             })
         }
-        data.put("transactions", txArr)
+    }
 
-        // Bill splits
-        val bsArr = JSONArray()
-        for (b in backup.data.billSplits) {
-            bsArr.put(JSONObject().apply {
+    private fun serializeBillSplits(billSplits: List<BillSplitEntity>): JSONArray = JSONArray().apply {
+        billSplits.forEach { b ->
+            put(JSONObject().apply {
                 put("id", b.id)
                 put("transactionId", b.transactionId)
                 put("debtorName", b.debtorName)
@@ -155,12 +177,11 @@ class DataExporter @Inject constructor(
                 put("createdAt", b.createdAt)
             })
         }
-        data.put("billSplits", bsArr)
+    }
 
-        // Subscriptions
-        val subArr = JSONArray()
-        for (s in backup.data.subscriptions) {
-            subArr.put(JSONObject().apply {
+    private fun serializeSubscriptions(subscriptions: List<SubscriptionEntity>): JSONArray = JSONArray().apply {
+        subscriptions.forEach { s ->
+            put(JSONObject().apply {
                 put("id", s.id)
                 put("name", s.name)
                 put("amountCents", s.amountCents)
@@ -173,12 +194,42 @@ class DataExporter @Inject constructor(
                 put("createdAt", s.createdAt)
             })
         }
-        data.put("subscriptions", subArr)
+    }
 
-        // Custom categories
-        val catArr = JSONArray()
-        for (c in backup.data.customCategories) {
-            catArr.put(JSONObject().apply {
+    private fun serializeDebts(debts: List<DebtEntity>): JSONArray = JSONArray().apply {
+        debts.forEach { d ->
+            put(JSONObject().apply {
+                put("id", d.id)
+                put("personName", d.personName)
+                put("phoneNumber", d.phoneNumber ?: JSONObject.NULL)
+                put("type", d.type)
+                put("originalAmountCents", d.originalAmountCents)
+                put("walletId", d.walletId ?: JSONObject.NULL)
+                put("createdAt", d.createdAt)
+                put("dueDate", d.dueDate ?: JSONObject.NULL)
+                put("note", d.note)
+                put("isSettled", d.isSettled)
+            })
+        }
+    }
+
+    private fun serializeDebtPayments(payments: List<DebtPaymentEntity>): JSONArray = JSONArray().apply {
+        payments.forEach { p ->
+            put(JSONObject().apply {
+                put("id", p.id)
+                put("debtId", p.debtId)
+                put("amountCents", p.amountCents)
+                put("walletId", p.walletId ?: JSONObject.NULL)
+                put("paidAt", p.paidAt)
+                put("note", p.note)
+                put("transactionId", p.transactionId ?: JSONObject.NULL)
+            })
+        }
+    }
+
+    private fun serializeCategories(categories: List<CustomCategoryDto>): JSONArray = JSONArray().apply {
+        categories.forEach { c ->
+            put(JSONObject().apply {
                 put("id", c.id)
                 put("displayName", c.displayName)
                 put("colorArgb", c.colorArgb)
@@ -186,20 +237,16 @@ class DataExporter @Inject constructor(
                 put("isIncome", c.isIncome)
             })
         }
-        data.put("customCategories", catArr)
+    }
 
-        // Preferences
-        val prefsObj = JSONObject()
-        prefsObj.put("themeColor", backup.data.preferences.themeColor)
-        prefsObj.put("themeCustomColor", backup.data.preferences.themeCustomColor)
+    private fun serializePreferences(preferences: BackupPreferences): JSONObject = JSONObject().apply {
+        put("themeColor", preferences.themeColor)
+        put("themeCustomColor", preferences.themeCustomColor)
+        put("monthlyBudgetCents", preferences.monthlyBudgetCents)
         val habitsObj = JSONObject()
-        for ((k, v) in backup.data.preferences.categoryHabits) {
+        for ((k, v) in preferences.categoryHabits) {
             habitsObj.put(k, v)
         }
-        prefsObj.put("categoryHabits", habitsObj)
-        data.put("preferences", prefsObj)
-
-        root.put("data", data)
-        return root.toString(2)
+        put("categoryHabits", habitsObj)
     }
 }

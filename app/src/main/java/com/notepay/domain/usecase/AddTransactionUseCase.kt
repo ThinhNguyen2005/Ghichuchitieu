@@ -49,6 +49,11 @@ class AddTransactionUseCase internal constructor(
     private suspend fun invoke(transaction: Transaction, pendingAutoCapture: Boolean): Result<Long> = try {
         Result.success(
             withContext(dispatcher) {
+                if (pendingAutoCapture && transaction.id == 0L && !transaction.operationId.isNullOrBlank()) {
+                    transactionRepo.getByOperationId(transaction.operationId)?.takeIf {
+                        it.isAutoCapture && it.walletId == transaction.walletId
+                    }?.let { return@withContext it.id }
+                }
                 val wallet = walletRepo.getById(transaction.walletId)
                     ?: error("Wallet ${transaction.walletId} not found")
                 val existing = if (transaction.id != 0L && wallet.isShared) {

@@ -48,10 +48,10 @@ class WeeklyDigestWorker @AssistedInject constructor(
             .firstOrNull() ?: emptyList()
 
         val thisWeekExpenses = allTransactions.filter { tx ->
-            tx.type == TransactionType.EXPENSE && tx.occurredAt in sevenDaysAgo..now
+            !tx.isInternalTransfer && tx.type == TransactionType.EXPENSE && tx.occurredAt in sevenDaysAgo..now
         }
         val lastWeekExpenses = allTransactions.filter { tx ->
-            tx.type == TransactionType.EXPENSE && tx.occurredAt in fourteenDaysAgo..<sevenDaysAgo
+            !tx.isInternalTransfer && tx.type == TransactionType.EXPENSE && tx.occurredAt in fourteenDaysAgo..<sevenDaysAgo
         }
 
         val thisWeekCents = thisWeekExpenses.sumOf { it.amount.amountInCents }

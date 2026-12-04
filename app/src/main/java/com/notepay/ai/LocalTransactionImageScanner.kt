@@ -15,6 +15,8 @@ import com.google.zxing.common.HybridBinarizer
 import com.google.zxing.qrcode.QRCodeReader
 import com.notepay.R
 import dagger.hilt.android.qualifiers.ApplicationContext
+import java.math.BigDecimal
+import java.math.RoundingMode
 import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -55,17 +57,17 @@ class LocalTransactionImageScanner @Inject constructor(
     suspend fun scan(uri: Uri): LocalImageScanResult = withContext(defaultDispatcher) {
         val bitmap = decodeBitmap(uri)
             ?: return@withContext LocalImageScanResult(message = context.getString(R.string.image_scan_read_error))
-        val vietQrAmount = bitmap.let(::extractVietQrAmount)
-        if (vietQrAmount != null) {
-            return@withContext LocalImageScanResult(
-                amountInput = vietQrAmount.toString(),
-                message = context.getString(R.string.image_scan_vietqr_success),
-                source = LocalImageScanResult.Source.VIET_QR,
-            )
-        }
-
         var recognizer: TextRecognizer? = null
-        return@withContext try {
+        try {
+            val vietQrAmount = extractVietQrAmount(bitmap)
+            if (vietQrAmount != null) {
+                return@withContext LocalImageScanResult(
+                    amountInput = vietQrAmount.toString(),
+                    message = context.getString(R.string.image_scan_vietqr_success),
+                    source = LocalImageScanResult.Source.VIET_QR,
+                )
+            }
+
             recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
             val image = InputImage.fromBitmap(bitmap, 0)
             val text = recognizer.process(image).await()
@@ -130,6 +132,7 @@ class LocalTransactionImageScanner @Inject constructor(
             LocalImageScanResult(message = context.getString(R.string.image_scan_read_error))
         } finally {
             runCatching { recognizer?.close() }
+            if (!bitmap.isRecycled) bitmap.recycle()
         }
     }
 
@@ -156,46 +159,30 @@ class LocalTransactionImageScanner @Inject constructor(
         }
     }
 
-    private fun extractVietQrAmount(bitmap: Bitmap): Long? = try {
-        val maxQrSide = 1024
-        val qrBitmap = if (bitmap.width > maxQrSide || bitmap.height > maxQrSide) {
-            val scale = maxQrSide.toFloat() / kotlin.math.max(bitmap.width, bitmap.height)
-            bitmap.scale((bitmap.width * scale).toInt(), (bitmap.height * scale).toInt())
-        } else {
-            bitmap
-        }
-        val pixels = IntArray(qrBitmap.width * qrBitmap.height)
-        qrBitmap.getPixels(pixels, 0, qrBitmap.width, 0, 0, qrBitmap.width, qrBitmap.height)
-        val source = RGBLuminanceSource(qrBitmap.width, qrBitmap.height, pixels)
-        val payload = QRCodeReader()
-            .decode(BinaryBitmap(HybridBinarizer(source)))
-            .text
-        if (qrBitmap !== bitmap) {
-            qrBitmap.recycle()
-        }
-        parseEmvAmount(payload)
-    } catch (_: Throwable) {
-        null
-    }
-
-    private fun parseEmvAmount(payload: String): Long? {
-        if (!payload.startsWith("000201") && !payload.startsWith("000202")) return null
-        var index = 0
-        while (index + 4 <= payload.length) {
-            val tag = payload.substring(index, index + 2)
-            val length = payload.substring(index + 2, index + 4).toIntOrNull() ?: return null
-            val valueStart = index + 4
-            val valueEnd = valueStart + length
-            if (valueEnd > payload.length) return null
-            if (tag == "54") {
-                return payload.substring(valueStart, valueEnd)
-                    .filter(Char::isDigit)
-                    .toLongOrNull()
-                    ?.takeIf { it > 0L }
+    private fun extractVietQrAmount(bitmap: Bitmap): Long? {
+        var qrBitmap: Bitmap? = null
+        return try {
+            val maxQrSide = 1024
+            qrBitmap = if (bitmap.width > maxQrSide || bitmap.height > maxQrSide) {
+                val scale = maxQrSide.toFloat() / kotlin.math.max(bitmap.width, bitmap.height)
+                bitmap.scale((bitmap.width * scale).toInt(), (bitmap.height * scale).toInt())
+            } else {
+                bitmap
             }
-            index = valueEnd
+            val pixels = IntArray(qrBitmap.width * qrBitmap.height)
+            qrBitmap.getPixels(pixels, 0, qrBitmap.width, 0, 0, qrBitmap.width, qrBitmap.height)
+            val source = RGBLuminanceSource(qrBitmap.width, qrBitmap.height, pixels)
+            val payload = QRCodeReader()
+                .decode(BinaryBitmap(HybridBinarizer(source)))
+                .text
+            parseEmvAmount(payload)
+        } catch (_: Throwable) {
+            null
+        } finally {
+            if (qrBitmap != null && qrBitmap !== bitmap && !qrBitmap.isRecycled) {
+                qrBitmap.recycle()
+            }
         }
-        return null
     }
 
     private fun extractAmount(lines: List<String>): Long? {
@@ -280,8 +267,35 @@ class LocalTransactionImageScanner @Inject constructor(
 
     private data class AmountCandidate(val value: Long, val score: Int)
 
-    private companion object {
+    internal companion object {
         const val MAX_IMAGE_SIDE = 2048
+        private val EMV_AMOUNT_REGEX = Regex("^\\d+(\\.\\d+)?$")
+
+        internal fun parseEmvAmount(payload: String): Long? {
+            if (!payload.startsWith("000201") && !payload.startsWith("000202")) return null
+            var index = 0
+            while (index + 4 <= payload.length) {
+                val tag = payload.substring(index, index + 2)
+                val length = payload.substring(index + 2, index + 4).toIntOrNull() ?: return null
+                val valueStart = index + 4
+                val valueEnd = valueStart + length
+                if (valueEnd > payload.length) return null
+                if (tag == "54") {
+                    val raw = payload.substring(valueStart, valueEnd).trim()
+                    if (!EMV_AMOUNT_REGEX.matches(raw)) return null
+                    return try {
+                        BigDecimal(raw).setScale(0, RoundingMode.HALF_UP).longValueExact().takeIf { it > 0L }
+                    } catch (_: ArithmeticException) {
+                        null
+                    } catch (_: NumberFormatException) {
+                        null
+                    }
+                }
+                index = valueEnd
+            }
+            return null
+        }
+
         val currencyPattern = Regex("""(?i)(?:đ|vnđ|vnd)""")
         val amountPattern = Regex(
             """(?<!\d)(?:\d{1,3}(?:[.,\s]\d{3})+|\d{4,})(?:\s*(?:đ|vnđ|vnd))?(?!\d)""",

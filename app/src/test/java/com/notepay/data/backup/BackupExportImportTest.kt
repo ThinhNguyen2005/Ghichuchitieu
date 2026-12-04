@@ -1,19 +1,28 @@
 package com.notepay.data.backup
 
 import android.content.Context
+import androidx.core.content.edit
 import androidx.room.Room
 import androidx.room.withTransaction
 import com.google.common.truth.Truth.assertThat
+import com.notepay.data.datastore.AppSettingsDataStore
 import com.notepay.data.datastore.BudgetSettings
 import com.notepay.data.datastore.BudgetSettingsStore
 import com.notepay.data.local.NotePayDatabase
 import com.notepay.data.local.entity.BillSplitEntity
+import com.notepay.data.local.entity.DebtEntity
+import com.notepay.data.local.entity.DebtPaymentEntity
 import com.notepay.data.local.entity.SubscriptionEntity
+import com.notepay.data.local.entity.SyncOutboxEntity
 import com.notepay.data.local.entity.TransactionEntity
 import com.notepay.data.local.entity.WalletEntity
 import com.notepay.data.repository.CategoryRepositoryImpl
 import com.notepay.domain.model.Category
+import io.mockk.Runs
+import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.every
+import io.mockk.just
 import io.mockk.mockk
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
@@ -34,6 +43,8 @@ class BackupExportImportTest {
     private lateinit var context: Context
     private lateinit var database: NotePayDatabase
     private lateinit var categoryRepository: CategoryRepositoryImpl
+    private lateinit var budgetSettingsStore: BudgetSettingsStore
+    private lateinit var appSettingsDataStore: AppSettingsDataStore
     private lateinit var exporter: DataExporter
     private lateinit var importer: DataImporter
 
@@ -44,27 +55,27 @@ class BackupExportImportTest {
             .allowMainThreadQueries()
             .build()
         categoryRepository = CategoryRepositoryImpl(context)
-        val budgetSettingsStore = mockk<BudgetSettingsStore> {
-            every { settings } returns flowOf(BudgetSettings())
+        budgetSettingsStore = mockk {
+            every { settings } returns flowOf(BudgetSettings(monthlyBudgetCents = 8_000_000_00L))
+            coEvery { setMonthlyBudget(any()) } just Runs
+        }
+        appSettingsDataStore = mockk {
+            every { themeColor } returns flowOf("ocean")
+            coEvery { setThemeColor(any()) } just Runs
         }
 
         exporter = DataExporter(
-            transactionDao = database.transactionDao(),
-            walletDao = database.walletDao(),
-            billSplitDao = database.billSplitDao(),
-            subscriptionDao = database.subscriptionDao(),
+            database = database,
             categoryRepository = categoryRepository,
             budgetSettingsStore = budgetSettingsStore,
+            appSettingsDataStore = appSettingsDataStore,
             context = context,
         )
         importer = DataImporter(
             database = database,
-            transactionDao = database.transactionDao(),
-            walletDao = database.walletDao(),
-            billSplitDao = database.billSplitDao(),
-            subscriptionDao = database.subscriptionDao(),
             categoryRepository = categoryRepository,
             budgetSettingsStore = budgetSettingsStore,
+            appSettingsDataStore = appSettingsDataStore,
             context = context,
         )
     }
@@ -229,5 +240,63 @@ class BackupExportImportTest {
         assertThat(importedLegacy.targetAmountCents).isNull()
         assertThat(importedLegacy.targetDateEpochDay).isNull()
         assertThat(importedLegacy.includeInTotalBalance).isTrue()
+    }
+
+    @Test
+    fun `v2 round-trip preserves debts payments budgetSettings clears outbox habits and localizes shared rows`() = runTest {
+        val wallet = WalletEntity(
+            id = 1L, name = "Ví chung cũ", initialBalanceCents = 1_000_000_00L,
+            iconKey = "cash", colorKey = "primary", isActive = true, createdAt = 1_000L,
+            remoteId = "w-remote-1", isShared = true, syncStatus = "SYNCED", sharedRole = "OWNER",
+        )
+        val tx = TransactionEntity(
+            id = 10L, amountCents = 200_000_00L, type = "EXPENSE", category = "OTHER",
+            note = "Cho Minh vay", occurredAt = 2_000L, walletId = 1L, createdAt = 2_000L,
+            remoteId = "tx-remote-10", operationId = "op-10", syncStatus = "SYNCED",
+        )
+        val debt = DebtEntity(
+            id = 30L, personName = "Minh", phoneNumber = "0901234567", type = "LEND",
+            originalAmountCents = 200_000_00L, walletId = 1L, createdAt = 2_000L,
+            dueDate = 9_000L, note = "Tiền ăn", isSettled = false,
+        )
+        val payment = DebtPaymentEntity(
+            id = 40L, debtId = 30L, amountCents = 50_000_00L, walletId = 1L,
+            paidAt = 3_000L, note = "Trả đợt 1", transactionId = 10L,
+        )
+        database.walletDao().upsert(wallet)
+        database.transactionDao().upsert(tx)
+        database.debtDao().insertDebt(debt)
+        database.debtDao().insertPayment(payment)
+        val habitsPrefs = context.getSharedPreferences("notepay_category_habits", Context.MODE_PRIVATE)
+        habitsPrefs.edit(commit = true) { putInt("exported_habit", 7) }
+        val json = exporter.exportToJson()
+        habitsPrefs.edit(commit = true) { putInt("old_stale_key", 99) }
+        database.syncOutboxDao().upsert(
+            SyncOutboxEntity("stale-op", "TRANSACTION", "10", "w-remote-1", "UPSERT", "{}", "PENDING", 0, null, 1L, 1L),
+        )
+        importer.importFromJson(json)
+
+        assertThat(database.debtDao().getAllDebts()).containsExactly(debt)
+        assertThat(database.debtDao().getAllPayments()).containsExactly(payment)
+        assertThat(database.syncOutboxDao().getAll()).isEmpty()
+        assertThat(database.walletDao().getById(1L)!!.isShared).isFalse()
+        assertThat(database.transactionDao().getById(10L)!!.syncStatus).isEqualTo("LOCAL_ONLY")
+        assertThat(habitsPrefs.getInt("exported_habit", -1)).isEqualTo(7)
+        assertThat(habitsPrefs.contains("old_stale_key")).isFalse()
+        coVerify { budgetSettingsStore.setMonthlyBudget(8_000_000_00L) }
+        coVerify { appSettingsDataStore.setThemeColor("ocean") }
+    }
+
+    @Test
+    fun `importFromJson rejects version 0, invalid TransactionType, and dangling FKs`() = runTest {
+        val payloads = listOf(
+            """{"version": 0, "data": {"wallets": [], "transactions": []}}""",
+            """{"version": 2, "data": {"wallets": [{"id": 1, "name": "W", "initialBalanceCents": 0, "iconKey": "cash", "colorKey": "primary", "isActive": true, "createdAt": 1000}], "transactions": [{"id": 1, "amountCents": 100, "type": "BOGUS", "category": "FOOD", "note": "", "occurredAt": 1000, "walletId": 1, "createdAt": 1000}]}}""",
+            """{"version": 2, "data": {"wallets": [{"id": 1, "name": "W", "initialBalanceCents": 0, "iconKey": "cash", "colorKey": "primary", "isActive": true, "createdAt": 1000}], "transactions": [{"id": 1, "amountCents": 100, "type": "EXPENSE", "category": "FOOD", "note": "", "occurredAt": 1000, "walletId": 999, "createdAt": 1000}]}}""",
+            """{"version": 2, "data": {"wallets": [{"id": 1, "name": "W", "initialBalanceCents": 0, "iconKey": "cash", "colorKey": "primary", "isActive": true, "createdAt": 1000}], "transactions": [], "debts": [{"id": 5, "personName": "A", "type": "LEND", "originalAmountCents": 100, "walletId": 1, "createdAt": 1000}], "debtPayments": [{"id": 6, "debtId": 999, "amountCents": 50, "paidAt": 2000}]}}""",
+        )
+        payloads.forEach { payload ->
+            assertFailsWith<IllegalArgumentException> { importer.importFromJson(payload) }
+        }
     }
 }

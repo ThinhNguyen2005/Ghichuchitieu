@@ -123,4 +123,15 @@ class StatsSnapshotCalculatorTest {
 
         assertThat(endInclusive - start + 1).isEqualTo(28L * 24 * 60 * 60 * 1000)
     }
+
+    @Test
+    fun `snapshot excludes internal transfers from monthly expense and daily series`() {
+        val internalTransfer = expense("2026-03-14T03:00:00Z", 10_000_000_00L, walletId = 1L)
+            .copy(isInternalTransfer = true, transferGroupId = "grp-stats-1")
+
+        val result = snapshot(rows = transactions + internalTransfer)
+
+        assertThat(result.currentMonthExpenseInCents).isEqualTo(180_000L)
+        assertThat(result.filteredTransactions.none { it.isInternalTransfer }).isTrue()
+    }
 }

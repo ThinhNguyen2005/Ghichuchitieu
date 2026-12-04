@@ -50,6 +50,9 @@ interface SyncOutboxDao {
     @Query("DELETE FROM sync_outbox WHERE status = 'SYNCED'")
     suspend fun purgeSynced()
 
+    @Query("DELETE FROM sync_outbox")
+    suspend fun deleteAll()
+
     @Query("SELECT COUNT(*) FROM sync_outbox WHERE status IN ('PENDING', 'FAILED')")
     fun observePendingCount(): Flow<Int>
 }

@@ -45,6 +45,17 @@ internal class TransferFormController(
         }
     }
 
+    fun syncAvailableWallets(wallets: List<WalletAssetItem>) {
+        if (wallets.isEmpty()) return
+        updateFormState { state ->
+            if (!state.isVisible || state.isSubmitting) return@updateFormState state
+            if (state.fromWalletId != null || state.toWalletId != null) return@updateFormState state
+            val fromId = wallets.first().wallet.id
+            val toId = wallets.firstOrNull { it.wallet.id != fromId }?.wallet?.id
+            state.copy(fromWalletId = fromId, toWalletId = toId)
+        }
+    }
+
     fun openPayCreditCard(walletId: Long) {
         if (_form.value.isSubmitting) return
         val currentWallets = walletsProvider()

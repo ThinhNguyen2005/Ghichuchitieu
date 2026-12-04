@@ -156,9 +156,9 @@ interface TransactionDao {
         SELECT wallet_id AS walletId,
             COALESCE(SUM(CASE WHEN type = 'INCOME' THEN amount_cents ELSE 0 END), 0) AS allTimeIncomeCents,
             COALESCE(SUM(CASE WHEN type = 'EXPENSE' THEN amount_cents ELSE 0 END), 0) AS allTimeExpenseCents,
-            COALESCE(SUM(CASE WHEN type = 'INCOME' AND occurred_at BETWEEN :monthStartMillis AND :monthEndMillis
+            COALESCE(SUM(CASE WHEN type = 'INCOME' AND is_internal_transfer = 0 AND occurred_at BETWEEN :monthStartMillis AND :monthEndMillis
                 THEN amount_cents ELSE 0 END), 0) AS monthIncomeCents,
-            COALESCE(SUM(CASE WHEN type = 'EXPENSE' AND occurred_at BETWEEN :monthStartMillis AND :monthEndMillis
+            COALESCE(SUM(CASE WHEN type = 'EXPENSE' AND is_internal_transfer = 0 AND occurred_at BETWEEN :monthStartMillis AND :monthEndMillis
                 THEN amount_cents ELSE 0 END), 0) AS monthExpenseCents,
             COUNT(*) AS txCount
         FROM transactions

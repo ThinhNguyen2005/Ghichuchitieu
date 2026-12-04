@@ -37,19 +37,20 @@ class GetMonthlySummaryUseCase @Inject constructor(
             transactionRepo.observeByMonth(year, month)
         }
         return source.map { txs ->
-            val income = txs.asSequence()
+            val nonTransfers = txs.filterNot { it.isInternalTransfer }
+            val income = nonTransfers.asSequence()
                 .filter { it.type == TransactionType.INCOME }
                 .fold(Money.ZERO) { acc, t -> acc + t.amount }
-            val expense = txs.asSequence()
+            val expense = nonTransfers.asSequence()
                 .filter { it.type == TransactionType.EXPENSE }
                 .fold(Money.ZERO) { acc, t -> acc + t.amount }
-            val byCategory = txs.asSequence()
+            val byCategory = nonTransfers.asSequence()
                 .filter { it.type == TransactionType.EXPENSE }
                 .groupBy { it.category }
                 .mapValues { (_, list) ->
                     list.fold(Money.ZERO) { acc, t -> acc + t.amount }
                 }
-            val byIncomeCategory = txs.asSequence()
+            val byIncomeCategory = nonTransfers.asSequence()
                 .filter { it.type == TransactionType.INCOME }
                 .groupBy { it.category }
                 .mapValues { (_, list) ->

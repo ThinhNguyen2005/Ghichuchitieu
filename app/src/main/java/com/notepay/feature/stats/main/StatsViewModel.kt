@@ -51,6 +51,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -83,13 +84,14 @@ class StatsViewModel @Inject constructor(
     private val zone = TimeZone.currentSystemDefault()
     private val today: LocalDate = Clock.System.now().toLocalDateTime(zone).date
 
-    private val _currentPeriod = MutableStateFlow(
-        periodFor(LocalDate(today.year, today.month.number, 1), StatsRange.MONTH)
-    )
-    val currentPeriod: StateFlow<StatsPeriod> = _currentPeriod.asStateFlow()
-
-    private val _selectedCategory = MutableStateFlow<Category?>(null)
-    val selectedCategory: StateFlow<Category?> = _selectedCategory.asStateFlow()
+    private val initialPeriod = periodFor(LocalDate(today.year, today.month.number, 1), StatsRange.MONTH)
+    private val _periodSelection = MutableStateFlow(PeriodSelection(period = initialPeriod))
+    val currentPeriod: StateFlow<StatsPeriod> = _periodSelection
+        .map { it.period }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, initialPeriod)
+    val selectedCategory: StateFlow<Category?> = _periodSelection
+        .map { it.selectedCategory }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     private val _selectedTab = MutableStateFlow(0)
     val selectedTab: StateFlow<Int> = _selectedTab.asStateFlow()
@@ -99,13 +101,18 @@ class StatsViewModel @Inject constructor(
 
     private val _trendWindow = MutableStateFlow(TrendWindow.SIX_MONTHS)
 
+    private data class PeriodSelection(
+        val period: StatsPeriod,
+        val selectedCategory: Category? = null,
+    )
+
     private data class FilterState(
         val period: StatsPeriod,
         val trendWindow: TrendWindow,
     )
 
     private val filterState = combine(
-        _currentPeriod,
+        _periodSelection.map { it.period }.distinctUntilChanged(),
         _trendWindow,
     ) { period, window ->
         FilterState(period, window)
@@ -371,9 +378,10 @@ class StatsViewModel @Inject constructor(
     val state: StateFlow<StatsUiState> = combine(
         baseState,
         _localAdvisor,
-        _selectedCategory
-    ) { base, advisor, selectedCategory ->
-        if (selectedCategory == null) {
+        _periodSelection,
+    ) { base, advisor, selection ->
+        val effectiveCategory = selection.selectedCategory.takeIf { selection.period == base.currentPeriod }
+        if (effectiveCategory == null) {
             base.copy(
                 localAdvisor = advisor,
                 selectedCategory = null,
@@ -381,18 +389,18 @@ class StatsViewModel @Inject constructor(
         } else {
             base.copy(
                 localAdvisor = advisor,
-                selectedCategory = selectedCategory,
+                selectedCategory = effectiveCategory,
                 periodExpenseBars = buildPeriodBarPoints(
                     transactions = base.transactions,
                     type = TransactionType.EXPENSE,
                     period = base.currentPeriod,
-                    selectedCategory = selectedCategory,
+                    selectedCategory = effectiveCategory,
                 ),
                 periodIncomeBars = buildPeriodBarPoints(
                     transactions = base.transactions,
                     type = TransactionType.INCOME,
                     period = base.currentPeriod,
-                    selectedCategory = selectedCategory,
+                    selectedCategory = effectiveCategory,
                 ),
             )
         }
@@ -401,7 +409,7 @@ class StatsViewModel @Inject constructor(
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = baseState.value.copy(
             localAdvisor = _localAdvisor.value,
-            selectedCategory = _selectedCategory.value
+            selectedCategory = _periodSelection.value.selectedCategory,
         ),
     )
 
@@ -488,22 +496,20 @@ class StatsViewModel @Inject constructor(
     )
 
     fun selectCategory(category: Category?) {
-        _selectedCategory.value = category
+        _periodSelection.update { it.copy(selectedCategory = category) }
     }
 
     fun previousPeriod() {
-        _currentPeriod.update { current ->
-            current.shift(-1) ?: current
+        _periodSelection.update { current ->
+            PeriodSelection(period = current.period.shift(-1) ?: current.period, selectedCategory = null)
         }
-        _selectedCategory.value = null
     }
 
     fun nextPeriod() {
-        val current = _currentPeriod.value
+        val current = _periodSelection.value.period
         val next = current.shift(1) ?: return
         if (next.start != null && next.start > today) return
-        _currentPeriod.value = next
-        _selectedCategory.value = null
+        _periodSelection.value = PeriodSelection(period = next, selectedCategory = null)
     }
 
     /** Select a historical trend bar without navigating away from the statistics screen. */
@@ -511,14 +517,15 @@ class StatsViewModel @Inject constructor(
         val latestYear = today.year
         val latestMonth = today.month.number
         if (year > latestYear || (year == latestYear && month > latestMonth)) return
-        _currentPeriod.value = periodFor(LocalDate(year, month, 1), StatsRange.MONTH)
-        _selectedCategory.value = null
+        _periodSelection.value = PeriodSelection(
+            period = periodFor(LocalDate(year, month, 1), StatsRange.MONTH),
+            selectedCategory = null,
+        )
     }
 
     fun selectRange(range: StatsRange) {
         if (range == StatsRange.CUSTOM) return
-        _currentPeriod.value = periodFor(today, range)
-        _selectedCategory.value = null
+        _periodSelection.value = PeriodSelection(period = periodFor(today, range), selectedCategory = null)
     }
 
     /** Đổi số tháng hiển thị trên biểu đồ xu hướng (3T / 6T / 12T). */
@@ -527,8 +534,10 @@ class StatsViewModel @Inject constructor(
     }
 
     fun selectCustomPeriod(start: LocalDate, endInclusive: LocalDate) {
-        _currentPeriod.value = customPeriod(start, endInclusive)
-        _selectedCategory.value = null
+        _periodSelection.value = PeriodSelection(
+            period = customPeriod(start, endInclusive),
+            selectedCategory = null,
+        )
     }
 
     fun selectTab(index: Int) {
