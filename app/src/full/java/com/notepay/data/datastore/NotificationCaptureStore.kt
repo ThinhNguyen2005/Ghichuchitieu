@@ -10,6 +10,8 @@ import com.notepay.domain.model.TransactionNotePolicy
 import com.notepay.domain.model.TransactionType
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.util.Base64
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -49,6 +51,7 @@ class NotificationCaptureStore @Inject constructor(
     @ApplicationContext context: Context,
 ) {
     private val dataStore = context.applicationContext.notificationCaptureDataStore
+    private val pendingDecisionMutex = Mutex()
 
     suspend fun savePending(pending: PendingBankNotification): Boolean {
         val safePending = pending.copy(note = sanitizeNote(pending.note))
@@ -63,16 +66,27 @@ class NotificationCaptureStore @Inject constructor(
         return inserted
     }
 
-    suspend fun takePending(id: String): PendingBankNotification? {
-        var found: PendingBankNotification? = null
+    suspend fun processPendingDecision(
+        id: String,
+        process: suspend (PendingBankNotification) -> Boolean?,
+    ): PendingDecisionResult? = pendingDecisionMutex.withLock {
+        val pending = dataStore.data.first()[PENDING_KEY].orEmpty()
+            .mapNotNull(::decodePending)
+            .firstOrNull { it.id == id }
+            ?: return@withLock null
+        val approved = process(pending) ?: return@withLock PendingDecisionResult(pending, null)
         dataStore.edit { preferences ->
             val current = preferences[PENDING_KEY].orEmpty().mapNotNull(::decodePending)
-            found = current.firstOrNull { it.id == id }
-            if (found != null) {
-                preferences[PENDING_KEY] = current.filterNot { it.id == id }.map(::encodePending).toSet()
-            }
+            preferences[PENDING_KEY] = current.filterNot { it.id == id }.map(::encodePending).toSet()
+            val learning = preferences[LEARNING_KEY].orEmpty().mapNotNull(::decodeLearning).toMutableList()
+            val index = learning.indexOfFirst { it.fingerprint == pending.fingerprint }
+            val old = if (index >= 0) learning[index] else LearningStats(pending.fingerprint, 0, 0)
+            val updated = if (approved) old.copy(approved = old.approved + 1)
+            else old.copy(rejected = old.rejected + 1)
+            if (index >= 0) learning[index] = updated else learning += updated
+            preferences[LEARNING_KEY] = learning.map(::encodeLearning).toSet()
         }
-        return found
+        PendingDecisionResult(pending, approved)
     }
 
     suspend fun learnedDecision(fingerprint: String): LearnedCaptureDecision {
@@ -81,18 +95,6 @@ class NotificationCaptureStore @Inject constructor(
             .firstOrNull { it.fingerprint == fingerprint }
             ?: return LearnedCaptureDecision.NONE
         return LearnedCapturePolicy.decide(stats.approved, stats.rejected)
-    }
-
-    suspend fun recordDecision(fingerprint: String, approved: Boolean) {
-        dataStore.edit { preferences ->
-            val current = preferences[LEARNING_KEY].orEmpty().mapNotNull(::decodeLearning).toMutableList()
-            val index = current.indexOfFirst { it.fingerprint == fingerprint }
-            val old = if (index >= 0) current[index] else LearningStats(fingerprint, 0, 0)
-            val updated = if (approved) old.copy(approved = old.approved + 1)
-            else old.copy(rejected = old.rejected + 1)
-            if (index >= 0) current[index] = updated else current += updated
-            preferences[LEARNING_KEY] = current.map(::encodeLearning).toSet()
-        }
     }
 
     companion object {
@@ -160,3 +162,8 @@ class NotificationCaptureStore @Inject constructor(
             String(Base64.getUrlDecoder().decode(value))
     }
 }
+
+data class PendingDecisionResult(
+    val pending: PendingBankNotification,
+    val approved: Boolean?,
+)
