@@ -7,6 +7,8 @@ import androidx.navigation.compose.composable
 import com.notepay.core.designsystem.feedback.UiFeedback
 import com.notepay.core.navigation.PredictiveBackDestination
 import com.notepay.core.navigation.Route
+import com.notepay.core.navigation.navigateSingleTop
+import com.notepay.core.navigation.safePopBackStack
 import com.notepay.feature.backup.BackupRestoreScreen
 import com.notepay.feature.category.CategoryManagementScreen
 import com.notepay.feature.settings.AboutScreen
@@ -31,56 +33,16 @@ fun NavGraphBuilder.utilitiesGraph(
         } else {
             UtilitiesScreen(
                 onFeedback = onFeedback,
-                onNavigateToBillSplit = {
-                    navController.navigate(Route.BillSplit.path) {
-                        launchSingleTop = true
-                    }
-                },
-                onNavigateToSubscription = {
-                    navController.navigate(Route.Subscription.path) {
-                        launchSingleTop = true
-                    }
-                },
-                onNavigateToCurrencySettings = {
-                    navController.navigate(Route.CurrencySettings.path) {
-                        launchSingleTop = true
-                    }
-                },
-                onNavigateToCategoryManagement = {
-                    navController.navigate(Route.CategoryManagement.path) {
-                        launchSingleTop = true
-                    }
-                },
-                onNavigateToAppearanceLanguage = {
-                    navController.navigate(Route.AppearanceLanguage.path) {
-                        launchSingleTop = true
-                    }
-                },
-                onNavigateToAiSettings = {
-                    navController.navigate(Route.AiSettings.path) {
-                        launchSingleTop = true
-                    }
-                },
-                onNavigateToBackupRestore = {
-                    navController.navigate(Route.BackupRestore.path) {
-                        launchSingleTop = true
-                    }
-                },
-                onNavigateToNotificationSettings = {
-                    navController.navigate(Route.NotificationSettings.path) {
-                        launchSingleTop = true
-                    }
-                },
-                onNavigateToAbout = {
-                    navController.navigate(Route.About.path) {
-                        launchSingleTop = true
-                    }
-                },
-                onNavigateToDebtManagement = {
-                    navController.navigate(Route.DebtManagement.path) {
-                        launchSingleTop = true
-                    }
-                },
+                onNavigateToBillSplit = { navController.navigateSingleTop(Route.BillSplit.path) },
+                onNavigateToSubscription = { navController.navigateSingleTop(Route.Subscription.path) },
+                onNavigateToCurrencySettings = { navController.navigateSingleTop(Route.CurrencySettings.path) },
+                onNavigateToCategoryManagement = { navController.navigateSingleTop(Route.CategoryManagement.path) },
+                onNavigateToAppearanceLanguage = { navController.navigateSingleTop(Route.AppearanceLanguage.path) },
+                onNavigateToAiSettings = { navController.navigateSingleTop(Route.AiSettings.path) },
+                onNavigateToBackupRestore = { navController.navigateSingleTop(Route.BackupRestore.path) },
+                onNavigateToNotificationSettings = { navController.navigateSingleTop(Route.NotificationSettings.path) },
+                onNavigateToAbout = { navController.navigateSingleTop(Route.About.path) },
+                onNavigateToDebtManagement = { navController.navigateSingleTop(Route.DebtManagement.path) },
             )
         }
     }
@@ -92,62 +54,58 @@ private fun NavGraphBuilder.utilitiesSettingsDestinations(
     onFeedback: suspend (UiFeedback) -> Boolean,
 ) {
     composable(Route.CurrencySettings.path) {
-        PredictiveBackDestination(onBack = { navController.popBackStack() }) {
+        PredictiveBackDestination(onBack = { navController.safePopBackStack() }) {
             CurrencySettingsScreen(
-                onBack = { navController.popBackStack() },
-                onOpenConverter = {
-                    navController.navigate(Route.CurrencyConverter.path) { launchSingleTop = true }
-                },
+                onBack = { navController.safePopBackStack() },
+                onOpenConverter = { navController.navigateSingleTop(Route.CurrencyConverter.path) },
                 onFeedback = onFeedback,
             )
         }
     }
     composable(Route.CurrencyConverter.path) {
-        PredictiveBackDestination(onBack = { navController.popBackStack() }) {
-            CurrencyConverterScreen(onBack = { navController.popBackStack() })
+        PredictiveBackDestination(onBack = { navController.safePopBackStack() }) {
+            CurrencyConverterScreen(onBack = { navController.safePopBackStack() })
         }
     }
     composable(Route.CategoryManagement.path) {
-        PredictiveBackDestination(onBack = { navController.popBackStack() }) {
+        PredictiveBackDestination(onBack = { navController.safePopBackStack() }) {
             CategoryManagementScreen(
-                onBack = { navController.popBackStack() },
+                onBack = { navController.safePopBackStack() },
                 onFeedback = onFeedback,
             )
         }
     }
     composable(Route.AppearanceLanguage.path) {
-        PredictiveBackDestination(onBack = { navController.popBackStack() }) {
-            AppearanceLanguageScreen(onBack = { navController.popBackStack() })
+        PredictiveBackDestination(onBack = { navController.safePopBackStack() }) {
+            AppearanceLanguageScreen(onBack = { navController.safePopBackStack() })
         }
     }
     composable(Route.AiSettings.path) {
-        PredictiveBackDestination(onBack = { navController.popBackStack() }) {
+        PredictiveBackDestination(onBack = { navController.safePopBackStack() }) {
             AiSettingsScreen(
-                onBack = { navController.popBackStack() },
+                onBack = { navController.safePopBackStack() },
                 onFeedback = onFeedback,
             )
         }
     }
     composable(Route.BackupRestore.path) {
-        PredictiveBackDestination(onBack = { navController.popBackStack() }) {
-            BackupRestoreScreen(onBack = { navController.popBackStack() })
+        PredictiveBackDestination(onBack = { navController.safePopBackStack() }) {
+            BackupRestoreScreen(onBack = { navController.safePopBackStack() })
         }
     }
     composable(Route.NotificationSettings.path) {
-        PredictiveBackDestination(onBack = { navController.popBackStack() }) {
+        PredictiveBackDestination(onBack = { navController.safePopBackStack() }) {
             NotificationSettingsScreen(
-                onBack = { navController.popBackStack() },
+                onBack = { navController.safePopBackStack() },
                 onFeedback = onFeedback,
             )
         }
     }
     composable(Route.About.path) {
-        PredictiveBackDestination(onBack = { navController.popBackStack() }) {
+        PredictiveBackDestination(onBack = { navController.safePopBackStack() }) {
             AboutScreen(
-                onBack = { navController.popBackStack() },
-                onReplayOnboarding = {
-                    navController.navigate(Route.Welcome.path) { launchSingleTop = true }
-                },
+                onBack = { navController.safePopBackStack() },
+                onReplayOnboarding = { navController.navigateSingleTop(Route.Welcome.path) },
             )
         }
     }

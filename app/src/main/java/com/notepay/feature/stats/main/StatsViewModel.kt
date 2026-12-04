@@ -6,11 +6,13 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.notepay.R
 import com.notepay.ai.OnDeviceBudgetAdvisor
+import com.notepay.core.common.suspendRunCatching
 import com.notepay.core.designsystem.feedback.FeedbackDuration
 import com.notepay.core.designsystem.feedback.FeedbackType
 import com.notepay.core.designsystem.feedback.UiFeedback
 import com.notepay.core.designsystem.util.localizedName
 import com.notepay.data.datastore.AdvisorFeedbackStore
+import com.notepay.data.remote.CurrencyRateRepository
 import com.notepay.domain.analytics.AdvisorAvailability
 import com.notepay.domain.analytics.AdvisorCategorySummary
 import com.notepay.domain.analytics.AdvisorProvider
@@ -59,6 +61,7 @@ import kotlinx.datetime.LocalDate
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.number
 import kotlinx.datetime.toLocalDateTime
+import java.math.BigDecimal
 import javax.inject.Inject
 import kotlin.time.Clock
 
@@ -71,7 +74,8 @@ import kotlin.time.Clock
  * phép tính hay lưu trữ.
  */
 @HiltViewModel
-class StatsViewModel @Inject constructor(
+class StatsViewModel internal constructor(
+    private val currencyRateRepository: CurrencyRateRepository? = null,
     private val transactionRepo: TransactionRepository,
     private val walletRepo: WalletRepository,
     private val subscriptionRepo: SubscriptionRepository,
@@ -80,6 +84,18 @@ class StatsViewModel @Inject constructor(
     private val budgetAdvisor: OnDeviceBudgetAdvisor,
     savedStateHandle: SavedStateHandle = SavedStateHandle(),
 ) : ViewModel() {
+
+    @Inject
+    constructor(
+        transactionRepo: TransactionRepository,
+        walletRepo: WalletRepository,
+        subscriptionRepo: SubscriptionRepository,
+        advisorFeedbackStore: AdvisorFeedbackStore,
+        @ApplicationContext context: Context,
+        budgetAdvisor: OnDeviceBudgetAdvisor,
+        savedStateHandle: SavedStateHandle,
+        currencyRateRepository: CurrencyRateRepository,
+    ) : this(currencyRateRepository, transactionRepo, walletRepo, subscriptionRepo, advisorFeedbackStore, context, budgetAdvisor, savedStateHandle)
 
     private val zone = TimeZone.currentSystemDefault()
     private val today: LocalDate = Clock.System.now().toLocalDateTime(zone).date
@@ -100,6 +116,9 @@ class StatsViewModel @Inject constructor(
     val feedback = _feedback.asSharedFlow()
 
     private val _trendWindow = MutableStateFlow(TrendWindow.SIX_MONTHS)
+    private val _vndRates = MutableStateFlow<Map<String, BigDecimal>?>(
+        currencyRateRepository?.readCachedSnapshot()?.rates,
+    )
 
     private data class PeriodSelection(
         val period: StatsPeriod,
@@ -109,13 +128,15 @@ class StatsViewModel @Inject constructor(
     private data class FilterState(
         val period: StatsPeriod,
         val trendWindow: TrendWindow,
+        val vndRates: Map<String, BigDecimal>?,
     )
 
     private val filterState = combine(
         _periodSelection.map { it.period }.distinctUntilChanged(),
         _trendWindow,
-    ) { period, window ->
-        FilterState(period, window)
+        _vndRates,
+    ) { period, window, vndRates ->
+        FilterState(period, window, vndRates)
     }.distinctUntilChanged()
 
     /**
@@ -140,8 +161,11 @@ class StatsViewModel @Inject constructor(
     @Volatile private var latestAdvisorRequest: AdvisorRequest? = null
 
     init {
-        viewModelScope.launch {
-            refreshAdvisorAvailability()
+        viewModelScope.launch { refreshAdvisorAvailability() }
+        currencyRateRepository?.let { repo ->
+            viewModelScope.launch {
+                suspendRunCatching { repo.getVndRates() }.getOrNull()?.rates?.let { _vndRates.value = it }
+            }
         }
     }
 
@@ -161,6 +185,8 @@ class StatsViewModel @Inject constructor(
         val period = filters.period
         val activeWallet = wallets.find { it.isActive } ?: wallets.firstOrNull()
         val resolvedWalletId: Long? = activeWallet?.id
+        val walletCurrencyById = wallets.associate { it.id to it.currencyCode }
+        val vndRates = filters.vndRates
 
         // 1. Số liệu gốc: lọc theo kỳ + ví, so sánh kỳ trước, hạn mức, chi tiêu hôm nay.
         val snapshot = StatsSnapshotCalculator.snapshot(
@@ -172,6 +198,8 @@ class StatsViewModel @Inject constructor(
                 trendWindowMonths = filters.trendWindow.months,
                 today = today,
                 zone = zone,
+                walletCurrencyById = walletCurrencyById,
+                vndRates = vndRates,
             ),
         )
         val limitInCents = snapshot.budgetLimitInCents
@@ -334,6 +362,8 @@ class StatsViewModel @Inject constructor(
             selectedWalletId = resolvedWalletId,
             anchorDate = trendAnchor,
             zone = zone,
+            walletCurrencyById = walletCurrencyById,
+            vndRates = vndRates,
         )
 
         StatsUiState(

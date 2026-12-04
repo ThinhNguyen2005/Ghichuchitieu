@@ -1,6 +1,5 @@
 package com.notepay.feature.billsplit.main.sheet
 
-import android.view.HapticFeedbackConstants
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
@@ -23,6 +22,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -30,7 +30,9 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AccountBalance
@@ -53,13 +55,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -71,11 +74,13 @@ import coil3.compose.AsyncImage
 import com.notepay.R
 import com.notepay.domain.model.VietQrBank
 import com.notepay.domain.model.Wallet
+import com.notepay.core.designsystem.component.effect.FirefliesBackground
 import com.notepay.core.designsystem.theme.AppTheme
 import com.notepay.core.designsystem.util.VietQrGenerator
 import com.notepay.core.common.util.StringUtils
 import com.notepay.core.navigation.NotePayEmphasizedAccelerate
 import com.notepay.core.navigation.NotePayEmphasizedDecelerate
+import com.notepay.core.navigation.rememberNotePayHaptic
 import com.notepay.core.navigation.rememberNotePayReducedMotion
 
 private enum class VietQrStep { SelectBank, EnterAccount }
@@ -87,27 +92,44 @@ fun VietQrConfigFullScreenDialog(
     onDismiss: () -> Unit,
     onSave: (bankBin: String, accountNumber: String, accountName: String) -> Unit,
 ) {
-    var step by remember(wallet.bankBin) {
-        mutableStateOf(if (wallet.bankBin.isNullOrBlank()) VietQrStep.SelectBank else VietQrStep.EnterAccount)
+    var stepName by rememberSaveable(wallet.id, wallet.bankBin) {
+        mutableStateOf(
+            if (wallet.bankBin.isNullOrBlank()) VietQrStep.SelectBank.name else VietQrStep.EnterAccount.name,
+        )
     }
-    var selectedBank by remember(banks, wallet.bankBin) { mutableStateOf(banks.find { it.bin == wallet.bankBin }) }
-    var accountNumber by remember(wallet.accountNumber) { mutableStateOf(wallet.accountNumber.orEmpty()) }
-    var accountName by remember(wallet.accountName) { mutableStateOf(wallet.accountName.orEmpty()) }
-    val view = LocalView.current
+    val step = remember(stepName) {
+        VietQrStep.entries.firstOrNull { it.name == stepName } ?: VietQrStep.SelectBank
+    }
+    var selectedBankBin by rememberSaveable(wallet.id, wallet.bankBin) {
+        mutableStateOf(wallet.bankBin)
+    }
+    val selectedBank = remember(banks, selectedBankBin) {
+        banks.find { it.bin == selectedBankBin }
+    }
+    var accountNumber by rememberSaveable(wallet.id, wallet.accountNumber) {
+        mutableStateOf(wallet.accountNumber.orEmpty())
+    }
+    var accountName by rememberSaveable(wallet.id, wallet.accountName) {
+        mutableStateOf(wallet.accountName.orEmpty())
+    }
     val reducedMotion = rememberNotePayReducedMotion()
-    val playHaptic = { view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP) }
+    val performHaptic = rememberNotePayHaptic()
+    val playHaptic = { performHaptic(HapticFeedbackType.TextHandleMove) }
 
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-            _root_ide_package_.com.notepay.core.designsystem.component.effect.FirefliesBackground(
-                Modifier.fillMaxSize()
-            )
+            FirefliesBackground(Modifier.fillMaxSize())
             Column(
-                modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(horizontal = 20.dp),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .imePadding()
+                    .padding(horizontal = 20.dp),
             ) {
                 VietQrDialogHeader(
                     step = step,
-                    onBack = { playHaptic(); step = VietQrStep.SelectBank },
+                    onBack = { playHaptic(); stepName = VietQrStep.SelectBank.name },
                     onDismiss = onDismiss,
                 )
                 AnimatedContent(
@@ -137,7 +159,11 @@ fun VietQrConfigFullScreenDialog(
                         VietQrStep.SelectBank -> BankSelectionStep(
                             banks = banks,
                             selectedBank = selectedBank,
-                            onBankSelected = { bank -> playHaptic(); selectedBank = bank; step = VietQrStep.EnterAccount },
+                            onBankSelected = { bank ->
+                                playHaptic()
+                                selectedBankBin = bank.bin
+                                stepName = VietQrStep.EnterAccount.name
+                            },
                         )
                         VietQrStep.EnterAccount -> AccountDetailsStep(
                             walletName = wallet.name,
@@ -146,7 +172,7 @@ fun VietQrConfigFullScreenDialog(
                             onAccountNumberChange = { accountNumber = it.filter(Char::isDigit) },
                             accountName = accountName,
                             onAccountNameChange = { accountName = VietQrGenerator.formatAccountName(it) },
-                            onChangeBank = { playHaptic(); step = VietQrStep.SelectBank },
+                            onChangeBank = { playHaptic(); stepName = VietQrStep.SelectBank.name },
                             onSave = {
                                 val bank = selectedBank ?: return@AccountDetailsStep
                                 playHaptic()
@@ -203,7 +229,7 @@ private fun StepDot(number: String, label: String, active: Boolean, color: Color
 
 @Composable
 private fun BankSelectionStep(banks: List<VietQrBank>, selectedBank: VietQrBank?, onBankSelected: (VietQrBank) -> Unit) {
-    var query by remember { mutableStateOf("") }
+    var query by rememberSaveable { mutableStateOf("") }
     val normalizedQuery = remember(query) {
         StringUtils.removeVietnameseAccents(query).trim()
     }
@@ -327,31 +353,83 @@ private fun AccountDetailsStep(
     onSave: () -> Unit,
 ) {
     val isLargeFont = LocalDensity.current.fontScale >= 1.45f
-    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        Text(stringResource(R.string.billsplit_receiving_info), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-        Text(stringResource(R.string.billsplit_wallet_format, walletName), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Card(
+    Column(Modifier.fillMaxSize()) {
+        Column(
             modifier = Modifier
+                .weight(1f)
                 .fillMaxWidth()
-                .defaultMinSize(minHeight = 48.dp)
-                .clickable(onClick = onChangeBank),
-            shape = AppTheme.shapes.corner16,
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            if (isLargeFont) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
+            Text(stringResource(R.string.billsplit_receiving_info), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+            Text(stringResource(R.string.billsplit_wallet_format, walletName), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 48.dp)
+                    .clickable(onClick = onChangeBank),
+                shape = AppTheme.shapes.corner16,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            ) {
+                if (isLargeFont) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            BankLogo(bank?.logoUrl, Modifier.size(40.dp))
+                            Spacer(Modifier.weight(1f))
+                            Text(
+                                text = stringResource(R.string.billsplit_change),
+                                color = MaterialTheme.colorScheme.primary,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                        Text(
+                            text = bank?.shortName ?: stringResource(R.string.billsplit_no_bank_selected),
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = bank?.name.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                } else {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
                         verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         BankLogo(bank?.logoUrl, Modifier.size(40.dp))
-                        Spacer(Modifier.weight(1f))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = bank?.shortName ?: stringResource(R.string.billsplit_no_bank_selected),
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = bank?.name.orEmpty(),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                         Text(
                             text = stringResource(R.string.billsplit_change),
                             color = MaterialTheme.colorScheme.primary,
@@ -359,79 +437,36 @@ private fun AccountDetailsStep(
                             fontWeight = FontWeight.Bold,
                         )
                     }
-                    Text(
-                        text = bank?.shortName ?: stringResource(R.string.billsplit_no_bank_selected),
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = bank?.name.orEmpty(),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            } else {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    BankLogo(bank?.logoUrl, Modifier.size(40.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = bank?.shortName ?: stringResource(R.string.billsplit_no_bank_selected),
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = bank?.name.orEmpty(),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    Text(
-                        text = stringResource(R.string.billsplit_change),
-                        color = MaterialTheme.colorScheme.primary,
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold,
-                    )
                 }
             }
+            OutlinedTextField(
+                value = accountNumber,
+                onValueChange = onAccountNumberChange,
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text(stringResource(R.string.billsplit_account_number_label)) },
+                leadingIcon = { Icon(Icons.Rounded.CreditCard, contentDescription = null) },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                singleLine = true,
+                shape = AppTheme.shapes.corner16,
+            )
+            OutlinedTextField(
+                value = accountName,
+                onValueChange = onAccountNameChange,
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text(stringResource(R.string.transfer_account_name)) },
+                supportingText = { Text(stringResource(R.string.billsplit_account_name_normalized)) },
+                leadingIcon = { Icon(Icons.Rounded.Person, contentDescription = null) },
+                singleLine = true,
+                shape = AppTheme.shapes.corner16,
+            )
         }
-        OutlinedTextField(
-            value = accountNumber,
-            onValueChange = onAccountNumberChange,
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text(stringResource(R.string.billsplit_account_number_label)) },
-            leadingIcon = { Icon(Icons.Rounded.CreditCard, contentDescription = null) },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-            singleLine = true,
-            shape = AppTheme.shapes.corner16,
-        )
-        OutlinedTextField(
-            value = accountName,
-            onValueChange = onAccountNameChange,
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text(stringResource(R.string.transfer_account_name)) },
-            supportingText = { Text(stringResource(R.string.billsplit_account_name_normalized)) },
-            leadingIcon = { Icon(Icons.Rounded.Person, contentDescription = null) },
-            singleLine = true,
-            shape = AppTheme.shapes.corner16,
-        )
-        Spacer(Modifier.weight(1f))
+        Spacer(Modifier.height(12.dp))
         Button(
             onClick = onSave,
             enabled = bank != null && accountNumber.isNotBlank() && accountName.isNotBlank(),
             modifier = Modifier
                 .fillMaxWidth()
+                .padding(bottom = 12.dp)
                 .defaultMinSize(minHeight = 52.dp),
             shape = AppTheme.shapes.corner16,
             colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),

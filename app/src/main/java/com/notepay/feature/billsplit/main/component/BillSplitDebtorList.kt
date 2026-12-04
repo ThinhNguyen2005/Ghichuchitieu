@@ -499,7 +499,7 @@ private fun SelectedDebtorCard(
                 modifier = Modifier.fillMaxWidth(),
                 label = { Text(stringResource(R.string.billsplit_person_amount)) },
                 placeholder = { Text("0") },
-                suffix = { Text("₫") },
+                suffix = { Text(MoneyFormatter.symbolForCode(MoneyFormatter.config.currencyCode)) },
                 supportingText = if (amountIsInvalid) {
                     { Text(stringResource(R.string.billsplit_amount_invalid)) }
                 } else {

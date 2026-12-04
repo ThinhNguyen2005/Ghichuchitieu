@@ -119,9 +119,9 @@ fun NotePayNavHost(
     val quickTransferViewModel: QuickTransferViewModel = hiltViewModel()
     val viewTransactionLabel = stringResource(R.string.action_view_transaction)
 
-    LaunchedEffect(pendingRoute, startDestination, currentRoute) {
+    LaunchedEffect(pendingRoute, currentRoute) {
         val target = pendingRoute ?: return@LaunchedEffect
-        val isOnboarding = startDestination == Route.Welcome.path || currentRoute == Route.Welcome.path
+        val isOnboarding = currentRoute == Route.Welcome.path
         if (currentRoute == null || isOnboarding) return@LaunchedEffect
         try {
             navController.navigate(target) {
@@ -299,8 +299,9 @@ fun NotePayNavHost(
                             composable(Route.Welcome.path) {
                                 OnboardingRoute(
                                     onComplete = {
+                                        onCompleteWelcome()
                                         navController.navigate(Route.Home.path) {
-                                            popUpTo(navController.graph.id) { inclusive = true }
+                                            popUpTo(Route.Welcome.path) { inclusive = true }
                                             launchSingleTop = true
                                         }
                                     },

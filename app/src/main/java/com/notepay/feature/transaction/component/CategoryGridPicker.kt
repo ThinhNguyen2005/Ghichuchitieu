@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -30,9 +31,13 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
@@ -79,6 +84,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -681,7 +687,7 @@ private fun AddCategoryBottomSheet(
     onConfirm: (name: String, color: Long, iconId: String) -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var name by remember { mutableStateOf("") }
+    var name by rememberSaveable { mutableStateOf("") }
 
     val colors = remember {
         listOf(
@@ -690,8 +696,8 @@ private fun AddCategoryBottomSheet(
             0xFFFFB74DL, 0xFF90A4AEL,
         )
     }
-    var selectedColor by remember { mutableLongStateOf(colors.first()) }
-    var selectedIconId by remember { mutableStateOf(customCategoryIconOptions.first().id) }
+    var selectedColor by rememberSaveable { mutableLongStateOf(colors.first()) }
+    var selectedIconId by rememberSaveable { mutableStateOf(customCategoryIconOptions.first().id) }
 
     NotePayModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -701,6 +707,8 @@ private fun AddCategoryBottomSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
+                .imePadding()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 24.dp, vertical = 8.dp)
                 .padding(bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -725,15 +733,26 @@ private fun AddCategoryBottomSheet(
                 style = MaterialTheme.typography.titleSmall,
                 color = AppTheme.colors.textPrimary,
             )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
+            LazyRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .selectableGroup(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                colors.take(6).forEach { colorVal ->
+                itemsIndexed(colors, key = { _, colorVal -> colorVal }) { index, colorVal ->
                     val isSel = selectedColor == colorVal
+                    val colorCd = stringResource(
+                        R.string.category_color_option_cd,
+                        (index + 1).toString(),
+                    )
                     Box(
                         modifier = Modifier
-                            .minimumInteractiveComponentSize()
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            .semantics(mergeDescendants = true) {
+                                contentDescription = colorCd
+                                role = Role.RadioButton
+                                selected = isSel
+                            }
                             .clickable { selectedColor = colorVal },
                         contentAlignment = Alignment.Center,
                     ) {

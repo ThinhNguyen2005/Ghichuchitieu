@@ -9,6 +9,7 @@ import com.notepay.domain.money.Money
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.TimeZone
 import org.junit.Test
+import java.math.BigDecimal
 import kotlin.time.Instant
 
 class StatsSnapshotCalculatorTest {
@@ -133,5 +134,40 @@ class StatsSnapshotCalculatorTest {
 
         assertThat(result.currentMonthExpenseInCents).isEqualTo(180_000L)
         assertThat(result.filteredTransactions.none { it.isInternalTransfer }).isTrue()
+    }
+
+    @Test
+    fun `snapshot converts foreign currency wallet amounts to VND using vndRates`() {
+        val vndWallet = TestData.wallet(id = 1L, budgetLimit = Money.fromMajorUnit(5_000_000L))
+            .copy(currencyCode = "VND")
+        val usdWallet = TestData.wallet(id = 2L, name = "USD", budgetLimit = Money(20_000L)) // $200 = 5M VND
+            .copy(currencyCode = "USD")
+        val rates = mapOf("VND" to BigDecimal.ONE, "USD" to BigDecimal("0.00004"))
+        val mixedTxs = listOf(
+            expense("2026-02-10T03:00:00Z", 10_000L, walletId = 2L), // $100 = 2.5M VND in Feb
+            expense("2026-03-10T03:00:00Z", 1_000_000_00L, walletId = 1L), // 1M VND in Mar
+            expense("2026-03-15T02:00:00Z", 10_000L, walletId = 2L), // $100 = 2.5M VND today
+        )
+
+        val result = StatsSnapshotCalculator.snapshot(
+            StatsSnapshotInput(
+                transactions = mixedTxs,
+                wallets = listOf(vndWallet, usdWallet),
+                period = marchPeriod,
+                selectedWalletId = null,
+                trendWindowMonths = 2,
+                today = today,
+                zone = TimeZone.UTC,
+                walletCurrencyById = mapOf(1L to "VND", 2L to "USD"),
+                vndRates = rates,
+            ),
+        )
+
+        assertThat(result.currentMonthExpenseInCents).isEqualTo(350_000_000L) // 1M + 2.5M VND
+        assertThat(result.spentTodayInCents).isEqualTo(250_000_000L) // 2.5M VND
+        assertThat(result.previousExpenseInCents).isEqualTo(250_000_000L) // 2.5M VND
+        assertThat(result.budgetLimitInCents).isEqualTo(1_000_000_000L) // 5M + 5M VND
+        assertThat(result.trendMonths.map { it.expenseInCents })
+            .containsExactly(250_000_000L, 350_000_000L).inOrder()
     }
 }

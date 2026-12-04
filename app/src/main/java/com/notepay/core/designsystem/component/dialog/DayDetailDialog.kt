@@ -39,6 +39,7 @@ import com.notepay.R
 import com.notepay.domain.model.Subscription
 import com.notepay.domain.model.Transaction
 import com.notepay.domain.model.TransactionType
+import com.notepay.core.designsystem.component.feedback.EmptyStateWithAction
 import com.notepay.core.designsystem.formatter.MoneyFormatter
 import kotlin.time.Clock
 import kotlinx.datetime.LocalDate
@@ -125,7 +126,7 @@ fun DayDetailDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 if (subscriptions.isEmpty() && transactions.isEmpty()) {
-                    _root_ide_package_.com.notepay.core.designsystem.component.feedback.EmptyStateWithAction(
+                    EmptyStateWithAction(
                         icon = Icons.Outlined.FolderOpen,
                         title = stringResource(R.string.state_empty_note),
                         description = stringResource(R.string.day_detail_empty_desc)

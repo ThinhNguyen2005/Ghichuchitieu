@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -84,7 +85,7 @@ class MainViewModel @Inject constructor(
         } else {
             Route.Home.path
         }
-    }.stateIn(
+    }.take(1).stateIn(
         scope = viewModelScope,
         started = SharingStarted.Eagerly,
         initialValue = null,

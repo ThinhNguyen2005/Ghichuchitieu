@@ -108,6 +108,7 @@ fun BillSplitScreen(
     onBack: () -> Unit = {},
     onAddExpense: () -> Unit = {},
     initialShowCreate: Boolean = false,
+    initialTransactionId: Long? = null,
     onClearShowCreate: () -> Unit = {},
     viewModel: BillSplitViewModel = hiltViewModel(),
 ) {
@@ -122,6 +123,7 @@ fun BillSplitScreen(
     }
 
     var showCreateDialog by rememberSaveable { mutableStateOf(false) }
+    var createDialogTransactionId by rememberSaveable { mutableStateOf<Long?>(null) }
     var showPaidHistory by rememberSaveable { mutableStateOf(false) }
     var qrConfigWalletId by remember { mutableStateOf<Long?>(null) }
     var pendingDeleteBill by remember { mutableStateOf<BillSplitItemState?>(null) }
@@ -130,8 +132,9 @@ fun BillSplitScreen(
         showPaidHistory = false
     }
 
-    LaunchedEffect(initialShowCreate) {
+    LaunchedEffect(initialShowCreate, initialTransactionId) {
         if (initialShowCreate) {
+            createDialogTransactionId = initialTransactionId
             showCreateDialog = true
             onClearShowCreate()
         }
@@ -244,7 +247,10 @@ fun BillSplitScreen(
                                         title = emptyTitle,
                                         icon = Icons.AutoMirrored.Outlined.ReceiptLong,
                                         actionLabel = createCta,
-                                        onClick = { showCreateDialog = true },
+                                        onClick = {
+                                            createDialogTransactionId = null
+                                            showCreateDialog = true
+                                        },
                                         modifier = Modifier.fillMaxWidth(),
                                     )
                                 }
@@ -319,7 +325,10 @@ fun BillSplitScreen(
 
         if (!showPaidHistory && unpaidGroups.isNotEmpty()) {
             ExtendedFloatingActionButton(
-                onClick = { showCreateDialog = true },
+                onClick = {
+                    createDialogTransactionId = null
+                    showCreateDialog = true
+                },
                 icon = { Icon(Icons.Rounded.Add, contentDescription = null) },
                 text = {
                     Text(
@@ -364,15 +373,21 @@ fun BillSplitScreen(
         BillSplitCreateSheet(
             recentTransactions = state.recentTransactions,
             allDebtorNames = allDebtorNames,
+            initialTransactionId = createDialogTransactionId,
             onAddExpense = {
                 showCreateDialog = false
+                createDialogTransactionId = null
                 onAddExpense()
             },
             onConfirm = { parentTransactionId, entries ->
                 viewModel.createBillSplits(parentTransactionId, entries)
                 showCreateDialog = false
+                createDialogTransactionId = null
             },
-            onDismiss = { showCreateDialog = false },
+            onDismiss = {
+                showCreateDialog = false
+                createDialogTransactionId = null
+            },
         )
     }
 

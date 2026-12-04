@@ -3,6 +3,7 @@ package com.notepay.domain.export
 import com.notepay.domain.model.TransactionType
 import java.io.ByteArrayOutputStream
 import java.io.OutputStream
+import java.math.BigDecimal
 import java.util.Locale
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -42,9 +43,9 @@ class PureKotlinXlsxExporter {
         val rows = StringBuilder()
         rows.append(xmlRow(1, listOf(strCell(0, 1, "Chi tieu", style = 1), strCell(1, 1, "Gia tri", style = 1))))
         rows.append(xmlRow(2, listOf(strCell(0, 2, "Ky bao cao"), strCell(1, 2, "${report.startDate} - ${report.endDate}"))))
-        rows.append(xmlRow(3, listOf(strCell(0, 3, "Tong thu"), numCell(1, 3, report.totalIncomeMajor, style = 2))))
-        rows.append(xmlRow(4, listOf(strCell(0, 4, "Tong chi"), numCell(1, 4, report.totalExpenseMajor, style = 2))))
-        rows.append(xmlRow(5, listOf(strCell(0, 5, "Loi nhuan rong (Thu - Chi)"), numCell(1, 5, report.netProfitMajor, style = 2))))
+        rows.append(xmlRow(3, listOf(strCell(0, 3, "Tong thu"), amountCell(1, 3, report.totalIncomeAmount))))
+        rows.append(xmlRow(4, listOf(strCell(0, 4, "Tong chi"), amountCell(1, 4, report.totalExpenseAmount))))
+        rows.append(xmlRow(5, listOf(strCell(0, 5, "Loi nhuan rong (Thu - Chi)"), amountCell(1, 5, report.netProfitAmount))))
 
         val ratioCell = report.incomeExpenseRatio?.let { ratio ->
             decimalCell(1, 6, ratio, style = 3)
@@ -69,9 +70,9 @@ class PureKotlinXlsxExporter {
                         strCell(0, r, w.walletName),
                         strCell(1, r, w.purpose.name),
                         strCell(2, r, w.currencyCode),
-                        numCell(3, r, w.totalIncomeMajor, style = 2),
-                        numCell(4, r, w.totalExpenseMajor, style = 2),
-                        numCell(5, r, w.netMajor, style = 2),
+                        amountCell(3, r, w.totalIncomeAmount),
+                        amountCell(4, r, w.totalExpenseAmount),
+                        amountCell(5, r, w.netAmount),
                         numCell(6, r, w.transactionCount.toLong(), style = 0),
                     ),
                 ),
@@ -100,7 +101,7 @@ class PureKotlinXlsxExporter {
                         strCell(1, r, typeLabel),
                         strCell(2, r, item.categoryName),
                         strCell(3, r, item.walletName),
-                        numCell(4, r, item.amountMajor, style = 2),
+                        amountCell(4, r, item.amountDecimal),
                         strCell(5, r, item.currencyCode),
                         strCell(6, r, item.note),
                     ),
@@ -129,7 +130,7 @@ class PureKotlinXlsxExporter {
                         strCell(0, r, cat.categoryName),
                         strCell(1, r, typeLabel),
                         numCell(2, r, cat.transactionCount.toLong(), style = 0),
-                        numCell(3, r, cat.totalMajor, style = 2),
+                        amountCell(3, r, cat.totalAmount),
                         decimalCell(4, r, cat.shareRatio, style = 3),
                     ),
                 ),
@@ -155,6 +156,11 @@ class PureKotlinXlsxExporter {
 
     private fun numCell(col: Int, row: Int, value: Long, style: Int): String =
         "<c r=\"${cellRef(col, row)}\" s=\"$style\" t=\"n\"><v>$value</v></c>"
+
+    private fun amountCell(col: Int, row: Int, value: BigDecimal): String {
+        val style = if (value.scale() > 0) 4 else 2
+        return "<c r=\"${cellRef(col, row)}\" s=\"$style\" t=\"n\"><v>${value.toPlainString()}</v></c>"
+    }
 
     private fun decimalCell(col: Int, row: Int, value: Double, style: Int): String {
         val safeVal = if (value.isFinite()) String.format(Locale.ROOT, "%.4f", value) else "0"
@@ -235,11 +241,12 @@ class PureKotlinXlsxExporter {
   <cellStyleXfs count="1">
     <xf numFmtId="0" fontId="0" fillId="0" borderId="0"/>
   </cellStyleXfs>
-  <cellXfs count="4">
+  <cellXfs count="5">
     <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
     <xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/>
     <xf numFmtId="3" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
     <xf numFmtId="10" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
+    <xf numFmtId="4" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
   </cellXfs>
 </styleSheet>"""
     }

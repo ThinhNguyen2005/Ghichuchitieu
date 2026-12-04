@@ -2,6 +2,7 @@ package com.notepay.feature.transaction.natural
 
 import android.content.Context
 import androidx.compose.runtime.Immutable
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.notepay.R
@@ -35,12 +36,17 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
+import kotlinx.datetime.LocalDate
 import kotlinx.datetime.LocalDateTime
 import kotlinx.datetime.LocalTime
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toInstant
 import kotlinx.datetime.toLocalDateTime
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.Json
 import javax.inject.Inject
 import kotlin.time.Clock
 
@@ -73,9 +79,30 @@ class NaturalEntryViewModel @Inject constructor(
     private val hybridNaturalParser: HybridNaturalTransactionParser,
     @param:ApplicationContext private val context: Context,
     @param:IoDispatcher private val ioDispatcher: CoroutineDispatcher,
+    savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
 
-    private val _state = MutableStateFlow(NaturalEntryUiState())
+    internal constructor(
+        addTransactionUseCase: AddTransactionUseCase,
+        walletRepository: WalletRepository,
+        categoryRepository: CategoryRepository,
+        suggestCategoryUseCase: SuggestCategoryUseCase,
+        hybridNaturalParser: HybridNaturalTransactionParser,
+        context: Context,
+        ioDispatcher: CoroutineDispatcher,
+    ) : this(
+        addTransactionUseCase = addTransactionUseCase,
+        walletRepository = walletRepository,
+        categoryRepository = categoryRepository,
+        suggestCategoryUseCase = suggestCategoryUseCase,
+        hybridNaturalParser = hybridNaturalParser,
+        context = context,
+        ioDispatcher = ioDispatcher,
+        savedStateHandle = SavedStateHandle(),
+    )
+
+    private val draftStore = NaturalEntryDraftStore(savedStateHandle)
+    private val _state = MutableStateFlow(draftStore.initialState)
     val state = _state.asStateFlow()
 
     private val _feedback = MutableSharedFlow<UiFeedback>(extraBufferCapacity = 1)
@@ -122,7 +149,7 @@ class NaturalEntryViewModel @Inject constructor(
     fun onInputChanged(input: String) {
         val capped = input.take(MAX_NATURAL_INPUT_LENGTH)
         val parsed = hybridNaturalParser.parseOnDevice(capped)
-        _state.update {
+        val next = _state.updateAndGet {
             it.copy(
                 rawInput = capped,
                 drafts = parsed.drafts,
@@ -131,10 +158,12 @@ class NaturalEntryViewModel @Inject constructor(
                 showAiFallbackNotice = false,
             )
         }
+        draftStore.sync(next)
     }
 
     fun onWalletSelected(walletId: Long) {
-        _state.update { it.copy(selectedWalletId = walletId) }
+        val next = _state.updateAndGet { it.copy(selectedWalletId = walletId) }
+        draftStore.sync(next)
     }
 
     fun onAnalyzeWithAi() {
@@ -152,7 +181,7 @@ class NaturalEntryViewModel @Inject constructor(
         viewModelScope.launch(ioDispatcher) {
             try {
                 val aiResult = hybridNaturalParser.parseWithAi(inputSnapshot, tier1Snapshot, forceAi = true)
-                _state.update { state ->
+                val updatedState = _state.updateAndGet { state ->
                     if (state.rawInput.trim() != inputSnapshot) {
                         state.copy(isAiLoading = false)
                     } else {
@@ -168,7 +197,8 @@ class NaturalEntryViewModel @Inject constructor(
                         )
                     }
                 }
-                if (_state.value.rawInput.trim() == inputSnapshot) {
+                if (updatedState.rawInput.trim() == inputSnapshot) {
+                    draftStore.sync(updatedState)
                     when (aiResult.fallbackNotice) {
                         NaturalFallbackNotice.AI_QUOTA_OR_KEY_ERROR -> {
                             _feedback.emit(
@@ -199,17 +229,19 @@ class NaturalEntryViewModel @Inject constructor(
     }
 
     fun onUpdateDraft(updated: NaturalTransactionDraft) {
-        _state.update { state ->
+        val next = _state.updateAndGet { state ->
             state.copy(
                 drafts = state.drafts.map { if (it.id == updated.id) updated else it },
             )
         }
+        draftStore.sync(next)
     }
 
     fun onRemoveDraft(draftId: String) {
-        _state.update { state ->
+        val next = _state.updateAndGet { state ->
             state.copy(drafts = state.drafts.filterNot { it.id == draftId })
         }
+        draftStore.sync(next)
     }
 
     fun onSaveAllDrafts() {
@@ -264,6 +296,7 @@ class NaturalEntryViewModel @Inject constructor(
 
     fun reset() {
         voiceBaseInput = null
+        draftStore.clearDrafts()
         _state.update {
             it.copy(
                 rawInput = "",
@@ -363,5 +396,126 @@ class NaturalEntryViewModel @Inject constructor(
 
     private companion object {
         const val MAX_NATURAL_INPUT_LENGTH = 500
+    }
+}
+
+@Serializable
+private data class PersistedNaturalDraft(
+    val id: String,
+    val amountVnd: Long,
+    val type: String,
+    val categoryId: String,
+    val categoryName: String = "",
+    val categoryColorArgb: Long = 0L,
+    val categoryIsIncome: Boolean = false,
+    val categoryIsCustom: Boolean = false,
+    val categoryIconId: String = "category_other",
+    val note: String,
+    val dateIso: String,
+    val confidence: Float,
+)
+
+private class NaturalEntryDraftStore(
+    private val handle: SavedStateHandle,
+) {
+    val initialState: NaturalEntryUiState = run {
+        val rawInput = handle.get<String>(KEY_RAW_INPUT).orEmpty()
+        val encodedDrafts = handle.get<String>(KEY_DRAFTS_JSON)
+        val restoredDrafts = if (encodedDrafts.isNullOrBlank()) {
+            emptyList()
+        } else {
+            runCatching {
+                draftJson.decodeFromString(draftListSerializer, encodedDrafts)
+                    .mapNotNull { dto ->
+                        val txType = TransactionType.entries.firstOrNull { it.name == dto.type }
+                            ?: return@mapNotNull null
+                        val parsedDate = runCatching { LocalDate.parse(dto.dateIso) }.getOrNull()
+                            ?: return@mapNotNull null
+                        val category = Category.getAll().firstOrNull { it.id == dto.categoryId }
+                            ?: if (dto.categoryIsCustom && dto.categoryName.isNotBlank()) {
+                                Category(
+                                    id = dto.categoryId,
+                                    displayName = dto.categoryName,
+                                    colorArgb = dto.categoryColorArgb,
+                                    isIncome = dto.categoryIsIncome,
+                                    isCustom = true,
+                                    iconId = dto.categoryIconId,
+                                )
+                            } else {
+                                if (txType == TransactionType.INCOME) Category.DEFAULT_INCOME else Category.DEFAULT_EXPENSE
+                            }
+                        NaturalTransactionDraft(
+                            id = dto.id,
+                            amountVnd = dto.amountVnd,
+                            type = txType,
+                            category = category,
+                            note = dto.note,
+                            date = parsedDate,
+                            confidence = dto.confidence,
+                        )
+                    }
+            }.getOrDefault(emptyList())
+        }
+        val restoredSource = handle.get<String>(KEY_PARSE_SOURCE)
+            ?.let { name -> NaturalParseSource.entries.firstOrNull { it.name == name } }
+            ?: NaturalParseSource.ON_DEVICE
+        NaturalEntryUiState(
+            rawInput = rawInput,
+            drafts = restoredDrafts,
+            needsAiFallback = handle.get<Boolean>(KEY_NEEDS_AI_FALLBACK) ?: false,
+            source = restoredSource,
+            selectedWalletId = handle.get<Long>(KEY_SELECTED_WALLET_ID),
+        )
+    }
+
+    fun sync(state: NaturalEntryUiState) {
+        handle[KEY_RAW_INPUT] = state.rawInput
+        handle[KEY_NEEDS_AI_FALLBACK] = state.needsAiFallback
+        handle[KEY_PARSE_SOURCE] = state.source.name
+        handle[KEY_SELECTED_WALLET_ID] = state.selectedWalletId
+
+        val dtos = state.drafts.take(MAX_PERSISTED_DRAFTS).map { draft ->
+            PersistedNaturalDraft(
+                id = draft.id,
+                amountVnd = draft.amountVnd,
+                type = draft.type.name,
+                categoryId = draft.category.id,
+                categoryName = if (draft.category.isCustom) draft.category.displayName else "",
+                categoryColorArgb = if (draft.category.isCustom) draft.category.colorArgb else 0L,
+                categoryIsIncome = draft.category.isIncome,
+                categoryIsCustom = draft.category.isCustom,
+                categoryIconId = if (draft.category.isCustom) draft.category.iconId else "category_other",
+                note = draft.note,
+                dateIso = draft.date.toString(),
+                confidence = draft.confidence,
+            )
+        }
+        val encoded = runCatching { draftJson.encodeToString(draftListSerializer, dtos) }.getOrDefault("")
+        if (encoded.length <= MAX_DRAFTS_JSON_CHARS) {
+            handle[KEY_DRAFTS_JSON] = encoded
+        } else {
+            handle.remove<String>(KEY_DRAFTS_JSON)
+        }
+    }
+
+    fun clearDrafts() {
+        handle.remove<String>(KEY_RAW_INPUT)
+        handle.remove<String>(KEY_DRAFTS_JSON)
+        handle.remove<Boolean>(KEY_NEEDS_AI_FALLBACK)
+        handle.remove<String>(KEY_PARSE_SOURCE)
+    }
+
+    private companion object {
+        val draftJson = Json { ignoreUnknownKeys = true }
+        val draftListSerializer = ListSerializer(PersistedNaturalDraft.serializer())
+
+        const val MAX_PERSISTED_DRAFTS = 30
+        const val MAX_DRAFTS_JSON_CHARS = 16_384
+
+        const val KEY_RAW_INPUT = "natural_entry_raw_input"
+        const val KEY_DRAFTS_JSON = "natural_entry_drafts_json"
+        const val KEY_NEEDS_AI_FALLBACK = "natural_entry_needs_ai_fallback"
+        const val KEY_PARSE_SOURCE = "natural_entry_parse_source"
+        const val KEY_SELECTED_WALLET_ID = "natural_entry_selected_wallet_id"
     }
 }

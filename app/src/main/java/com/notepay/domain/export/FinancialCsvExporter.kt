@@ -36,7 +36,7 @@ class FinancialCsvExporter {
             builder.append(sanitizeAndEscapeCsvField(typeLabel)).append(',')
             builder.append(sanitizeAndEscapeCsvField(row.categoryName)).append(',')
             builder.append(sanitizeAndEscapeCsvField(row.walletName)).append(',')
-            builder.append(row.amountMajor.toString()).append(',')
+            builder.append(row.amountDecimal.toPlainString()).append(',')
             builder.append(sanitizeAndEscapeCsvField(row.currencyCode)).append(',')
             builder.append(sanitizeAndEscapeCsvField(row.note)).append('\n')
         }

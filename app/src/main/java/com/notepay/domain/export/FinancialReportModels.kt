@@ -3,6 +3,7 @@ package com.notepay.domain.export
 import com.notepay.domain.model.TransactionType
 import com.notepay.domain.model.WalletPurpose
 import kotlinx.datetime.LocalDate
+import java.math.BigDecimal
 
 enum class ExportFormat {
     XLSX,
@@ -38,6 +39,9 @@ data class WalletReportBreakdown(
     val totalExpenseMajor: Long,
     val netMajor: Long,
     val transactionCount: Int,
+    val totalIncomeAmount: BigDecimal = BigDecimal.valueOf(totalIncomeMajor),
+    val totalExpenseAmount: BigDecimal = BigDecimal.valueOf(totalExpenseMajor),
+    val netAmount: BigDecimal = BigDecimal.valueOf(netMajor),
 )
 
 data class CategoryReportBreakdown(
@@ -47,6 +51,7 @@ data class CategoryReportBreakdown(
     val transactionCount: Int,
     val totalMajor: Long,
     val shareRatio: Double,
+    val totalAmount: BigDecimal = BigDecimal.valueOf(totalMajor),
 )
 
 data class ReportTransactionRow(
@@ -57,6 +62,7 @@ data class ReportTransactionRow(
     val amountMajor: Long,
     val currencyCode: String,
     val note: String,
+    val amountDecimal: BigDecimal = BigDecimal.valueOf(amountMajor),
 )
 
 data class FinancialReportData(
@@ -69,4 +75,8 @@ data class FinancialReportData(
     val walletBreakdowns: List<WalletReportBreakdown>,
     val rows: List<ReportTransactionRow>,
     val categoryBreakdowns: List<CategoryReportBreakdown>,
+    val summaryCurrencyCode: String = "VND",
+    val totalIncomeAmount: BigDecimal = BigDecimal.valueOf(totalIncomeMajor),
+    val totalExpenseAmount: BigDecimal = BigDecimal.valueOf(totalExpenseMajor),
+    val netProfitAmount: BigDecimal = BigDecimal.valueOf(netProfitMajor),
 )

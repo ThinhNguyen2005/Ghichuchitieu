@@ -1,6 +1,7 @@
 package com.notepay.feature.subscription
 
 import android.content.Context
+import androidx.lifecycle.SavedStateHandle
 import app.cash.turbine.test
 import com.google.common.truth.Truth.assertThat
 import com.notepay.MainDispatcherRule
@@ -116,5 +117,36 @@ class SubscriptionViewModelTest {
         coVerify(exactly = 1) { subRepo.delete(12L) }
         coVerify(exactly = 1) { subRepo.upsert(match { it.id == 0L && it.name == "iCloud" }) }
         collector.cancel()
+    }
+
+    @Test
+    fun `showAddDialog with prefill populates form and persists into SavedStateHandle`() {
+        val subRepo = mockk<SubscriptionRepository>(relaxed = true) {
+            every { observeAll() } returns flowOf(emptyList())
+            every { observeUpcoming(any()) } returns flowOf(emptyList())
+        }
+        val txRepo = mockk<TransactionRepository>(relaxed = true) {
+            every { observeAll() } returns flowOf(emptyList())
+        }
+        val context = mockk<Context>(relaxed = true)
+        val handle = SavedStateHandle()
+        val firstVm = SubscriptionViewModel(subRepo, txRepo, context, handle)
+
+        firstVm.showAddDialog(
+            prefillName = "  Cà phê 50% / sáng  ",
+            prefillAmountCents = 45_000_00L,
+        )
+
+        val current = firstVm.dialogState.value
+        assertThat(current.isVisible).isTrue()
+        assertThat(current.name).isEqualTo("Cà phê 50% / sáng")
+        assertThat(current.amountInput).isEqualTo("45000")
+        assertThat(current.canSave).isTrue()
+
+        val restoredVm = SubscriptionViewModel(subRepo, txRepo, context, handle)
+        val restored = restoredVm.dialogState.value
+        assertThat(restored.isVisible).isTrue()
+        assertThat(restored.name).isEqualTo("Cà phê 50% / sáng")
+        assertThat(restored.amountInput).isEqualTo("45000")
     }
 }

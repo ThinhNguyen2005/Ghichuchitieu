@@ -206,9 +206,9 @@ private fun SharedWalletCreateForm(
     onDismiss: () -> Unit,
     onConfirm: (name: String, currencyCode: String, monthlyBudgetMinor: Long?) -> Unit,
 ) {
-    var name by remember { mutableStateOf("") }
-    var budgetInput by remember { mutableStateOf("") }
-    var nameError by remember { mutableStateOf(false) }
+    var name by rememberSaveable { mutableStateOf("") }
+    var budgetInput by rememberSaveable { mutableStateOf("") }
+    var nameError by rememberSaveable { mutableStateOf(false) }
     var shakeTrigger by remember { mutableIntStateOf(0) }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -266,9 +266,9 @@ private fun SharedWalletJoinForm(
     onDismiss: () -> Unit,
     onConfirm: (code: String, displayName: String) -> Unit,
 ) {
-    var code by remember { mutableStateOf("") }
-    var displayName by remember { mutableStateOf("") }
-    var codeError by remember { mutableStateOf(false) }
+    var code by rememberSaveable { mutableStateOf("") }
+    var displayName by rememberSaveable { mutableStateOf("") }
+    var codeError by rememberSaveable { mutableStateOf(false) }
     var shakeTrigger by remember { mutableIntStateOf(0) }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {

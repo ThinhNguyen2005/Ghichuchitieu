@@ -7,11 +7,13 @@ import androidx.navigation.NavGraphBuilder
 import androidx.navigation.NavType
 import androidx.navigation.compose.composable
 import androidx.navigation.navArgument
+import com.notepay.core.designsystem.feedback.UiFeedback
+import com.notepay.core.navigation.PredictiveBackDestination
+import com.notepay.core.navigation.Route
+import com.notepay.core.navigation.navigateSingleTop
+import com.notepay.core.navigation.safePopBackStack
 import com.notepay.feature.assets.main.sheet.AddWalletScreen
 import com.notepay.feature.assets.shared.SharedWalletMembersScreen
-import com.notepay.core.navigation.PredictiveBackDestination
-import com.notepay.core.designsystem.feedback.UiFeedback
-import com.notepay.core.navigation.Route
 
 fun NavGraphBuilder.walletGraph(
     navController: NavController,
@@ -28,28 +30,28 @@ fun NavGraphBuilder.walletGraph(
             }
         } else {
             AssetsScreen(
-                onAddWallet = { navController.navigate(Route.AddWallet.path) },
-                onEditWallet = { walletId -> navController.navigate(Route.EditWallet(walletId).path) },
+                onAddWallet = { navController.navigateSingleTop(Route.AddWallet.path) },
+                onEditWallet = { walletId ->
+                    navController.navigateSingleTop(Route.EditWallet(walletId).path)
+                },
                 onWalletClick = { walletId ->
-                    navController.navigate("${Route.TransactionList.path}?walletId=$walletId")
+                    navController.navigateSingleTop("${Route.TransactionList.path}?walletId=$walletId")
                 },
                 onOpenSharedMembers = { walletId ->
-                    navController.navigate(Route.SharedWalletMembers(walletId).path)
+                    navController.navigateSingleTop(Route.SharedWalletMembers(walletId).path)
                 },
                 onFeedback = showFeedback,
                 onNavigateToDebtManagement = {
-                    navController.navigate(Route.DebtManagement.path) {
-                        launchSingleTop = true
-                    }
+                    navController.navigateSingleTop(Route.DebtManagement.path)
                 },
             )
         }
     }
     composable(Route.AddWallet.path) { entry ->
-        PredictiveBackDestination(onBack = { navController.popBackStack() }) {
+        PredictiveBackDestination(onBack = { navController.safePopBackStack() }) {
             AddWalletScreen(
                 onSaved = { onWalletSaved(entry, it) },
-                onBack = { navController.popBackStack() },
+                onBack = { navController.safePopBackStack() },
                 onFeedback = showFeedback,
             )
         }
@@ -57,13 +59,13 @@ fun NavGraphBuilder.walletGraph(
     composable(
         route = Route.EditWallet.ROUTE,
         arguments = listOf(
-            navArgument(Route.EditWallet.ARG_ID) { type = NavType.LongType }
-        )
+            navArgument(Route.EditWallet.ARG_ID) { type = NavType.LongType },
+        ),
     ) { entry ->
-        PredictiveBackDestination(onBack = { navController.popBackStack() }) {
+        PredictiveBackDestination(onBack = { navController.safePopBackStack() }) {
             AddWalletScreen(
                 onSaved = { onWalletSaved(entry, it) },
-                onBack = { navController.popBackStack() },
+                onBack = { navController.safePopBackStack() },
                 onFeedback = showFeedback,
             )
         }
@@ -74,9 +76,9 @@ fun NavGraphBuilder.walletGraph(
             navArgument(Route.SharedWalletMembers.ARG_WALLET_ID) { type = NavType.LongType },
         ),
     ) {
-        PredictiveBackDestination(onBack = { navController.popBackStack() }) {
+        PredictiveBackDestination(onBack = { navController.safePopBackStack() }) {
             SharedWalletMembersScreen(
-                onBack = { navController.popBackStack() },
+                onBack = { navController.safePopBackStack() },
                 onFeedback = showFeedback,
             )
         }

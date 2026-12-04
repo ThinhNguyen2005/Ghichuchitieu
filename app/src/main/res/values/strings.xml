@@ -1694,4 +1694,6 @@ Bạn có muốn thêm vào danh sách hóa đơn định kỳ để NotePay t�
     <string name="vietqr_card_account_number">Số TK: %1$s</string>
     <string name="vietqr_card_amount_label">Số tiền: %1$s</string>
     <string name="vietqr_card_memo_label">Nội dung: %1$s</string>
+    <string name="ai_open_browser_unavailable">Không tìm thấy trình duyệt để mở liên kết này</string>
+    <string name="category_color_option_cd">Chọn màu %1$s</string>
 </resources>
