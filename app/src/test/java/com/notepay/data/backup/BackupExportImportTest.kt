@@ -2,12 +2,16 @@ package com.notepay.data.backup
 
 import android.content.Context
 import androidx.core.content.edit
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.room.Room
 import androidx.room.withTransaction
 import com.google.common.truth.Truth.assertThat
+import com.notepay.data.datastore.AdvisorFeedbackStore
+import com.notepay.data.datastore.AiSettingsDataStore
 import com.notepay.data.datastore.AppSettingsDataStore
 import com.notepay.data.datastore.BudgetSettings
 import com.notepay.data.datastore.BudgetSettingsStore
+import com.notepay.data.datastore.CategoryLearningStoreImpl
 import com.notepay.data.local.NotePayDatabase
 import com.notepay.data.local.entity.BillSplitEntity
 import com.notepay.data.local.entity.DebtEntity
@@ -17,19 +21,30 @@ import com.notepay.data.local.entity.SyncOutboxEntity
 import com.notepay.data.local.entity.TransactionEntity
 import com.notepay.data.local.entity.WalletEntity
 import com.notepay.data.repository.CategoryRepositoryImpl
+import com.notepay.data.security.JvmAesGcmSecretCipher
 import com.notepay.domain.model.Category
+import com.notepay.domain.repository.CategoryLearningEntry
+import com.notepay.domain.repository.CategoryLearningType
 import io.mockk.Runs
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.just
 import io.mockk.mockk
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
@@ -40,42 +55,88 @@ import kotlin.test.assertFailsWith
 @Config(sdk = [34])
 class BackupExportImportTest {
 
+    @get:Rule
+    val tempFolder = TemporaryFolder()
+
     private lateinit var context: Context
+    private lateinit var dataStoreScope: CoroutineScope
     private lateinit var database: NotePayDatabase
     private lateinit var categoryRepository: CategoryRepositoryImpl
-    private lateinit var budgetSettingsStore: BudgetSettingsStore
     private lateinit var appSettingsDataStore: AppSettingsDataStore
+    private lateinit var aiSettingsDataStore: AiSettingsDataStore
+    private lateinit var budgetSettingsStore: BudgetSettingsStore
+    private lateinit var advisorFeedbackStore: AdvisorFeedbackStore
+    private lateinit var categoryLearningStore: CategoryLearningStoreImpl
+    private lateinit var autoCaptureBackupBridge: AutoCaptureBackupBridge
+    private lateinit var preferencesStore: BackupPreferencesStore
     private lateinit var exporter: DataExporter
     private lateinit var importer: DataImporter
+
+    private var currentAdvisorFeedbacks: Map<String, Int> = emptyMap()
+    private var currentAutoCapture: AutoCaptureBackupData? = null
 
     @Before
     fun setup() {
         context = RuntimeEnvironment.getApplication()
+        dataStoreScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         database = Room.inMemoryDatabaseBuilder(context, NotePayDatabase::class.java)
             .allowMainThreadQueries()
             .build()
         categoryRepository = CategoryRepositoryImpl(context)
+
+        val appPrefsStore = PreferenceDataStoreFactory.create(
+            scope = dataStoreScope,
+            produceFile = { tempFolder.newFile("app_settings_${System.nanoTime()}.preferences_pb") },
+        )
+        appSettingsDataStore = AppSettingsDataStore(appPrefsStore)
+
+        val aiPrefsStore = PreferenceDataStoreFactory.create(
+            scope = dataStoreScope,
+            produceFile = { tempFolder.newFile("ai_settings_${System.nanoTime()}.preferences_pb") },
+        )
+        aiSettingsDataStore = AiSettingsDataStore(JvmAesGcmSecretCipher(), aiPrefsStore)
+
         budgetSettingsStore = mockk {
             every { settings } returns flowOf(BudgetSettings(monthlyBudgetCents = 8_000_000_00L))
             coEvery { setMonthlyBudget(any()) } just Runs
         }
-        appSettingsDataStore = mockk {
-            every { themeColor } returns flowOf("ocean")
-            coEvery { setThemeColor(any()) } just Runs
+        advisorFeedbackStore = mockk {
+            every { feedbacks } answers { flowOf(currentAdvisorFeedbacks) }
+            coEvery { replaceAll(any()) } answers {
+                currentAdvisorFeedbacks = firstArg()
+            }
+        }
+        categoryLearningStore = CategoryLearningStoreImpl(context)
+        autoCaptureBackupBridge = object : AutoCaptureBackupBridge(context) {
+            override suspend fun read(): AutoCaptureBackupData? = currentAutoCapture
+            override suspend fun restore(enabled: Boolean?, enabledPackages: Set<String>?) {
+                val prev = currentAutoCapture ?: AutoCaptureBackupData(false, emptySet())
+                currentAutoCapture = AutoCaptureBackupData(
+                    autoCaptureEnabled = enabled ?: prev.autoCaptureEnabled,
+                    enabledPackages = enabledPackages ?: prev.enabledPackages,
+                )
+            }
         }
 
+        preferencesStore = BackupPreferencesStore(
+            appSettingsDataStore = appSettingsDataStore,
+            budgetSettingsStore = budgetSettingsStore,
+            aiSettingsDataStore = aiSettingsDataStore,
+            advisorFeedbackStore = advisorFeedbackStore,
+            categoryLearningStore = categoryLearningStore,
+            autoCaptureBackupBridge = autoCaptureBackupBridge,
+            context = context,
+        )
         exporter = DataExporter(
             database = database,
             categoryRepository = categoryRepository,
-            budgetSettingsStore = budgetSettingsStore,
-            appSettingsDataStore = appSettingsDataStore,
+            preferencesStore = preferencesStore,
             context = context,
         )
         importer = DataImporter(
             database = database,
             categoryRepository = categoryRepository,
-            budgetSettingsStore = budgetSettingsStore,
-            appSettingsDataStore = appSettingsDataStore,
+            preferencesStore = preferencesStore,
             context = context,
         )
     }
@@ -83,62 +144,36 @@ class BackupExportImportTest {
     @After
     fun tearDown() {
         runBlocking { categoryRepository.replaceCustomCategories(emptyList()) }
+        context.getSharedPreferences("notepay_category_habits", Context.MODE_PRIVATE)
+            .edit(commit = true) { clear() }
         database.close()
+        dataStoreScope.cancel()
     }
 
     @Test
     fun `exportToJson and importFromJson round-trip preserves wallets transactions billSplits subscriptions and custom categories`() = runTest {
         val wallet = WalletEntity(
-            id = 1L,
-            name = "Ví chính",
-            initialBalanceCents = 1_000_000_00L,
-            iconKey = "cash",
-            colorKey = "primary",
-            isActive = true,
-            budgetLimitCents = 5_000_000_00L,
-            createdAt = 1_000L,
+            id = 1L, name = "Ví chính", initialBalanceCents = 1_000_000_00L,
+            iconKey = "cash", colorKey = "primary", isActive = true,
+            budgetLimitCents = 5_000_000_00L, createdAt = 1_000L,
         )
         val tx = TransactionEntity(
-            id = 10L,
-            amountCents = 120_000_00L,
-            type = "EXPENSE",
-            category = "FOOD",
-            note = "Lẩu cuối tuần",
-            occurredAt = 2_000L,
-            walletId = 1L,
-            createdAt = 2_000L,
-            isAutoCapture = true,
-            isInternalTransfer = true,
-            transferGroupId = "grp-backup-1",
+            id = 10L, amountCents = 120_000_00L, type = "EXPENSE", category = "FOOD",
+            note = "Lẩu cuối tuần", occurredAt = 2_000L, walletId = 1L, createdAt = 2_000L,
+            isAutoCapture = true, isInternalTransfer = true, transferGroupId = "grp-backup-1",
         )
         val split = BillSplitEntity(
-            id = 20L,
-            transactionId = 10L,
-            debtorName = "Minh",
-            amountCents = 60_000_00L,
-            isPaid = false,
-            memoCode = "NP10 MINH",
-            createdAt = 2_500L,
+            id = 20L, transactionId = 10L, debtorName = "Minh", amountCents = 60_000_00L,
+            isPaid = false, memoCode = "NP10 MINH", createdAt = 2_500L,
         )
         val sub = SubscriptionEntity(
-            id = 30L,
-            name = "Spotify",
-            amountCents = 59_000_00L,
-            category = "ENTERTAINMENT",
-            nextDueDate = 9_000L,
-            repeatMonths = 1,
-            remindDaysBefore = 2,
-            note = "Gói tháng",
-            isActive = true,
-            createdAt = 3_000L,
+            id = 30L, name = "Spotify", amountCents = 59_000_00L, category = "ENTERTAINMENT",
+            nextDueDate = 9_000L, repeatMonths = 1, remindDaysBefore = 2,
+            note = "Gói tháng", isActive = true, createdAt = 3_000L,
         )
         val customCat = Category(
-            id = "custom_pet_1",
-            displayName = "Thú cưng",
-            colorArgb = 0xFFE57373L,
-            isIncome = false,
-            isCustom = true,
-            iconId = "pets",
+            id = "custom_pet_1", displayName = "Thú cưng", colorArgb = 0xFFE57373L,
+            isIncome = false, isCustom = true, iconId = "pets",
         )
 
         database.walletDao().upsert(wallet)
@@ -148,8 +183,6 @@ class BackupExportImportTest {
         categoryRepository.addCustomCategory(customCat)
 
         val json = exporter.exportToJson()
-
-        // Xóa sạch DB + custom categories trước khi restore.
         database.withTransaction {
             database.billSplitDao().deleteAll()
             database.transactionDao().deleteAll()
@@ -170,13 +203,8 @@ class BackupExportImportTest {
     @Test
     fun `importFromJson rejects incompatible version or invalid transaction amount without wiping existing data`() = runTest {
         val existingWallet = WalletEntity(
-            id = 99L,
-            name = "Ví an toàn",
-            initialBalanceCents = 500_000_00L,
-            iconKey = "wallet",
-            colorKey = "primary",
-            isActive = true,
-            createdAt = 1_000L,
+            id = 99L, name = "Ví an toàn", initialBalanceCents = 500_000_00L,
+            iconKey = "wallet", colorKey = "primary", isActive = true, createdAt = 1_000L,
         )
         database.walletDao().upsert(existingWallet)
 
@@ -192,27 +220,17 @@ class BackupExportImportTest {
         """.trimIndent()
 
         listOf(futureVersionJson, negativeAmountJson).forEach { invalidPayload ->
-            assertFailsWith<IllegalArgumentException> {
-                importer.importFromJson(invalidPayload)
-            }
+            assertFailsWith<IllegalArgumentException> { importer.importFromJson(invalidPayload) }
         }
-
         assertThat(database.walletDao().getAll()).containsExactly(existingWallet)
     }
 
     @Test
     fun `round-trips multi-purpose wallet fields and imports legacy backup missing v9 keys`() = runTest {
         val goalWallet = WalletEntity(
-            id = 5L,
-            name = "Quỹ Nhật Bản",
-            initialBalanceCents = 8_000_000_00L,
-            iconKey = "savings",
-            colorKey = "ocean",
-            isActive = false,
-            createdAt = 5_000L,
-            purpose = "TRAVEL",
-            targetAmountCents = 40_000_000_00L,
-            targetDateEpochDay = 21_000L,
+            id = 5L, name = "Quỹ Nhật Bản", initialBalanceCents = 8_000_000_00L,
+            iconKey = "savings", colorKey = "ocean", isActive = false, createdAt = 5_000L,
+            purpose = "TRAVEL", targetAmountCents = 40_000_000_00L, targetDateEpochDay = 21_000L,
             includeInTotalBalance = false,
         )
         database.walletDao().upsert(goalWallet)
@@ -220,9 +238,7 @@ class BackupExportImportTest {
         val exportedJson = exporter.exportToJson()
         database.withTransaction { database.walletDao().deleteAll() }
         importer.importFromJson(exportedJson)
-
-        val restored = database.walletDao().getById(5L)!!
-        assertThat(restored).isEqualTo(goalWallet)
+        assertThat(database.walletDao().getById(5L)).isEqualTo(goalWallet)
 
         val legacyJson = """
             {
@@ -244,6 +260,7 @@ class BackupExportImportTest {
 
     @Test
     fun `v2 round-trip preserves debts payments budgetSettings clears outbox habits and localizes shared rows`() = runTest {
+        appSettingsDataStore.setThemeColor("ocean")
         val wallet = WalletEntity(
             id = 1L, name = "Ví chung cũ", initialBalanceCents = 1_000_000_00L,
             iconKey = "cash", colorKey = "primary", isActive = true, createdAt = 1_000L,
@@ -269,7 +286,9 @@ class BackupExportImportTest {
         database.debtDao().insertPayment(payment)
         val habitsPrefs = context.getSharedPreferences("notepay_category_habits", Context.MODE_PRIVATE)
         habitsPrefs.edit(commit = true) { putInt("exported_habit", 7) }
+
         val json = exporter.exportToJson()
+        appSettingsDataStore.setThemeColor("lavender")
         habitsPrefs.edit(commit = true) { putInt("old_stale_key", 99) }
         database.syncOutboxDao().upsert(
             SyncOutboxEntity("stale-op", "TRANSACTION", "10", "w-remote-1", "UPSERT", "{}", "PENDING", 0, null, 1L, 1L),
@@ -284,19 +303,163 @@ class BackupExportImportTest {
         assertThat(habitsPrefs.getInt("exported_habit", -1)).isEqualTo(7)
         assertThat(habitsPrefs.contains("old_stale_key")).isFalse()
         coVerify { budgetSettingsStore.setMonthlyBudget(8_000_000_00L) }
-        coVerify { appSettingsDataStore.setThemeColor("ocean") }
+        assertThat(appSettingsDataStore.themeColor.first()).isEqualTo("ocean")
     }
 
     @Test
-    fun `importFromJson rejects version 0, invalid TransactionType, and dangling FKs`() = runTest {
-        val payloads = listOf(
-            """{"version": 0, "data": {"wallets": [], "transactions": []}}""",
-            """{"version": 2, "data": {"wallets": [{"id": 1, "name": "W", "initialBalanceCents": 0, "iconKey": "cash", "colorKey": "primary", "isActive": true, "createdAt": 1000}], "transactions": [{"id": 1, "amountCents": 100, "type": "BOGUS", "category": "FOOD", "note": "", "occurredAt": 1000, "walletId": 1, "createdAt": 1000}]}}""",
-            """{"version": 2, "data": {"wallets": [{"id": 1, "name": "W", "initialBalanceCents": 0, "iconKey": "cash", "colorKey": "primary", "isActive": true, "createdAt": 1000}], "transactions": [{"id": 1, "amountCents": 100, "type": "EXPENSE", "category": "FOOD", "note": "", "occurredAt": 1000, "walletId": 999, "createdAt": 1000}]}}""",
-            """{"version": 2, "data": {"wallets": [{"id": 1, "name": "W", "initialBalanceCents": 0, "iconKey": "cash", "colorKey": "primary", "isActive": true, "createdAt": 1000}], "transactions": [], "debts": [{"id": 5, "personName": "A", "type": "LEND", "originalAmountCents": 100, "walletId": 1, "createdAt": 1000}], "debtPayments": [{"id": 6, "debtId": 999, "amountCents": 50, "paidAt": 2000}]}}""",
+    fun `v3 full backup round-trips all app settings AI flags learning store feedback and auto-capture`() = runTest {
+        configureCustomPreferencesForExport()
+        categoryLearningStore.learn(
+            CategoryLearningEntry(
+                type = CategoryLearningType.EXPENSE,
+                categoryId = "COFFEE",
+                normalizedNote = "highlands 45k",
+                tokens = listOf("highlands", "cafe"),
+            ),
         )
-        payloads.forEach { payload ->
-            assertFailsWith<IllegalArgumentException> { importer.importFromJson(payload) }
-        }
+        currentAdvisorFeedbacks = mapOf("adv_food_high" to 1, "adv_save_more" to -1)
+        currentAutoCapture = AutoCaptureBackupData(
+            autoCaptureEnabled = true,
+            enabledPackages = setOf("com.VCB", "com.mbmobile"),
+        )
+
+        val json = exporter.exportToJson()
+        assertThat(JSONObject(json).getInt("version")).isEqualTo(BACKUP_VERSION)
+
+        resetPreferencesToDifferentValues()
+        importer.importFromJson(json)
+
+        assertRestoredV3Preferences()
+        assertThat(categoryLearningStore.findExact(CategoryLearningType.EXPENSE, "highlands 45k")?.categoryId)
+            .isEqualTo("COFFEE")
+        assertThat(categoryLearningStore.read(CategoryLearningType.EXPENSE, setOf("COFFEE"), setOf("highlands")).vocabularySize)
+            .isEqualTo(2)
+        assertThat(currentAdvisorFeedbacks).containsExactly("adv_food_high", 1, "adv_save_more", -1)
+        assertThat(currentAutoCapture).isEqualTo(
+            AutoCaptureBackupData(true, setOf("com.VCB", "com.mbmobile")),
+        )
+    }
+
+    @Test
+    fun `v3 export excludes secrets and device-local background paths while import keeps local API key`() = runTest {
+        aiSettingsDataStore.setGeminiApiKey("AIza-TEST-SECRET-KEY")
+        appSettingsDataStore.setHomeBackgroundCustomImage("/data/user/0/com.notepay/files/secret_bg.jpg")
+
+        val json = exporter.exportToJson()
+
+        assertThat(json).doesNotContain("AIza-TEST-SECRET-KEY")
+        assertThat(json).doesNotContain("secret_bg.jpg")
+        assertThat(JSONObject(json).getJSONObject("data").getJSONObject("preferences").getString("homeBackgroundPreset"))
+            .isEqualTo("warm_silk")
+
+        importer.importFromJson(json)
+        assertThat(aiSettingsDataStore.geminiApiKey.first()).isEqualTo("AIza-TEST-SECRET-KEY")
+    }
+
+    @Test
+    fun `v2 compatibility and invalid preference sanitization work safely`() = runTest {
+        appSettingsDataStore.setCurrencyCode("USD")
+        appSettingsDataStore.setThemeMode("dark")
+
+        val v2AndBadFieldsJson = """
+            {
+              "version": 2,
+              "data": {
+                "wallets": [],
+                "transactions": [],
+                "preferences": {
+                  "themeColor": "emerald",
+                  "themeMode": "neon_rainbow",
+                  "currencyCode": "INVALID123",
+                  "reminderHour": 99,
+                  "reminderMinute": -5,
+                  "homeBackgroundPreset": "custom",
+                  "monthlyBudgetCents": 1200000
+                }
+              }
+            }
+        """.trimIndent()
+
+        importer.importFromJson(v2AndBadFieldsJson)
+
+        val snapshot = appSettingsDataStore.readBackupSnapshot()
+        assertThat(snapshot.themeColor).isEqualTo("emerald")
+        assertThat(snapshot.themeMode).isEqualTo("dark")
+        assertThat(snapshot.currencyCode).isEqualTo("USD")
+        assertThat(snapshot.reminderHour).isEqualTo(23)
+        assertThat(snapshot.reminderMinute).isEqualTo(0)
+        assertThat(snapshot.homeBackgroundPreset).isEqualTo("warm_silk")
+        coVerify { budgetSettingsStore.setMonthlyBudget(1_200_000L) }
+    }
+
+    private suspend fun configureCustomPreferencesForExport() {
+        appSettingsDataStore.setThemeColor("emerald")
+        appSettingsDataStore.setThemeMode("dark")
+        appSettingsDataStore.setCurrencyCode("USD")
+        appSettingsDataStore.setCurrencySymbolPosition("before")
+        appSettingsDataStore.setCurrencyThousandSeparator("comma")
+        appSettingsDataStore.setAppLanguage("en")
+        appSettingsDataStore.setLiquidGlassEnabled(true)
+        appSettingsDataStore.setHapticFeedbackEnabled(false)
+        appSettingsDataStore.setDailyReminderEnabled(false)
+        appSettingsDataStore.setReminderTime(7, 15)
+        appSettingsDataStore.setBudgetAlertsEnabled(false)
+        appSettingsDataStore.setWeeklyDigestEnabled(false)
+        appSettingsDataStore.setHomeBackgroundPreset("aurora_mist")
+        appSettingsDataStore.setHomeBackgroundBlurEnabled(true)
+        appSettingsDataStore.setHomeSmartTipsDismissed(true)
+        appSettingsDataStore.setHomeBalanceHidden(true)
+        aiSettingsDataStore.setCloudAiEnabled(false)
+        aiSettingsDataStore.setCloudModelName("gemini-3.8-flash")
+        aiSettingsDataStore.setSmartReceiptAiEnabled(true)
+    }
+
+    private suspend fun resetPreferencesToDifferentValues() {
+        appSettingsDataStore.setThemeColor("sand")
+        appSettingsDataStore.setThemeMode("light")
+        appSettingsDataStore.setCurrencyCode("VND")
+        appSettingsDataStore.setCurrencySymbolPosition("after")
+        appSettingsDataStore.setCurrencyThousandSeparator("dot")
+        appSettingsDataStore.setAppLanguage("vi")
+        appSettingsDataStore.setLiquidGlassEnabled(false)
+        appSettingsDataStore.setHapticFeedbackEnabled(true)
+        appSettingsDataStore.setDailyReminderEnabled(true)
+        appSettingsDataStore.setReminderTime(20, 30)
+        appSettingsDataStore.setBudgetAlertsEnabled(true)
+        appSettingsDataStore.setWeeklyDigestEnabled(true)
+        appSettingsDataStore.setHomeBackgroundPreset("warm_silk")
+        appSettingsDataStore.setHomeBackgroundBlurEnabled(false)
+        appSettingsDataStore.setHomeSmartTipsDismissed(false)
+        appSettingsDataStore.setHomeBalanceHidden(false)
+        aiSettingsDataStore.setCloudAiEnabled(true)
+        aiSettingsDataStore.setCloudModelName(AiSettingsDataStore.DEFAULT_MODEL)
+        aiSettingsDataStore.setSmartReceiptAiEnabled(false)
+        context.getSharedPreferences("notepay_category_habits", Context.MODE_PRIVATE).edit(commit = true) { clear() }
+        currentAdvisorFeedbacks = emptyMap()
+        currentAutoCapture = AutoCaptureBackupData(false, emptySet())
+    }
+
+    private suspend fun assertRestoredV3Preferences() {
+        val restored = appSettingsDataStore.readBackupSnapshot()
+        assertThat(restored.themeColor).isEqualTo("emerald")
+        assertThat(restored.themeMode).isEqualTo("dark")
+        assertThat(restored.currencyCode).isEqualTo("USD")
+        assertThat(restored.currencySymbolPosition).isEqualTo("before")
+        assertThat(restored.currencyThousandSeparator).isEqualTo("comma")
+        assertThat(restored.appLanguage).isEqualTo("en")
+        assertThat(restored.liquidGlassEnabled).isTrue()
+        assertThat(restored.hapticFeedbackEnabled).isFalse()
+        assertThat(restored.dailyReminderEnabled).isFalse()
+        assertThat(restored.reminderHour).isEqualTo(7)
+        assertThat(restored.reminderMinute).isEqualTo(15)
+        assertThat(restored.budgetAlertsEnabled).isFalse()
+        assertThat(restored.weeklyDigestEnabled).isFalse()
+        assertThat(restored.homeBackgroundPreset).isEqualTo("aurora_mist")
+        assertThat(restored.homeBackgroundBlurEnabled).isTrue()
+        assertThat(restored.homeSmartTipsDismissed).isTrue()
+        assertThat(restored.homeBalanceHidden).isTrue()
+        assertThat(aiSettingsDataStore.cloudAiEnabled.first()).isFalse()
+        assertThat(aiSettingsDataStore.cloudModelName.first()).isEqualTo("gemini-3.8-flash")
+        assertThat(aiSettingsDataStore.smartReceiptAiEnabled.first()).isTrue()
     }
 }

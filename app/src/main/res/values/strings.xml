@@ -285,7 +285,7 @@
     <string name="feedback_copy_account_name">Đã sao chép Tên chủ tài khoản</string>
     <string name="feedback_copy_amount_format">Đã sao chép Số tiền: %1$s</string>
     <string name="feedback_copy_memo">Đã sao chép Cú pháp chuyển khoản</string>
-<string name="settings_backup_restore_title">Sao lưu &amp; khôi phục</string>
+    <string name="settings_backup_restore_title">Xuất &amp; nhập dữ liệu</string>
     <string name="stats_screen_title">Tình hình thu chi</string>
     <string name="stats_cd_hide_amounts">Ẩn số tiền</string>
     <string name="stats_cd_show_amounts">Hiện số tiền</string>
@@ -397,10 +397,10 @@
     <string name="ai_fallback_controlled_content">Khả năng vượt định mức hiện khoảng %1$d%%, nhưng dự báo vẫn có thể thay đổi theo các ngày tới.</string>
     <string name="ai_fallback_category_action">Trong 7 ngày tới, hãy theo dõi riêng %1$s, hiện chiếm %2$d%% tổng chi.</string>
     <string name="ai_fallback_more_data_action">Hãy ghi nhận thêm giao dịch trong 7 ngày tới để tăng độ tin cậy của dự báo.</string>
-    <string name="backup_restore_success">Đã khôi phục dữ liệu thành công</string>
-    <string name="backup_export_success">Đã sao lưu dữ liệu thành công</string>
-    <string name="backup_restore_confirm_title">Khôi phục dữ liệu?</string>
-    <string name="backup_restore_action">Khôi phục</string>
+    <string name="backup_restore_success">Đã nhập toàn bộ dữ liệu thành công</string>
+    <string name="backup_export_success">Đã xuất toàn bộ dữ liệu thành công</string>
+    <string name="backup_restore_confirm_title">Nhập toàn bộ dữ liệu?</string>
+    <string name="backup_restore_action">Nhập dữ liệu</string>
     <string name="backup_file_read_error">Không thể đọc file</string>
     <string name="backup_file_write_error">Không thể ghi file</string>
     <string name="backup_export_error_format">Lỗi sao lưu: %1$s</string>
@@ -415,11 +415,15 @@
     <string name="backup_invalid_custom_categories">Danh mục tùy chỉnh trong bản sao lưu không hợp lệ.</string>
     <string name="backup_duplicate_custom_categories">Danh mục tùy chỉnh trong bản sao lưu bị trùng mã.</string>
     <string name="backup_size_limit">File sao lưu vượt quá 20 MB.</string>
-    <string name="backup_export_title">Sao lưu dữ liệu</string>
-    <string name="backup_export_description">Xuất toàn bộ giao dịch, ví, danh mục và thiết lập ra file JSON để lưu trữ an toàn.</string>
-    <string name="backup_import_title">Khôi phục dữ liệu</string>
-    <string name="backup_import_description">Nhập dữ liệu từ file backup đã sao lưu trước đó. Dữ liệu hiện tại sẽ bị thay thế.</string>
-    <string name="backup_restore_confirm_message">Ví, giao dịch, chia tiền, đăng ký và danh mục tùy chỉnh hiện tại sẽ bị thay thế. Thiết lập không có trong file sao lưu sẽ được giữ lại.</string>
+    <string name="backup_section_all_data">Toàn bộ dữ liệu (JSON)</string>
+    <string name="backup_section_report_export">Báo cáo tài chính</string>
+    <string name="backup_export_title">Xuất toàn bộ dữ liệu</string>
+    <string name="backup_export_description">Xuất tất cả ví, giao dịch, sổ nợ, chia tiền, định kỳ, danh mục, thói quen phân loại và cài đặt ra file JSON.</string>
+    <string name="backup_import_title">Nhập toàn bộ dữ liệu</string>
+    <string name="backup_import_description">Nhập toàn bộ dữ liệu và cài đặt từ file JSON đã xuất. Dữ liệu hiện tại sẽ bị thay thế.</string>
+    <string name="backup_restore_confirm_message">Toàn bộ ví, giao dịch, sổ nợ, chia tiền, đăng ký định kỳ, danh mục tùy chỉnh, thói quen phân loại và cài đặt hiện tại sẽ bị thay thế bởi file sao lưu. Tài khoản đăng nhập và khóa API AI không bị thay đổi.</string>
+    <string name="backup_export_report_title">Xuất báo cáo Excel / CSV</string>
+    <string name="backup_export_report_description">Xuất bảng tổng hợp và danh sách giao dịch (tất cả thời gian hoặc theo kỳ) để xem trên Excel, Google Sheets.</string>
     <string name="backup_last_backup_format">Lần sao lưu cuối: %1$s</string>
 
     <!-- Common UI labels not covered by the original resource set -->
@@ -839,8 +843,8 @@ Bạn có muốn thêm vào danh sách hóa đơn định kỳ để NotePay t�
     <string name="utilities_appearance_language_title">Giao diện &amp; Ngôn ngữ</string>
     <string name="utilities_appearance_language_subtitle">Chủ đề Sáng/Tối, tiếng Việt, tiếng Anh</string>
     <string name="utilities_ai_engine_subtitle">Gemini Nano on-device &amp; Trợ lý thông minh</string>
-    <string name="utilities_backup_restore_title">Sao lưu &amp; Phục hồi</string>
-    <string name="utilities_backup_restore_subtitle">Đồng bộ hoặc khôi phục dữ liệu</string>
+    <string name="utilities_backup_restore_title">Xuất &amp; nhập dữ liệu</string>
+    <string name="utilities_backup_restore_subtitle">Xuất/nhập toàn bộ dữ liệu và báo cáo Excel/CSV</string>
     <string name="utilities_app_info_title">Thông tin ứng dụng</string>
     <string name="utilities_app_info_subtitle">NotePay v%1$s</string>
 
@@ -1429,9 +1433,8 @@ Bạn có muốn thêm vào danh sách hóa đơn định kỳ để NotePay t�
     <string name="wallet_excluded_from_total_badge">Không tính vào tổng</string>
 
     <string name="export_report_title">Xuất báo cáo tài chính</string>
-    <string name="export_report_action_cd">Xuất báo cáo Excel hoặc CSV</string>
-    <string name="export_report_button">Xuất báo cáo</string>
     <string name="export_report_period_label">Khoảng thời gian</string>
+    <string name="export_preset_all_time">Tất cả</string>
     <string name="export_preset_month">Tháng này</string>
     <string name="export_preset_quarter">Quý này</string>
     <string name="export_preset_year">Năm nay</string>

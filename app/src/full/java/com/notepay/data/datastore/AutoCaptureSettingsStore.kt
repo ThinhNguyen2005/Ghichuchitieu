@@ -220,6 +220,19 @@ class AutoCaptureSettingsStore @Inject constructor(
         }
     }
 
+    suspend fun restoreSettings(
+        enabled: Boolean?,
+        enabledPackages: Set<String>?,
+    ) {
+        if (enabled == null && enabledPackages == null) return
+        dataStore.edit { preferences ->
+            enabled?.let { preferences[Keys.AUTO_CAPTURE_ENABLED] = it }
+            enabledPackages?.let {
+                preferences[Keys.ENABLED_PACKAGES] = KnownBankApps.normalizeSupportedPackages(it)
+            }
+        }
+    }
+
     private object Keys {
         val AUTO_CAPTURE_ENABLED = booleanPreferencesKey("auto_capture_enabled")
         val ENABLED_PACKAGES = stringSetPreferencesKey("enabled_auto_capture_packages")

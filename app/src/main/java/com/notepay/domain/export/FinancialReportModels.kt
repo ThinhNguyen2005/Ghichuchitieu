@@ -17,6 +17,7 @@ enum class ExportTypeFilter {
 }
 
 enum class ExportDatePreset {
+    ALL_TIME,
     THIS_MONTH,
     THIS_QUARTER,
     THIS_YEAR,

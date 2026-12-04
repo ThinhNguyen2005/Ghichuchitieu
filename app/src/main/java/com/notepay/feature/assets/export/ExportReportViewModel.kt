@@ -46,7 +46,7 @@ import kotlin.time.Clock
 
 @Immutable
 data class ExportReportUiState(
-    val datePreset: ExportDatePreset = ExportDatePreset.THIS_MONTH,
+    val datePreset: ExportDatePreset = ExportDatePreset.ALL_TIME,
     val startDate: LocalDate = LocalDate(2026, 1, 1),
     val endDate: LocalDate = LocalDate(2026, 1, 31),
     val availableWallets: List<Wallet> = emptyList(),
@@ -94,10 +94,10 @@ class ExportReportViewModel @Inject constructor(
 ) : ViewModel() {
 
     private val zone = TimeZone.currentSystemDefault()
-    private val initialRange = presetRange(ExportDatePreset.THIS_MONTH, todayLocal())
+    private val initialRange = presetRange(ExportDatePreset.ALL_TIME, todayLocal(), emptyList())
     private val _selection = MutableStateFlow(
         ExportFilterSelection(
-            datePreset = ExportDatePreset.THIS_MONTH,
+            datePreset = ExportDatePreset.ALL_TIME,
             startDate = initialRange.first,
             endDate = initialRange.second,
             selectedWalletIds = emptySet(),
@@ -121,11 +121,12 @@ class ExportReportViewModel @Inject constructor(
     ) { transactions, wallets, sel ->
         cachedTransactions = transactions
         cachedWallets = wallets
-        val report = buildReport(transactions, wallets, sel)
+        val (effectiveStart, effectiveEnd) = resolveEffectiveRange(transactions, sel)
+        val report = buildReport(transactions, wallets, sel, effectiveStart, effectiveEnd)
         ExportReportUiState(
             datePreset = sel.datePreset,
-            startDate = sel.startDate,
-            endDate = sel.endDate,
+            startDate = effectiveStart,
+            endDate = effectiveEnd,
             availableWallets = wallets.filterNot { it.isArchived },
             selectedWalletIds = sel.selectedWalletIds,
             typeFilter = sel.typeFilter,
@@ -144,7 +145,7 @@ class ExportReportViewModel @Inject constructor(
             _selection.update { it.copy(datePreset = preset) }
             return
         }
-        val (start, end) = presetRange(preset, todayLocal())
+        val (start, end) = presetRange(preset, todayLocal(), cachedTransactions)
         _selection.update { it.copy(datePreset = preset, startDate = start, endDate = end) }
     }
 
@@ -224,7 +225,8 @@ class ExportReportViewModel @Inject constructor(
 
     private fun generateReportBytes(): ByteArray {
         val sel = _selection.value
-        val report = buildReport(cachedTransactions, cachedWallets, sel)
+        val (effectiveStart, effectiveEnd) = resolveEffectiveRange(cachedTransactions, sel)
+        val report = buildReport(cachedTransactions, cachedWallets, sel, effectiveStart, effectiveEnd)
         return when (sel.format) {
             ExportFormat.XLSX -> xlsxExporter.toByteArray(report)
             ExportFormat.CSV -> csvExporter.toUtf8Bytes(
@@ -239,22 +241,57 @@ class ExportReportViewModel @Inject constructor(
         transactions: List<Transaction>,
         wallets: List<Wallet>,
         sel: ExportFilterSelection,
+        startDate: LocalDate,
+        endDate: LocalDate,
     ): FinancialReportData = reportBuilder.build(
         transactions = transactions,
         wallets = wallets,
         filter = FinancialReportFilter(
-            startDate = sel.startDate,
-            endDate = sel.endDate,
+            startDate = startDate,
+            endDate = endDate,
             walletIds = sel.selectedWalletIds,
             typeFilter = sel.typeFilter,
         ),
         zone = zone,
     )
 
+    private fun resolveEffectiveRange(
+        transactions: List<Transaction>,
+        sel: ExportFilterSelection,
+    ): Pair<LocalDate, LocalDate> {
+        if (sel.datePreset != ExportDatePreset.ALL_TIME) {
+            return sel.startDate to sel.endDate
+        }
+        return allTimeRange(transactions, todayLocal())
+    }
+
+    private fun allTimeRange(
+        transactions: List<Transaction>,
+        fallbackToday: LocalDate,
+    ): Pair<LocalDate, LocalDate> {
+        var minDate: LocalDate? = null
+        var maxDate: LocalDate? = null
+        transactions.forEach { tx ->
+            if (!tx.isInternalTransfer) {
+                val date = tx.occurredAt.toLocalDateTime(zone).date
+                if (minDate == null || date < minDate) minDate = date
+                if (maxDate == null || date > maxDate) maxDate = date
+            }
+        }
+        val resolvedMin = minDate ?: return fallbackToday to fallbackToday
+        val resolvedMax = maxDate ?: return fallbackToday to fallbackToday
+        return resolvedMin to resolvedMax
+    }
+
     private fun todayLocal(): LocalDate = Clock.System.now().toLocalDateTime(zone).date
 
-    private fun presetRange(preset: ExportDatePreset, refToday: LocalDate): Pair<LocalDate, LocalDate> {
+    private fun presetRange(
+        preset: ExportDatePreset,
+        refToday: LocalDate,
+        transactions: List<Transaction>,
+    ): Pair<LocalDate, LocalDate> {
         return when (preset) {
+            ExportDatePreset.ALL_TIME -> allTimeRange(transactions, refToday)
             ExportDatePreset.THIS_MONTH -> {
                 val start = LocalDate(refToday.year, refToday.month.number, 1)
                 val end = start.plus(DatePeriod(months = 1)).minus(DatePeriod(days = 1))
