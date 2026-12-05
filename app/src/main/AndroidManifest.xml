@@ -67,6 +67,18 @@
                 android:resource="@xml/widget_spent_glance_info" />
         </receiver>
 
+        <!-- Daily Pulse Widget -->
+        <receiver
+            android:name=".core.platform.widget.DailyPulseWidgetReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_daily_pulse_info" />
+        </receiver>
+
 
 
         <provider

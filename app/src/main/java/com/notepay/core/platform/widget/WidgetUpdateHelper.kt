@@ -5,6 +5,7 @@ import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.view.View
 import android.widget.RemoteViews
 import com.notepay.MainActivity
 import com.notepay.R
@@ -48,7 +49,7 @@ object WidgetUpdateHelper {
 
         for (widgetId in appWidgetIds) {
             val views = RemoteViews(context.packageName, R.layout.widget_quick_action).apply {
-                setOnClickPendingIntent(R.id.widget_quick_action_root, pendingIntent)
+                setOnClickPendingIntent(android.R.id.background, pendingIntent)
             }
             appWidgetManager.updateAppWidget(widgetId, views)
         }
@@ -86,6 +87,12 @@ object WidgetUpdateHelper {
             val summary = entryPoint.getMonthlySummaryUseCase()(today.year, today.month.number, activeWallet?.id)
                 .firstOrNull()
             val totalExpense = summary?.totalExpense ?: Money.ZERO
+            val totalIncome = summary?.totalIncome ?: Money.ZERO
+            val transactionCount = summary?.transactionCount ?: 0
+            val topCategoryName = summary?.byCategory
+                ?.maxByOrNull { it.value.amountInCents }
+                ?.key
+                ?.displayName
 
             val walletBudget = activeWallet?.budgetLimit
             val globalBudget = entryPoint.budgetSettingsStore().settings.firstOrNull()?.monthlyBudgetCents?.let {
@@ -97,12 +104,19 @@ object WidgetUpdateHelper {
                 globalBudget
             }
 
+            val hidden = entryPoint.appSettingsDataStore().homeBalanceHidden.firstOrNull() ?: false
             val views = buildSpentGlanceViews(
                 context = context,
-                month = today.month.number,
-                walletName = activeWallet?.name,
-                totalExpense = totalExpense,
-                effectiveBudget = effectiveBudget,
+                data = SpentGlanceViewData(
+                    month = today.month.number,
+                    walletName = activeWallet?.name,
+                    totalExpense = totalExpense,
+                    totalIncome = totalIncome,
+                    transactionCount = transactionCount,
+                    topCategoryName = topCategoryName,
+                    effectiveBudget = effectiveBudget,
+                    hidden = hidden,
+                ),
             )
             for (widgetId in appWidgetIds) {
                 appWidgetManager.updateAppWidget(widgetId, views)
@@ -114,12 +128,20 @@ object WidgetUpdateHelper {
         }
     }
 
+    private data class SpentGlanceViewData(
+        val month: Int,
+        val walletName: String?,
+        val totalExpense: Money,
+        val totalIncome: Money,
+        val transactionCount: Int,
+        val topCategoryName: String?,
+        val effectiveBudget: Money?,
+        val hidden: Boolean,
+    )
+
     private fun buildSpentGlanceViews(
         context: Context,
-        month: Int,
-        walletName: String?,
-        totalExpense: Money,
-        effectiveBudget: Money?,
+        data: SpentGlanceViewData,
     ): RemoteViews {
         val mainIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -143,60 +165,91 @@ object WidgetUpdateHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        val titleText = context.getString(R.string.widget_spent_glance_title, month.toString())
-        val amountText = MoneyFormatter.format(totalExpense)
-        val walletText = walletName ?: context.getString(R.string.widget_spent_glance_default_wallet)
+        val titleText = context.getString(R.string.widget_spent_glance_title, data.month.toString())
+        val amountText = MoneyFormatter.format(data.totalExpense, showAmounts = !data.hidden)
+        val walletText = data.walletName ?: context.getString(R.string.widget_spent_glance_default_wallet)
+        val subText = if (data.hidden) {
+            context.getString(R.string.widget_glance_sub_tx_only, data.transactionCount)
+        } else {
+            context.getString(
+                R.string.widget_glance_sub_income_tx,
+                MoneyFormatter.formatCompact(data.totalIncome),
+                data.transactionCount,
+            )
+        }
 
         return RemoteViews(context.packageName, R.layout.widget_spent_glance).apply {
-            setOnClickPendingIntent(R.id.widget_glance_root, mainPendingIntent)
+            setOnClickPendingIntent(android.R.id.background, mainPendingIntent)
             setOnClickPendingIntent(R.id.btn_glance_quick_add, quickAddPendingIntent)
             setTextViewText(R.id.tv_glance_title, titleText)
             setTextViewText(R.id.tv_glance_amount, amountText)
             setTextViewText(R.id.tv_glance_wallet, walletText)
+            setTextViewText(R.id.tv_glance_sub, subText)
+            bindSpentGlanceBudget(this, context, data)
+        }
+    }
 
-            if (effectiveBudget != null && effectiveBudget.amountInCents > 0L) {
-                val spentCents = totalExpense.amountInCents
-                val limitCents = effectiveBudget.amountInCents
-                val progressPercent = ((spentCents.toDouble() / limitCents.toDouble()) * 100)
-                    .toInt()
-                    .coerceIn(0, 100)
+    private fun bindSpentGlanceBudget(
+        views: RemoteViews,
+        context: Context,
+        data: SpentGlanceViewData,
+    ) {
+        val budget = data.effectiveBudget
+        if (budget != null && budget.amountInCents > 0L) {
+            val spentCents = data.totalExpense.amountInCents
+            val limitCents = budget.amountInCents
+            val progressPercent = ((spentCents.toDouble() / limitCents.toDouble()) * 100)
+                .toInt()
+                .coerceIn(0, 100)
 
-                setProgressBar(R.id.glance_progress_bar, 100, progressPercent, false)
-                setTextViewText(
+            views.setProgressBar(R.id.glance_progress_bar, 100, progressPercent, false)
+            views.setTextViewText(
+                R.id.tv_glance_pct,
+                context.getString(R.string.widget_glance_pct_format, progressPercent),
+            )
+            if (data.hidden) {
+                val mask = MoneyFormatter.format(data.totalExpense, showAmounts = false)
+                views.setTextViewText(
+                    R.id.tv_glance_budget,
+                    context.getString(R.string.widget_spent_glance_budget_progress, mask, mask, progressPercent),
+                )
+                views.setViewVisibility(R.id.tv_glance_remaining, View.GONE)
+            } else {
+                views.setTextViewText(
                     R.id.tv_glance_budget,
                     context.getString(
                         R.string.widget_spent_glance_budget_progress,
-                        MoneyFormatter.formatCompact(totalExpense),
-                        MoneyFormatter.formatCompact(effectiveBudget),
+                        MoneyFormatter.formatCompact(data.totalExpense),
+                        MoneyFormatter.formatCompact(budget),
                         progressPercent,
                     ),
                 )
-                if (spentCents > limitCents) {
-                    val overspent = Money(spentCents - limitCents)
-                    setTextViewText(
-                        R.id.tv_glance_remaining,
-                        context.getString(
-                            R.string.widget_spent_glance_overspent,
-                            MoneyFormatter.formatCompact(overspent),
-                        ),
+                views.setViewVisibility(R.id.tv_glance_remaining, View.VISIBLE)
+                val remainingText = if (spentCents > limitCents) {
+                    context.getString(
+                        R.string.widget_spent_glance_overspent,
+                        MoneyFormatter.formatCompact(Money(spentCents - limitCents)),
                     )
                 } else {
-                    val remaining = Money(limitCents - spentCents)
-                    setTextViewText(
-                        R.id.tv_glance_remaining,
-                        context.getString(
-                            R.string.widget_spent_glance_remaining,
-                            MoneyFormatter.formatCompact(remaining),
-                        ),
+                    context.getString(
+                        R.string.widget_spent_glance_remaining,
+                        MoneyFormatter.formatCompact(Money(limitCents - spentCents)),
                     )
                 }
-            } else {
-                setProgressBar(R.id.glance_progress_bar, 100, 0, false)
-                setTextViewText(
-                    R.id.tv_glance_budget,
-                    context.getString(R.string.widget_spent_glance_no_budget),
+                views.setTextViewText(R.id.tv_glance_remaining, remainingText)
+            }
+        } else {
+            views.setProgressBar(R.id.glance_progress_bar, 100, 0, false)
+            views.setTextViewText(R.id.tv_glance_pct, context.getString(R.string.widget_glance_pct_empty))
+            views.setTextViewText(R.id.tv_glance_budget, context.getString(R.string.widget_spent_glance_no_budget))
+            if (!data.hidden && !data.topCategoryName.isNullOrBlank()) {
+                views.setViewVisibility(R.id.tv_glance_remaining, View.VISIBLE)
+                views.setTextViewText(
+                    R.id.tv_glance_remaining,
+                    context.getString(R.string.widget_glance_top_category, data.topCategoryName),
                 )
-                setTextViewText(R.id.tv_glance_remaining, "")
+            } else {
+                views.setViewVisibility(R.id.tv_glance_remaining, View.GONE)
             }
         }
     }
@@ -216,6 +269,13 @@ object WidgetUpdateHelper {
         )
         if (quickActionIds.isNotEmpty()) {
             updateQuickActionWidgets(context, appWidgetManager, quickActionIds)
+        }
+
+        val dailyPulseIds = appWidgetManager.getAppWidgetIds(
+            ComponentName(context, DailyPulseWidgetReceiver::class.java),
+        )
+        if (dailyPulseIds.isNotEmpty()) {
+            DailyPulseWidgetUpdater.update(context, appWidgetManager, dailyPulseIds)
         }
     }
 }

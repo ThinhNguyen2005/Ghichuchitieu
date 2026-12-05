@@ -9,6 +9,7 @@ import com.notepay.core.common.suspendRunCatching
 import com.notepay.core.designsystem.feedback.FeedbackDuration
 import com.notepay.core.designsystem.feedback.FeedbackType
 import com.notepay.core.designsystem.feedback.UiFeedback
+import com.notepay.core.platform.widget.WidgetUpdateHelper
 import com.notepay.data.datastore.AppSettingsDataStore
 import com.notepay.domain.analytics.HomeSmartTipGenerator
 import com.notepay.domain.analytics.SmartTipInput
@@ -179,6 +180,13 @@ class HomeViewModel @Inject constructor(
     fun toggleBalanceHidden() {
         viewModelScope.launch {
             appSettingsDataStore.setHomeBalanceHidden(!state.value.isBalanceHidden)
+            try {
+                WidgetUpdateHelper.notifyWidgetsDataChanged(context)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Keep privacy toggle resilient if launcher widget service is unavailable.
+            }
         }
     }
 

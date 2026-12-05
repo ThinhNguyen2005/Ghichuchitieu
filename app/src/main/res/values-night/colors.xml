@@ -1,13 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Widget Design Tokens (Dark) -->
-    <color name="widget_bg">#FF1C1C1E</color>
-    <color name="widget_stroke">#FF38383A</color>
-    <color name="widget_text_primary">#FFFFFFFF</color>
-    <color name="widget_text_secondary">#FF8E8E93</color>
-    <color name="widget_btn_bg">#FFFFFFFF</color>
-    <color name="widget_btn_text">#FF000000</color>
-    <color name="widget_progress_track">#FF2C2C2E</color>
-    <color name="widget_progress_bar">#FF30D158</color>
-    <color name="widget_chip_bg">#FF2C2C2E</color>
+    <!-- Unified Widget Design Tokens (Dark - Deep Obsidian Low-Contrast) -->
+    <color name="widget_bg_top">#FF0E0E10</color>
+    <color name="widget_bg_bottom">#FF080809</color>
+    <color name="widget_stroke">#14FFFFFF</color>
+    <color name="widget_divider">#12FFFFFF</color>
+    <color name="widget_text_primary">#FFE8E8EC</color>
+    <color name="widget_text_secondary">#FF7E8088</color>
+    <color name="widget_btn_bg">#FF1C1C20</color>
+    <color name="widget_btn_stroke">#1CFFFFFF</color>
+    <color name="widget_btn_text">#FFE8E8EC</color>
+    <color name="widget_chip_bg">#FF161619</color>
+    <color name="widget_accent_chip_bg">#FF1D1813</color>
+    <color name="widget_accent_chip_text">#FFD4B88C</color>
+    <color name="widget_progress_track">#FF1C1C20</color>
+    <color name="widget_progress_bar">#FF2FB366</color>
+    <color name="widget_dot_today_fill">#222FB366</color>
+    <color name="widget_dot_empty">#FF26262B</color>
 </resources>

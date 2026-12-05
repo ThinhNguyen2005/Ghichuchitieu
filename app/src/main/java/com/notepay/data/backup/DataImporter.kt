@@ -4,7 +4,9 @@ import android.content.Context
 import android.net.Uri
 import androidx.room.withTransaction
 import com.notepay.R
+import com.notepay.core.platform.widget.WidgetUpdateHelper
 import com.notepay.data.local.NotePayDatabase
+import kotlinx.coroutines.CancellationException
 import com.notepay.data.local.entity.BillSplitEntity
 import com.notepay.data.local.entity.DebtEntity
 import com.notepay.data.local.entity.DebtPaymentEntity
@@ -74,6 +76,14 @@ class DataImporter @Inject constructor(
 
         if (data.has("preferences")) {
             preferencesStore.importPreferences(data.getJSONObject("preferences"))
+        }
+
+        try {
+            WidgetUpdateHelper.notifyWidgetsDataChanged(context)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Backup import succeeded; ignore widget refresh issues in unit tests or headless runs.
         }
     }
 

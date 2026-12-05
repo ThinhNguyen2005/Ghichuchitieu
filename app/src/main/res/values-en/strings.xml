@@ -980,6 +980,7 @@ Would you like to add it to recurring bills so NotePay can track it automaticall
 
     <!-- App Widgets -->
     <string name="widget_quick_action_name">Quick Add</string>
+    <string name="widget_quick_action_short_label">Add</string>
     <string name="widget_quick_action_desc">Instantly open add transaction screen from your home screen.</string>
     <string name="widget_spent_glance_name">Spending Glance</string>
     <string name="widget_spent_glance_desc">Quickly glance at monthly spending progress compared to your budget limit.</string>
@@ -989,6 +990,36 @@ Would you like to add it to recurring bills so NotePay can track it automaticall
     <string name="widget_spent_glance_budget_progress">%1$s / %2$s (%3$d%%)</string>
     <string name="widget_spent_glance_remaining">Remaining: %1$s</string>
     <string name="widget_spent_glance_overspent">Over budget by %1$s</string>
+    <string name="widget_glance_sub_income_tx">In %1$s · %2$d tx</string>
+    <string name="widget_glance_sub_tx_only">%1$d entries</string>
+    <string name="widget_glance_top_category">Top: %1$s</string>
+    <string name="widget_glance_pct_format">%1$d%%</string>
+    <string name="widget_glance_pct_empty">—</string>
+    <string name="widget_daily_pulse_name">Daily Pulse</string>
+    <string name="widget_daily_pulse_desc">Your logging streak, today\'s spending and this week at a glance.</string>
+    <plurals name="widget_pulse_streak_days">
+        <item quantity="one">🔥 %1$d day</item>
+        <item quantity="other">🔥 %1$d days</item>
+    </plurals>
+    <string name="widget_pulse_streak_start">🔥 Start</string>
+    <string name="widget_pulse_today_label">Spent today</string>
+    <string name="widget_pulse_week_ratio">%1$d/7 wk</string>
+    <string name="widget_pulse_meta_with_detail">%1$s · %2$s</string>
+    <string name="widget_pulse_income_tag">In +%1$s</string>
+    <plurals name="widget_pulse_tx_count">
+        <item quantity="one">%1$d entry</item>
+        <item quantity="other">%1$d entries</item>
+    </plurals>
+    <string name="widget_pulse_nudge_keep">Log to keep streak</string>
+    <string name="widget_pulse_nudge_start">Tap + to log</string>
+    <string name="widget_pulse_week_cd">Logged %1$d of 7 days this week</string>
+    <string name="widget_pulse_day_mon">Mo</string>
+    <string name="widget_pulse_day_tue">Tu</string>
+    <string name="widget_pulse_day_wed">We</string>
+    <string name="widget_pulse_day_thu">Th</string>
+    <string name="widget_pulse_day_fri">Fr</string>
+    <string name="widget_pulse_day_sat">Sa</string>
+    <string name="widget_pulse_day_sun">Su</string>
 
     <!-- Smart Notifications & Reminders -->
     <string name="notif_channel_budget_alerts">Budget Alerts</string>

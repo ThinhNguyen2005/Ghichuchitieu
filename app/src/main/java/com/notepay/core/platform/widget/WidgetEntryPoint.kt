@@ -1,6 +1,8 @@
 package com.notepay.core.platform.widget
 
+import com.notepay.data.datastore.AppSettingsDataStore
 import com.notepay.data.datastore.BudgetSettingsStore
+import com.notepay.data.remote.CurrencyRateRepository
 import com.notepay.domain.repository.TransactionRepository
 import com.notepay.domain.repository.WalletRepository
 import com.notepay.domain.usecase.GetMonthlySummaryUseCase
@@ -15,4 +17,6 @@ interface WidgetEntryPoint {
     fun walletRepository(): WalletRepository
     fun budgetSettingsStore(): BudgetSettingsStore
     fun getMonthlySummaryUseCase(): GetMonthlySummaryUseCase
+    fun appSettingsDataStore(): AppSettingsDataStore
+    fun currencyRateRepository(): CurrencyRateRepository
 }

@@ -6,14 +6,21 @@
     <color name="note_pay_splash_background_light">#FFEFEFEF</color>
     <color name="note_pay_splash_background_dark">#FF141414</color>
 
-    <!-- Widget Design Tokens (Light) -->
-    <color name="widget_bg">#FFFFFFFF</color>
-    <color name="widget_stroke">#FFE5E5EA</color>
-    <color name="widget_text_primary">#FF000000</color>
-    <color name="widget_text_secondary">#FF6C6C70</color>
-    <color name="widget_btn_bg">#FF000000</color>
-    <color name="widget_btn_text">#FFFFFFFF</color>
-    <color name="widget_progress_track">#FFE5E5EA</color>
-    <color name="widget_progress_bar">#FF34C759</color>
-    <color name="widget_chip_bg">#FFF2F2F7</color>
+    <!-- Unified Widget Design Tokens (Light - Harmonized Low-Contrast Editorial) -->
+    <color name="widget_bg_top">#FFFAFAFA</color>
+    <color name="widget_bg_bottom">#FFF3F1ED</color>
+    <color name="widget_stroke">#14111111</color>
+    <color name="widget_divider">#12111111</color>
+    <color name="widget_text_primary">#FF161618</color>
+    <color name="widget_text_secondary">#FF6C6A66</color>
+    <color name="widget_btn_bg">#FF1C1C1F</color>
+    <color name="widget_btn_stroke">#00000000</color>
+    <color name="widget_btn_text">#FFF5F5F7</color>
+    <color name="widget_chip_bg">#FFEBE8E2</color>
+    <color name="widget_accent_chip_bg">#FFF2E6D6</color>
+    <color name="widget_accent_chip_text">#FF6B471C</color>
+    <color name="widget_progress_track">#1A111111</color>
+    <color name="widget_progress_bar">#FF258E50</color>
+    <color name="widget_dot_today_fill">#1F258E50</color>
+    <color name="widget_dot_empty">#22111111</color>
 </resources>

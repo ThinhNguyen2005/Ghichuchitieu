@@ -932,6 +932,7 @@ Bạn có muốn thêm vào danh sách hóa đơn định kỳ để NotePay t�
 
     <!-- App Widgets -->
     <string name="widget_quick_action_name">Ghi chép nhanh</string>
+    <string name="widget_quick_action_short_label">Ghi chi</string>
     <string name="widget_quick_action_desc">Mở nhanh giao diện thêm chi tiêu ngay từ màn hình chính.</string>
     <string name="widget_spent_glance_name">Tiến trình chi tiêu</string>
     <string name="widget_spent_glance_desc">Xem nhanh thanh tiến trình chi tiêu trong tháng so với hạn mức ngân sách.</string>
@@ -941,6 +942,34 @@ Bạn có muốn thêm vào danh sách hóa đơn định kỳ để NotePay t�
     <string name="widget_spent_glance_budget_progress">%1$s / %2$s (%3$d%%)</string>
     <string name="widget_spent_glance_remaining">Còn lại: %1$s</string>
     <string name="widget_spent_glance_overspent">Vượt hạn mức %1$s</string>
+    <string name="widget_glance_sub_income_tx">Thu %1$s · %2$d GD</string>
+    <string name="widget_glance_sub_tx_only">%1$d giao dịch</string>
+    <string name="widget_glance_top_category">Nhiều nhất: %1$s</string>
+    <string name="widget_glance_pct_format">%1$d%%</string>
+    <string name="widget_glance_pct_empty">—</string>
+    <string name="widget_daily_pulse_name">Nhịp ghi chép</string>
+    <string name="widget_daily_pulse_desc">Chuỗi ngày ghi chép, chi tiêu hôm nay và 7 ngày trong tuần.</string>
+    <plurals name="widget_pulse_streak_days">
+        <item quantity="other">🔥 %1$d ngày</item>
+    </plurals>
+    <string name="widget_pulse_streak_start">🔥 Bắt đầu</string>
+    <string name="widget_pulse_today_label">Chi hôm nay</string>
+    <string name="widget_pulse_week_ratio">%1$d/7 tuần này</string>
+    <string name="widget_pulse_meta_with_detail">%1$s · %2$s</string>
+    <string name="widget_pulse_income_tag">Thu +%1$s</string>
+    <plurals name="widget_pulse_tx_count">
+        <item quantity="other">%1$d giao dịch</item>
+    </plurals>
+    <string name="widget_pulse_nudge_keep">Chưa ghi · giữ chuỗi</string>
+    <string name="widget_pulse_nudge_start">Chạm + để ghi chi</string>
+    <string name="widget_pulse_week_cd">Tuần này đã ghi %1$d trên 7 ngày</string>
+    <string name="widget_pulse_day_mon">T2</string>
+    <string name="widget_pulse_day_tue">T3</string>
+    <string name="widget_pulse_day_wed">T4</string>
+    <string name="widget_pulse_day_thu">T5</string>
+    <string name="widget_pulse_day_fri">T6</string>
+    <string name="widget_pulse_day_sat">T7</string>
+    <string name="widget_pulse_day_sun">CN</string>
 
     <!-- Smart Notifications & Reminders -->
     <string name="notif_channel_budget_alerts">Cảnh báo hạn mức ngân sách</string>
