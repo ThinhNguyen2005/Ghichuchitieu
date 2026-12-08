@@ -42,7 +42,7 @@ Everything the app knows about your money stays in a local Room database. Google
 
 **Capture and AI**
 
-- Offline OCR from bank screenshots (bundled ML Kit Latin text recognition) to pre-fill amounts and memos.
+- On-device OCR from bank screenshots (Google Play Services ML Kit Latin text recognition) to pre-fill amounts and memos.
 - Optional automatic transaction capture from supported bank notifications (sideload `full` flavor only; TPBank is the currently supported parser). See [BANK_NOTIFICATION_GUIDE.md](docs/BANK_NOTIFICATION_GUIDE.md).
 - On-device budget advice through Gemini Nano (ML Kit Prompt API). An optional cloud Gemini advisor exists and requires your own API key plus explicit opt-in in settings.
 
@@ -148,7 +148,7 @@ All values below are optional; the project builds and runs offline without them.
 
 - **Version metadata** — `NOTEPAY_VERSION_NAME` and `NOTEPAY_VERSION_CODE` environment variables (default `1.0` / `1`).
 - **Google Sign-In** — add `app/google-services.json` to enable Firebase; the `google-services` plugin is applied only when that file exists. Set the web client ID through `notepay.webClientId` in `gradle.properties` or the `NOTEPAY_WEB_CLIENT_ID` environment variable.
-- **Release signing** — create `app/signing.properties` with `storeFile`, `storePassword`, `keyAlias` and `keyPassword`. Without it, release builds fall back to the debug key.
+- **Release signing** — create `app/signing.properties` with `storeFile` (path relative to `app/` or an absolute path), `storePassword`, `keyAlias` and `keyPassword`. Without it, local release builds produce unsigned artifacts.
 - **Cloud AI** — enter a Gemini API key inside the app and enable cloud advice; it is off by default and only used when both the key and the toggle are present.
 
 Never commit `google-services.json`, `signing.properties`, keystores, `local.properties`, APKs or financial data.

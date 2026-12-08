@@ -224,33 +224,32 @@ jobs:
             exit 1
           fi
 
-      - name: Prepare Release Assets & R8 Mappings
+      - name: Prepare Release Assets & CI Artifacts
         shell: bash
         env:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          mkdir -p dist
+          mkdir -p dist ci-artifacts
           cp app/build/outputs/apk/play/release/app-play-release.apk "dist/NotePay-play-${RELEASE_TAG}.apk"
           cp app/build/outputs/apk/full/release/app-full-release.apk "dist/NotePay-full-${RELEASE_TAG}.apk"
-          cp app/build/outputs/bundle/playRelease/app-play-release.aab "dist/NotePay-play-${RELEASE_TAG}.aab"
-          cp app/build/outputs/mapping/fullRelease/mapping.txt "dist/mapping-full-${RELEASE_TAG}.txt"
-          cp app/build/outputs/mapping/playRelease/mapping.txt "dist/mapping-play-${RELEASE_TAG}.txt"
           (
             cd dist
             sha256sum \
               "NotePay-play-${RELEASE_TAG}.apk" \
-              "NotePay-full-${RELEASE_TAG}.apk" \
-              "NotePay-play-${RELEASE_TAG}.aab" \
-              "mapping-full-${RELEASE_TAG}.txt" \
-              "mapping-play-${RELEASE_TAG}.txt" > SHA256SUMS.txt
+              "NotePay-full-${RELEASE_TAG}.apk" > SHA256SUMS.txt
           )
+          cp app/build/outputs/bundle/playRelease/app-play-release.aab "ci-artifacts/NotePay-play-${RELEASE_TAG}.aab"
+          gzip -9 -n -c app/build/outputs/mapping/fullRelease/mapping.txt > "ci-artifacts/mapping-full-${RELEASE_TAG}.txt.gz"
+          gzip -9 -n -c app/build/outputs/mapping/playRelease/mapping.txt > "ci-artifacts/mapping-play-${RELEASE_TAG}.txt.gz"
 
-      - name: Upload Release Artifacts & Mapping Files
+      - name: Upload CI Artifacts (APKs, Play AAB & R8 Mappings)
         uses: actions/upload-artifact@v7
         with:
           name: notepay-release-${{ github.ref_name }}
-          path: dist/*
+          path: |
+            dist/*
+            ci-artifacts/*
           if-no-files-found: error
           retention-days: 30
 
@@ -272,9 +271,6 @@ jobs:
             --generate-notes \
             "dist/NotePay-play-${RELEASE_TAG}.apk" \
             "dist/NotePay-full-${RELEASE_TAG}.apk" \
-            "dist/NotePay-play-${RELEASE_TAG}.aab" \
-            "dist/mapping-full-${RELEASE_TAG}.txt" \
-            "dist/mapping-play-${RELEASE_TAG}.txt" \
             dist/SHA256SUMS.txt
 
       - name: Remove release signing material

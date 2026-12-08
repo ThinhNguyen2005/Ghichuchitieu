@@ -1,4 +1,5 @@
 import org.gradle.api.GradleException
+import java.io.File
 import java.util.Properties
 
 plugins {
@@ -87,7 +88,10 @@ android {
     signingConfigs {
         create("release") {
             if (signingProps.isNotEmpty()) {
-                storeFile = rootProject.file("app/${signingProps.getProperty("storeFile", "release.keystore")}")
+                val configuredStoreFile = signingProps.getProperty("storeFile", "release.keystore")
+                storeFile = File(configuredStoreFile).let { candidate ->
+                    if (candidate.isAbsolute) candidate else rootProject.file("app/$configuredStoreFile")
+                }
                 storePassword = signingProps.getProperty("storePassword")
                 keyAlias = signingProps.getProperty("keyAlias")
                 keyPassword = signingProps.getProperty("keyPassword")
@@ -119,6 +123,10 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            ndk {
+                // Strip emulator ABIs (x86/x86_64) from release artifacts while keeping them in debug.
+                abiFilters += setOf("arm64-v8a", "armeabi-v7a")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -305,9 +313,8 @@ dependencies {
 
     // Gemini Nano qua Android AICore: inference local, không gửi dữ liệu tài chính lên cloud.
     implementation(libs.mlkit.genai.prompt)
-    // Play flavor uses dynamic GMS model to minimize AAB size; Full flavor bundles Latin OCR for offline sideload.
-    "playImplementation"(libs.mlkit.text.recognition.play)
-    "fullImplementation"(libs.mlkit.text.recognition.bundled)
+    // Both flavors use the dynamic GMS Latin OCR module to avoid bundling ~40 MB of native OCR binaries.
+    implementation(libs.mlkit.text.recognition.play)
 
     // WorkManager + Hilt-Work
     implementation(libs.androidx.work.runtime.ktx)
