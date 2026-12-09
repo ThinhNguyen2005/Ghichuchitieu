@@ -3,7 +3,7 @@
 agp = "9.3.3"
 kotlin = "2.2.10"
 ksp = "2.3.2"
-hilt = "2.60.1"
+hilt = "2.61"
 hiltNavigationCompose = "1.4.0"
 coroutines = "1.11.0"
 kotlinxDatetime = "0.8.0"
