@@ -53,6 +53,7 @@ class MainActivity : ComponentActivity() {
             val startDestination by viewModel.startDestination.collectAsStateWithLifecycle()
             val authUser by viewModel.authUser.collectAsStateWithLifecycle()
             val backgroundConfig by viewModel.appBackgroundConfig.collectAsStateWithLifecycle()
+            val seasonalThemesEnabled by viewModel.seasonalThemesEnabled.collectAsStateWithLifecycle()
 
             if (startDestination != null && appearance != null) {
                 val settings = appearance ?: return@setContent
@@ -83,6 +84,7 @@ class MainActivity : ComponentActivity() {
                         themeColor = settings.themeColor,
                         appLanguage = settings.appLanguage,
                         reduceMotion = reduceMotion,
+                        seasonalThemesEnabled = seasonalThemesEnabled,
                     ) {
                         CompositionLocalProvider(LocalAppAtmosphericBackground provides backgroundConfig) {
                             NotePayNavHost(

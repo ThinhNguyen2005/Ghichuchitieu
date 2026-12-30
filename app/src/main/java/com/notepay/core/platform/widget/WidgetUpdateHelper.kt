@@ -13,19 +13,13 @@ import com.notepay.domain.money.Money
 import com.notepay.core.designsystem.formatter.MoneyFormatter
 import dagger.hilt.android.EntryPointAccessors
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.firstOrNull
-import kotlinx.coroutines.launch
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.number
 import kotlinx.datetime.toLocalDateTime
 import kotlin.time.Clock
 
 object WidgetUpdateHelper {
-
-    private val widgetScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     fun updateQuickActionWidgets(
         context: Context,
@@ -62,8 +56,9 @@ object WidgetUpdateHelper {
     ) {
         if (appWidgetManager == null || appWidgetIds.isEmpty()) return
 
-        widgetScope.launch {
-            updateSpentGlanceWidgetsNow(context.applicationContext, appWidgetManager, appWidgetIds)
+        val appContext = context.applicationContext
+        WidgetCoroutineScopes.launchBounded {
+            updateSpentGlanceWidgetsNow(appContext, appWidgetManager, appWidgetIds)
         }
     }
 

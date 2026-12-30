@@ -14,11 +14,7 @@ import com.notepay.domain.analytics.DailyPulseDay
 import com.notepay.domain.money.Money
 import dagger.hilt.android.EntryPointAccessors
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.firstOrNull
-import kotlinx.coroutines.launch
 import kotlinx.datetime.DatePeriod
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.atStartOfDayIn
@@ -43,8 +39,6 @@ object DailyPulseWidgetUpdater {
         R.id.pulse_dot_6,
     )
 
-    private val updaterScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-
     fun update(
         context: Context,
         appWidgetManager: AppWidgetManager?,
@@ -52,7 +46,7 @@ object DailyPulseWidgetUpdater {
     ) {
         if (appWidgetManager == null || ids.isEmpty()) return
         val appContext = context.applicationContext
-        updaterScope.launch {
+        WidgetCoroutineScopes.launchBounded {
             updateNow(appContext, appWidgetManager, ids)
         }
     }

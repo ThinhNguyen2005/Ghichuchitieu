@@ -13,11 +13,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import com.kyant.backdrop.backdrops.emptyBackdrop
+import com.notepay.core.designsystem.component.surface.CardBorder
+import com.notepay.core.designsystem.component.surface.sheetBorder
 import com.notepay.core.designsystem.theme.AppTheme
 
 /**
  * Shared DESIGN.md v5.0.0 ModalBottomSheet wrapper used across NotePay so every sheet shares
- * `sheetTop` (28.dp), `colors.surface`, `0.45f` scrim, and an isolated backdrop window.
+ * `sheetTop` (28.dp), `colors.surface`, `0.45f` scrim, top/side [sheetBorder], and an isolated backdrop window.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -29,13 +31,14 @@ internal fun NotePayModalBottomSheet(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val isolatedBackdrop = remember { emptyBackdrop() }
+    val sheetShape = AppTheme.shapes.sheetTop
 
     ModalBottomSheet(
         onDismissRequest = onDismissRequest,
-        modifier = modifier,
+        modifier = modifier.sheetBorder(border = CardBorder.neutral, shape = sheetShape),
         sheetState = sheetState,
         sheetGesturesEnabled = sheetGesturesEnabled,
-        shape = AppTheme.shapes.sheetTop,
+        shape = sheetShape,
         containerColor = AppTheme.colors.surface,
         contentColor = AppTheme.colors.textPrimary,
         tonalElevation = 0.dp,

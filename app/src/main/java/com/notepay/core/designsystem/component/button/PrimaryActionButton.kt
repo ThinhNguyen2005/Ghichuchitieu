@@ -83,8 +83,11 @@ fun PrimaryActionButton(
             }
         }
 
-        if (enabled && accent is SeasonalAccent.SnowCap) {
-            SnowCapOverlay(modifier = Modifier.matchParentSize())
+        if (enabled && accent != SeasonalAccent.None) {
+            SeasonalAccentOverlay(
+                accent = accent,
+                modifier = Modifier.matchParentSize(),
+            )
         }
     }
 }

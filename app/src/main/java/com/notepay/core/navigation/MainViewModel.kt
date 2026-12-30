@@ -115,6 +115,12 @@ class MainViewModel @Inject constructor(
         initialValue = true,
     )
 
+    val seasonalThemesEnabled: StateFlow<Boolean> = appSettingsDataStore.seasonalThemesEnabled.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = true,
+    )
+
     val appBackgroundConfig: StateFlow<AppAtmosphericBackgroundConfig> = combine(
         appSettingsDataStore.homeBackgroundPreset,
         appSettingsDataStore.homeBackgroundImagePath,

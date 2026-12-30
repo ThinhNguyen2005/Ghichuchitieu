@@ -66,6 +66,7 @@ class AppSettingsDataStore internal constructor(
         val KEY_HOME_BACKGROUND_IMAGE_PATH = stringPreferencesKey("home_background_image_path")
         val KEY_HOME_BACKGROUND_BLUR_ENABLED = booleanPreferencesKey("home_background_blur_enabled")
         val KEY_HOME_BALANCE_HIDDEN = booleanPreferencesKey("home_balance_hidden")
+        val KEY_SEASONAL_THEMES_ENABLED = booleanPreferencesKey("seasonal_themes_enabled")
     }
 
     val hasSeenWelcome: Flow<Boolean> = dataStore.data.map { preferences ->
@@ -314,6 +315,16 @@ class AppSettingsDataStore internal constructor(
     suspend fun setHomeBackgroundBlurEnabled(enabled: Boolean) {
         dataStore.edit { preferences ->
             preferences[KEY_HOME_BACKGROUND_BLUR_ENABLED] = enabled
+        }
+    }
+
+    val seasonalThemesEnabled: Flow<Boolean> = dataStore.data.map { preferences ->
+        preferences[KEY_SEASONAL_THEMES_ENABLED] ?: true
+    }
+
+    suspend fun setSeasonalThemesEnabled(enabled: Boolean) {
+        dataStore.edit { preferences ->
+            preferences[KEY_SEASONAL_THEMES_ENABLED] = enabled
         }
     }
 

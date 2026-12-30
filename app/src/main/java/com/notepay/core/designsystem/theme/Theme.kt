@@ -13,6 +13,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import com.notepay.core.designsystem.component.button.LocalSeasonalAccent
 import com.notepay.core.platform.LocaleHelper
 
 val LocalDarkTheme = staticCompositionLocalOf { false }
@@ -36,6 +37,8 @@ fun NotePayTheme(
     },
     appLanguage: String = LocaleHelper.LANG_SYSTEM,
     reduceMotion: Boolean = false,
+    themeTraits: ThemeTraits = ThemeTraits(),
+    seasonalThemesEnabled: Boolean = true,
     content: @Composable () -> Unit,
 ) {
     val baseContext = LocalContext.current
@@ -122,6 +125,9 @@ fun NotePayTheme(
     val appTypography = DefaultAppTypography
     val appShapes = DefaultAppShapes
     val appDimensions = DefaultAppDimensions
+    val seasonalAccent = remember(seasonalThemesEnabled) {
+        SeasonalEvent.on().resolveAccent(enabled = seasonalThemesEnabled)
+    }
 
     CompositionLocalProvider(
         LocalContext provides context,
@@ -132,7 +138,9 @@ fun NotePayTheme(
             LocalAppColors provides appColors,
             LocalAppTypography provides appTypography,
             LocalAppShapes provides appShapes,
-            LocalAppDimensions provides appDimensions
+            LocalAppDimensions provides appDimensions,
+            LocalThemeTraits provides themeTraits,
+            LocalSeasonalAccent provides seasonalAccent,
         ) {
             MaterialTheme(
                 colorScheme = animatedColorScheme,

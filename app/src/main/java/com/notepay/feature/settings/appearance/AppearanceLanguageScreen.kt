@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Vibration
 import androidx.compose.material.icons.rounded.Wallpaper
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.WaterDrop
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -394,6 +395,23 @@ fun AppearanceLanguageScreen(
                                 checked = uiState.liquidGlassEnabled,
                                 onCheckedChange = { viewModel.setLiquidGlassEnabled(it) },
                                 enabled = uiState.isLiquidGlassSupported,
+                            )
+                        },
+                    )
+                    HorizontalDivider(
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                        thickness = 0.5.dp,
+                        color = AppTheme.colors.hairline,
+                    )
+                    AppearanceSettingRow(
+                        icon = Icons.Rounded.AutoAwesome,
+                        iconTint = AppTheme.colors.warning,
+                        title = stringResource(R.string.appearance_seasonal_themes_title),
+                        subtitle = stringResource(R.string.appearance_seasonal_themes_desc),
+                        trailing = {
+                            Switch(
+                                checked = uiState.seasonalThemesEnabled,
+                                onCheckedChange = { viewModel.setSeasonalThemesEnabled(it) },
                             )
                         },
                     )
