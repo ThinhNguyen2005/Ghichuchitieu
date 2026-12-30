@@ -39,6 +39,8 @@ class MoneyTest {
             { Money(Long.MAX_VALUE / 2L) * 3L },
             { Money(Long.MAX_VALUE) * 2.0 },
             { Money(1L shl 62) * 2.0 },
+            { Money((1L shl 62) + 1L) * -2.0 },
+            { Money(Long.MIN_VALUE) * -1.0 },
             { Money(-(1L shl 62)) * 2.1 },
             { Money.fromMajorUnit((1L shl 62).toDouble() / 50.0) },
             { Money.fromMajorUnit(Long.MAX_VALUE.toDouble() / 100.0) },
@@ -56,9 +58,12 @@ class MoneyTest {
     }
 
     @Test
-    fun `double boundary allows exact Long MIN_VALUE and rejects values at or above 2 pow 63`() {
+    fun `double boundary allows exact Long MIN_VALUE and MAX_VALUE without precision loss`() {
         val exactMin = Money(1L shl 62) * -2.0
         assertThat(exactMin.amountInCents).isEqualTo(Long.MIN_VALUE)
+
+        val exactMax = Money(Long.MAX_VALUE) * 1.0
+        assertThat(exactMax.amountInCents).isEqualTo(Long.MAX_VALUE)
 
         val exactMinFromMajor = Money.fromMajorUnit(Long.MIN_VALUE.toDouble() / 100.0)
         assertThat(exactMinFromMajor.amountInCents).isEqualTo(Long.MIN_VALUE)
