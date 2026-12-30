@@ -252,34 +252,53 @@ jobs:
           import glob, os, sys, xml.etree.ElementTree as ET
 
           flavor = "${{ matrix.flavor }}".lower()
-          candidates = sorted(glob.glob(f"app/build/outputs/androidTest-results/connected/**/{flavor}/**/*.xml", recursive=True))
-          if not candidates:
-              candidates = sorted(glob.glob("app/build/outputs/androidTest-results/connected/**/*.xml", recursive=True))
+          # Strictly match only this flavor's connected test XML directory (never fall back across flavors).
+          candidates = sorted(
+              glob.glob(
+                  f"app/build/outputs/androidTest-results/connected/debug/flavors/{flavor}/**/*.xml",
+                  recursive=True,
+              )
+          )
 
           total = failures = errors = skipped = 0
+          suite_names = []
           for path in candidates:
               root = ET.parse(path).getroot()
               suites = [root] if root.tag == "testsuite" else root.findall("testsuite")
               for suite in suites:
-                  total += int(suite.attrib.get("tests", 0))
-                  failures += int(suite.attrib.get("failures", 0))
-                  errors += int(suite.attrib.get("errors", 0))
-                  skipped += int(suite.attrib.get("skipped", 0))
+                  s_tests = int(suite.attrib.get("tests", 0))
+                  s_fail = int(suite.attrib.get("failures", 0))
+                  s_err = int(suite.attrib.get("errors", 0))
+                  s_skip = int(suite.attrib.get("skipped", 0))
+                  if min(s_tests, s_fail, s_err, s_skip) < 0 or (s_fail + s_err + s_skip) > s_tests:
+                      print(f"ERROR: Invalid JUnit counts in {path}: tests={s_tests}, failures={s_fail}, errors={s_err}, skipped={s_skip}")
+                      sys.exit(1)
+                  total += s_tests
+                  failures += s_fail
+                  errors += s_err
+                  skipped += s_skip
+                  suite_names.append(f"{suite.attrib.get('name', path)} ({s_tests - s_skip}/{s_tests})")
 
+          executed = total - skipped
           passed = total - failures - errors - skipped
-          summary_line = f"| `{flavor}` | {total} | {passed} | {failures} | {errors} | {skipped} |"
+          summary_line = f"| `{flavor}` | {total} | {executed} | {passed} | {failures} | {errors} | {skipped} |"
           print("AndroidTest summary:", summary_line)
+          if suite_names:
+              print("Executed suites:", ", ".join(suite_names))
 
           step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
           if step_summary:
               with open(step_summary, "a", encoding="utf-8") as fh:
                   fh.write(f"### Instrumentation Test Results ({flavor} · API 34)\n\n")
-                  fh.write("| Flavor | Total | Passed | Failed | Errors | Skipped |\n")
-                  fh.write("|---|---:|---:|---:|---:|---:|\n")
+                  fh.write("| Flavor | Total | Executed | Passed | Failed | Errors | Skipped |\n")
+                  fh.write("|---|---:|---:|---:|---:|---:|---:|\n")
                   fh.write(summary_line + "\n\n")
 
-          if not candidates or total == 0:
-              print(f"ERROR: No executed instrumentation tests found for flavor '{flavor}'.")
+          if not candidates or total <= 0:
+              print(f"ERROR: No JUnit XML test results found for flavor '{flavor}'.")
+              sys.exit(1)
+          if executed <= 0 or passed <= 0:
+              print(f"ERROR: Zero executed/passing instrumentation tests for flavor '{flavor}' (executed={executed}, passed={passed}, skipped={skipped}).")
               sys.exit(1)
           if failures > 0 or errors > 0:
               print(f"ERROR: Instrumentation tests failed (failures={failures}, errors={errors}).")
