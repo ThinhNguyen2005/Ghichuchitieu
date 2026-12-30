@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -35,6 +34,7 @@ import androidx.compose.material3.SnackbarHostState
 import com.notepay.core.designsystem.feedback.FeedbackDuration
 import com.notepay.core.designsystem.feedback.FeedbackSnackbarOverlay
 import com.notepay.core.designsystem.feedback.showFeedback
+import com.notepay.core.designsystem.theme.AppTheme
 import com.notepay.core.designsystem.theme.GoogleButtonDarkBg
 import com.notepay.core.designsystem.theme.GoogleButtonDarkBorder
 import com.notepay.core.designsystem.theme.GoogleButtonDarkText
@@ -281,7 +281,7 @@ private fun FeatureHighlightRow(
         Box(
             modifier = Modifier
                 .size(42.dp)
-                .clip(RoundedCornerShape(12.dp))
+                .clip(AppTheme.shapes.corner12)
                 .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.1f)),
             contentAlignment = Alignment.Center
         ) {

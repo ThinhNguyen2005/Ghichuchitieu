@@ -1,6 +1,5 @@
 package com.notepay.feature.utilities
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -34,8 +33,6 @@ import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Paid
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Payments
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -77,7 +74,7 @@ import com.notepay.core.designsystem.adaptive.LocalContentGutter
 import com.notepay.core.designsystem.adaptive.LocalWindowLayout
 import com.notepay.core.designsystem.adaptive.usesNavigationRail
 import com.notepay.core.designsystem.component.effect.AppAtmosphericBackground
-import com.notepay.core.designsystem.component.effect.iosCardShadow
+import com.notepay.core.designsystem.component.surface.AppSurfaceCard
 import com.notepay.core.designsystem.feedback.UiFeedback
 import com.notepay.core.designsystem.formatter.MoneyFormatter
 import com.notepay.core.designsystem.theme.AppTheme
@@ -183,19 +180,10 @@ fun UtilitiesScreen(
                     Column {
                         SectionHeader(title = stringResource(R.string.utilities_section_ledger))
                         Spacer(modifier = Modifier.height(8.dp))
-                        Card(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .iosCardShadow(shape = AppTheme.shapes.corner20, elevated = false),
+                        AppSurfaceCard(
+                            modifier = Modifier.fillMaxWidth(),
                             shape = AppTheme.shapes.corner20,
-                            colors = CardDefaults.cardColors(
-                                containerColor = AppTheme.colors.surface,
-                            ),
-                            border = BorderStroke(
-                                0.5.dp,
-                                AppTheme.colors.hairline,
-                            ),
-                            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+                            containerColor = AppTheme.colors.surface,
                         ) {
                             Column(modifier = Modifier.fillMaxWidth()) {
                                 UtilityRowItem(
@@ -255,19 +243,10 @@ fun UtilitiesScreen(
                     Column {
                         SectionHeader(title = stringResource(R.string.utilities_section_app))
                         Spacer(modifier = Modifier.height(8.dp))
-                        Card(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .iosCardShadow(shape = AppTheme.shapes.corner20, elevated = false),
+                        AppSurfaceCard(
+                            modifier = Modifier.fillMaxWidth(),
                             shape = AppTheme.shapes.corner20,
-                            colors = CardDefaults.cardColors(
-                                containerColor = AppTheme.colors.surface,
-                            ),
-                            border = BorderStroke(
-                                0.5.dp,
-                                AppTheme.colors.hairline,
-                            ),
-                            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+                            containerColor = AppTheme.colors.surface,
                         ) {
                             Column(modifier = Modifier.fillMaxWidth()) {
                                 UtilityRowItem(
@@ -336,30 +315,21 @@ private fun UserProfileHeaderCard(
     val performHaptic = rememberNotePayHaptic()
     val signingInDescription = stringResource(R.string.auth_signing_in)
 
-    Card(
+    AppSurfaceCard(
         modifier = modifier
             .fillMaxWidth()
-            .iosCardShadow(shape = AppTheme.shapes.corner24, elevated = false)
-            .clip(AppTheme.shapes.corner24)
             .semantics(mergeDescendants = true) {
                 if (isLoading) {
                     stateDescription = signingInDescription
                 }
-            }
-            .clickable(
-                enabled = !isLoading,
-                role = Role.Button,
-                onClick = {
-                    performHaptic(HapticFeedbackType.TextHandleMove)
-                    onCardClick()
-                },
-            ),
+            },
         shape = AppTheme.shapes.corner24,
-        colors = CardDefaults.cardColors(
-            containerColor = AppTheme.colors.surface,
-        ),
-        border = BorderStroke(0.5.dp, AppTheme.colors.hairline),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+        containerColor = AppTheme.colors.surface,
+        enabled = !isLoading,
+        onClick = {
+            performHaptic(HapticFeedbackType.TextHandleMove)
+            onCardClick()
+        },
     ) {
         NotePayAnimatedContent(
             targetState = user to isLoading,
