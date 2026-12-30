@@ -22,6 +22,7 @@ import io.mockk.mockk
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
@@ -31,6 +32,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -39,6 +41,7 @@ import org.robolectric.annotation.Config
 import java.io.IOException
 import java.math.BigDecimal
 
+@OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], manifest = Config.NONE)
 class WidgetUpdateCoordinatorTest {
@@ -246,6 +249,137 @@ class WidgetUpdateCoordinatorTest {
 
         assertThat(thrown).isInstanceOf(CancellationException::class.java)
         assertThat(committed).isFalse()
+    }
+
+    @Test
+    fun `shared timeout deadline covers both fetch and commit`() = runTest {
+        val coordinator = WidgetUpdateCoordinator()
+        var commitStarted = false
+        var commitFinished = false
+
+        val result = coordinator.runUpdate(
+            kind = WidgetKind.SPENT_GLANCE,
+            widgetIds = intArrayOf(1),
+            timeoutMs = 1_000L,
+            fetch = {
+                delay(700L)
+                "A"
+            },
+            commit = { _, _ ->
+                commitStarted = true
+                delay(500L)
+                commitFinished = true
+            },
+        )
+
+        assertThat(result).isEqualTo(UpdateResult.TIMED_OUT)
+        assertThat(commitStarted).isTrue()
+        assertThat(commitFinished).isFalse()
+    }
+
+    @Test
+    fun `waiting on contended per-key mutex times out without running late commit`() = runTest {
+        val coordinator = WidgetUpdateCoordinator()
+        val commitEnteredA = CompletableDeferred<Unit>()
+        val releaseCommitA = CompletableDeferred<Unit>()
+        val commits = mutableListOf<Pair<Int, String>>()
+
+        val jobA = async {
+            coordinator.runUpdate(
+                kind = WidgetKind.SPENT_GLANCE,
+                widgetIds = intArrayOf(1),
+                timeoutMs = 10_000L,
+                fetch = { "A" },
+                commit = { id, value ->
+                    commitEnteredA.complete(Unit)
+                    releaseCommitA.await()
+                    commits.add(id to value)
+                },
+            )
+        }
+        commitEnteredA.await()
+
+        val resultB = coordinator.runUpdate(
+            kind = WidgetKind.SPENT_GLANCE,
+            widgetIds = intArrayOf(1),
+            timeoutMs = 1_000L,
+            fetch = { "B" },
+            commit = { id, value -> commits.add(id to value) },
+        )
+        releaseCommitA.complete(Unit)
+        val resultA = jobA.await()
+
+        assertThat(resultB).isEqualTo(UpdateResult.TIMED_OUT)
+        assertThat(resultA).isEqualTo(UpdateResult.COMMITTED)
+        assertThat(commits).containsExactly(1 to "A")
+    }
+
+    @Test
+    fun `cancellation while waiting on contended mutex propagates and never commits`() = runTest {
+        val coordinator = WidgetUpdateCoordinator()
+        val commitEnteredA = CompletableDeferred<Unit>()
+        val releaseCommitA = CompletableDeferred<Unit>()
+        val fetchDoneB = CompletableDeferred<Unit>()
+        val commits = mutableListOf<Pair<Int, String>>()
+
+        val jobA = async {
+            coordinator.runUpdate(
+                kind = WidgetKind.DAILY_PULSE,
+                widgetIds = intArrayOf(2),
+                fetch = { "A" },
+                commit = { id, value ->
+                    commitEnteredA.complete(Unit)
+                    releaseCommitA.await()
+                    commits.add(id to value)
+                },
+            )
+        }
+        commitEnteredA.await()
+
+        val jobB = async {
+            coordinator.runUpdate(
+                kind = WidgetKind.DAILY_PULSE,
+                widgetIds = intArrayOf(2),
+                fetch = {
+                    fetchDoneB.complete(Unit)
+                    "B"
+                },
+                commit = { id, value -> commits.add(id to value) },
+            )
+        }
+        fetchDoneB.await()
+        runCurrent()
+        jobB.cancel()
+        releaseCommitA.complete(Unit)
+
+        val resultA = jobA.await()
+        assertThat(jobB.isCancelled).isTrue()
+        assertThat(resultA).isEqualTo(UpdateResult.COMMITTED)
+        assertThat(commits).containsExactly(2 to "A")
+    }
+
+    @Test
+    fun `launchReceiverUpdate ignores IllegalStateException from already finished PendingResult`() = runTest {
+        val scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
+        try {
+            var calls = 0
+            val job = WidgetUpdateCoordinator.launchReceiverUpdate(
+                scope = scope,
+                onFinish = {
+                    calls++
+                    throw IllegalStateException("Broadcast already finished")
+                },
+            ) {
+                // completes normally
+            }
+            advanceUntilIdle()
+
+            assertThat(job.isCompleted).isTrue()
+            assertThat(job.isCancelled).isFalse()
+            assertThat(calls).isEqualTo(1)
+        } finally {
+            scope.cancel()
+        }
     }
 
     @Test

@@ -3,16 +3,21 @@ package com.notepay.core.platform.widget
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Coordinates asynchronous widget refreshes per widget kind and ID so older, slower snapshots
- * cannot overwrite newer commits, every update is bounded by a timeout, cancellation propagates,
- * and BroadcastReceiver pending results finish exactly once.
+ * cannot overwrite newer commits, every update (fetch and commit) shares one timeout deadline,
+ * cancellation propagates cleanly via cancellable locks, and BroadcastReceiver pending results
+ * finish exactly once.
  */
 internal class WidgetUpdateCoordinator {
 
@@ -37,26 +42,25 @@ internal class WidgetUpdateCoordinator {
     private val stateLock = Any()
     private var nextGeneration = 0L
     private val latestGenerations = mutableMapOf<WidgetKey, Long>()
-    private val commitLocks = ConcurrentHashMap<WidgetKey, Any>()
+    private val commitMutexes = ConcurrentHashMap<WidgetKey, Mutex>()
 
     suspend fun <T : Any> runUpdate(
         kind: WidgetKind,
         widgetIds: IntArray,
         timeoutMs: Long = DEFAULT_TIMEOUT_MS,
         fetch: suspend () -> T,
-        commit: (widgetId: Int, data: T) -> Unit,
+        commit: suspend (widgetId: Int, data: T) -> Unit,
     ): UpdateResult {
         if (widgetIds.isEmpty()) return UpdateResult.SKIPPED
         val uniqueIds = widgetIds.distinct()
         val tokens = claimTokens(kind, uniqueIds)
 
         return try {
-            val data = withTimeoutOrNull(timeoutMs) {
-                fetch()
-            } ?: return UpdateResult.TIMED_OUT
-
-            val committedCount = commitIfCurrent(kind, tokens, data, commit)
-            if (committedCount > 0) UpdateResult.COMMITTED else UpdateResult.STALE_DROPPED
+            withTimeoutOrNull(timeoutMs) {
+                val data = fetch()
+                val committedCount = commitIfCurrent(kind, tokens, data, commit)
+                if (committedCount > 0) UpdateResult.COMMITTED else UpdateResult.STALE_DROPPED
+            } ?: UpdateResult.TIMED_OUT
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -77,17 +81,19 @@ internal class WidgetUpdateCoordinator {
         }
     }
 
-    private fun <T : Any> commitIfCurrent(
+    private suspend fun <T : Any> commitIfCurrent(
         kind: WidgetKind,
         tokens: Map<Int, Long>,
         data: T,
-        commit: (widgetId: Int, data: T) -> Unit,
+        commit: suspend (widgetId: Int, data: T) -> Unit,
     ): Int {
         var committedCount = 0
         for ((widgetId, token) in tokens) {
+            currentCoroutineContext().ensureActive()
             val key = WidgetKey(kind, widgetId)
-            val lock = commitLocks.getOrPut(key) { Any() }
-            synchronized(lock) {
+            val mutex = commitMutexes.getOrPut(key) { Mutex() }
+            mutex.withLock {
+                currentCoroutineContext().ensureActive()
                 val isCurrent = synchronized(stateLock) {
                     latestGenerations[key] == token
                 }
@@ -118,7 +124,11 @@ internal class WidgetUpdateCoordinator {
             val finished = AtomicBoolean(false)
             val finishOnce = {
                 if (finished.compareAndSet(false, true)) {
-                    onFinish()
+                    try {
+                        onFinish()
+                    } catch (_: IllegalStateException) {
+                        // Framework may already have finished the broadcast result.
+                    }
                 }
             }
             if (!scope.isActive) {
