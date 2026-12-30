@@ -12,7 +12,6 @@ import com.notepay.R
 import com.notepay.domain.money.Money
 import com.notepay.core.designsystem.formatter.MoneyFormatter
 import dagger.hilt.android.EntryPointAccessors
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -33,22 +32,23 @@ object WidgetUpdateHelper {
         appWidgetIds: IntArray,
     ) {
         if (appWidgetManager == null || appWidgetIds.isEmpty()) return
+        val appContext = context.applicationContext
 
-        val launchIntent = Intent(context, MainActivity::class.java).apply {
+        val launchIntent = Intent(appContext, MainActivity::class.java).apply {
             action = WidgetConstants.ACTION_QUICK_ADD
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(WidgetConstants.EXTRA_NAVIGATE_TO, "add-transaction")
         }
 
         val pendingIntent = PendingIntent.getActivity(
-            context,
+            appContext,
             0,
             launchIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
         for (widgetId in appWidgetIds) {
-            val views = RemoteViews(context.packageName, R.layout.widget_quick_action).apply {
+            val views = RemoteViews(appContext.packageName, R.layout.widget_quick_action).apply {
                 setOnClickPendingIntent(android.R.id.background, pendingIntent)
             }
             appWidgetManager.updateAppWidget(widgetId, views)
@@ -61,9 +61,11 @@ object WidgetUpdateHelper {
         appWidgetIds: IntArray,
     ) {
         if (appWidgetManager == null || appWidgetIds.isEmpty()) return
+        val appContext = context.applicationContext
+        val idsCopy = appWidgetIds.copyOf()
 
         widgetScope.launch {
-            updateSpentGlanceWidgetsNow(context.applicationContext, appWidgetManager, appWidgetIds)
+            updateSpentGlanceWidgetsNow(appContext, appWidgetManager, idsCopy)
         }
     }
 
@@ -71,64 +73,71 @@ object WidgetUpdateHelper {
         context: Context,
         appWidgetManager: AppWidgetManager?,
         appWidgetIds: IntArray,
-    ) {
-        if (appWidgetManager == null || appWidgetIds.isEmpty()) return
-
-        try {
-            val entryPoint = EntryPointAccessors.fromApplication(
-                context.applicationContext,
-                WidgetEntryPoint::class.java,
-            )
-
-            val today = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault())
-            val activeWallet = entryPoint.walletRepository().observeActive().firstOrNull()
-                ?: entryPoint.walletRepository().observeAll().firstOrNull()?.firstOrNull()
-
-            val summary = entryPoint.getMonthlySummaryUseCase()(today.year, today.month.number, activeWallet?.id)
-                .firstOrNull()
-            val totalExpense = summary?.totalExpense ?: Money.ZERO
-            val totalIncome = summary?.totalIncome ?: Money.ZERO
-            val transactionCount = summary?.transactionCount ?: 0
-            val topCategoryName = summary?.byCategory
-                ?.maxByOrNull { it.value.amountInCents }
-                ?.key
-                ?.displayName
-
-            val walletBudget = activeWallet?.budgetLimit
-            val globalBudget = entryPoint.budgetSettingsStore().settings.firstOrNull()?.monthlyBudgetCents?.let {
-                if (it > 0L) Money(it) else null
-            }
-            val effectiveBudget = if (walletBudget != null && walletBudget.amountInCents > 0L) {
-                walletBudget
-            } else {
-                globalBudget
-            }
-
-            val hidden = entryPoint.appSettingsDataStore().homeBalanceHidden.firstOrNull() ?: false
-            val views = buildSpentGlanceViews(
-                context = context,
-                data = SpentGlanceViewData(
-                    month = today.month.number,
-                    walletName = activeWallet?.name,
-                    totalExpense = totalExpense,
-                    totalIncome = totalIncome,
-                    transactionCount = transactionCount,
-                    topCategoryName = topCategoryName,
-                    effectiveBudget = effectiveBudget,
-                    hidden = hidden,
-                ),
-            )
-            for (widgetId in appWidgetIds) {
-                appWidgetManager.updateAppWidget(widgetId, views)
-            }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            // Keep widget alive if DB or resource fetch fails
+        coordinator: WidgetUpdateCoordinator = WidgetUpdateCoordinator.shared,
+        timeoutMs: Long = WidgetUpdateCoordinator.DEFAULT_TIMEOUT_MS,
+        entryPointProvider: (Context) -> WidgetEntryPoint = { appContext ->
+            EntryPointAccessors.fromApplication(appContext, WidgetEntryPoint::class.java)
+        },
+        viewFactory: (Context, SpentGlanceViewData) -> RemoteViews = ::buildSpentGlanceViews,
+    ): WidgetUpdateCoordinator.UpdateResult {
+        if (appWidgetManager == null || appWidgetIds.isEmpty()) {
+            return WidgetUpdateCoordinator.UpdateResult.SKIPPED
         }
+        val appContext = context.applicationContext
+        return coordinator.runUpdate(
+            kind = WidgetUpdateCoordinator.WidgetKind.SPENT_GLANCE,
+            widgetIds = appWidgetIds,
+            timeoutMs = timeoutMs,
+            fetch = {
+                val entryPoint = entryPointProvider(appContext)
+                val data = loadSpentGlanceViewData(entryPoint)
+                viewFactory(appContext, data)
+            },
+            commit = { widgetId, views ->
+                appWidgetManager.updateAppWidget(widgetId, views)
+            },
+        )
     }
 
-    private data class SpentGlanceViewData(
+    private suspend fun loadSpentGlanceViewData(entryPoint: WidgetEntryPoint): SpentGlanceViewData {
+        val today = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault())
+        val activeWallet = entryPoint.walletRepository().observeActive().firstOrNull()
+            ?: entryPoint.walletRepository().observeAll().firstOrNull()?.firstOrNull()
+
+        val summary = entryPoint.getMonthlySummaryUseCase()(today.year, today.month.number, activeWallet?.id)
+            .firstOrNull()
+        val totalExpense = summary?.totalExpense ?: Money.ZERO
+        val totalIncome = summary?.totalIncome ?: Money.ZERO
+        val transactionCount = summary?.transactionCount ?: 0
+        val topCategoryName = summary?.byCategory
+            ?.maxByOrNull { it.value.amountInCents }
+            ?.key
+            ?.displayName
+
+        val walletBudget = activeWallet?.budgetLimit
+        val globalBudget = entryPoint.budgetSettingsStore().settings.firstOrNull()?.monthlyBudgetCents?.let {
+            if (it > 0L) Money(it) else null
+        }
+        val effectiveBudget = if (walletBudget != null && walletBudget.amountInCents > 0L) {
+            walletBudget
+        } else {
+            globalBudget
+        }
+
+        val hidden = entryPoint.appSettingsDataStore().homeBalanceHidden.firstOrNull() ?: false
+        return SpentGlanceViewData(
+            month = today.month.number,
+            walletName = activeWallet?.name,
+            totalExpense = totalExpense,
+            totalIncome = totalIncome,
+            transactionCount = transactionCount,
+            topCategoryName = topCategoryName,
+            effectiveBudget = effectiveBudget,
+            hidden = hidden,
+        )
+    }
+
+    internal data class SpentGlanceViewData(
         val month: Int,
         val walletName: String?,
         val totalExpense: Money,
@@ -255,27 +264,28 @@ object WidgetUpdateHelper {
     }
 
     fun notifyWidgetsDataChanged(context: Context) {
-        val appWidgetManager = AppWidgetManager.getInstance(context) ?: return
+        val appContext = context.applicationContext
+        val appWidgetManager = AppWidgetManager.getInstance(appContext) ?: return
 
         val spentGlanceIds = appWidgetManager.getAppWidgetIds(
-            ComponentName(context, SpentGlanceWidgetReceiver::class.java),
+            ComponentName(appContext, SpentGlanceWidgetReceiver::class.java),
         )
         if (spentGlanceIds.isNotEmpty()) {
-            updateSpentGlanceWidgets(context, appWidgetManager, spentGlanceIds)
+            updateSpentGlanceWidgets(appContext, appWidgetManager, spentGlanceIds)
         }
 
         val quickActionIds = appWidgetManager.getAppWidgetIds(
-            ComponentName(context, QuickActionWidgetReceiver::class.java),
+            ComponentName(appContext, QuickActionWidgetReceiver::class.java),
         )
         if (quickActionIds.isNotEmpty()) {
-            updateQuickActionWidgets(context, appWidgetManager, quickActionIds)
+            updateQuickActionWidgets(appContext, appWidgetManager, quickActionIds)
         }
 
         val dailyPulseIds = appWidgetManager.getAppWidgetIds(
-            ComponentName(context, DailyPulseWidgetReceiver::class.java),
+            ComponentName(appContext, DailyPulseWidgetReceiver::class.java),
         )
         if (dailyPulseIds.isNotEmpty()) {
-            DailyPulseWidgetUpdater.update(context, appWidgetManager, dailyPulseIds)
+            DailyPulseWidgetUpdater.update(appContext, appWidgetManager, dailyPulseIds)
         }
     }
 }
