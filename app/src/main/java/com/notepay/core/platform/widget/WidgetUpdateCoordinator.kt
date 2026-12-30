@@ -3,6 +3,7 @@ package com.notepay.core.platform.widget
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ConcurrentHashMap
@@ -120,6 +121,10 @@ internal class WidgetUpdateCoordinator {
                     onFinish()
                 }
             }
+            if (!scope.isActive) {
+                finishOnce()
+                return Job().apply { cancel() }
+            }
             return try {
                 val job = scope.launch {
                     try {
@@ -135,6 +140,9 @@ internal class WidgetUpdateCoordinator {
                     }
                 }
                 job.invokeOnCompletion { finishOnce() }
+                if (job.isCancelled) {
+                    finishOnce()
+                }
                 job
             } catch (error: Throwable) {
                 finishOnce()
