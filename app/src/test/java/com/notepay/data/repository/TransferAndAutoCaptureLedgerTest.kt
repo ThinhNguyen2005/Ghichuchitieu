@@ -354,12 +354,16 @@ class TransferAndAutoCaptureLedgerTest {
         val directRetryId = transactionRepository.upsertPendingAutoCapture(sharedCapture)
         assertThat(directRetryId).isEqualTo(firstSharedId)
 
-        // Same operationId targeting a different wallet violates unique index and must not duplicate.
-        assertFailsWith<Exception> {
-            transactionRepository.upsertPendingAutoCapture(
-                sharedCapture.copy(walletId = personal.id, note = "Cross-wallet collision"),
-            )
-        }
+        // Same operationId targeting a different wallet skips dedup (walletId differs) and hits
+        // TransactionDao.upsert (@Upsert). On Room 2.8.5, @Upsert swallows the UNIQUE conflict on
+        // operation_id, runs UPDATE WHERE id = 0 (0 rows), leaves the existing row untouched, and
+        // returns -1L. Documented as follow-up after PR #103 (Room 3.1+ native ON CONFLICT throws).
+        val collisionId = transactionRepository.upsertPendingAutoCapture(
+            sharedCapture.copy(walletId = personal.id, note = "Cross-wallet collision"),
+        )
+        assertThat(collisionId).isEqualTo(-1L)
+        assertThat(database.transactionDao().getById(firstSharedId)?.walletId).isEqualTo(shared.id)
+        assertThat(database.transactionDao().getById(firstSharedId)?.note).isEqualTo("Shared card alert")
         assertThat(database.transactionDao().getAll()).hasSize(2)
         val stats = transactionRepository.observeWalletStats(fixedTimeMs - 1_000L, fixedTimeMs + 1_000L)
             .first()
