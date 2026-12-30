@@ -1,6 +1,5 @@
 package com.notepay.feature.home.component
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -13,7 +12,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
@@ -28,7 +26,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.notepay.R
-import com.notepay.core.designsystem.component.effect.iosCardShadow
+import com.notepay.core.designsystem.component.surface.AppSurfaceCard
 import com.notepay.core.designsystem.formatter.MoneyFormatter
 import com.notepay.core.designsystem.theme.AppTheme
 import com.notepay.core.designsystem.util.localizedName
@@ -112,13 +110,10 @@ internal fun HomeDaySection(
                 .semantics { heading() },
         )
 
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .iosCardShadow(shape = cardShape, elevated = false),
+        AppSurfaceCard(
+            modifier = Modifier.fillMaxWidth(),
             shape = cardShape,
-            color = AppTheme.colors.surface,
-            border = BorderStroke(0.5.dp, AppTheme.colors.hairline),
+            containerColor = AppTheme.colors.surface,
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 group.transactions.forEachIndexed { index, transaction ->

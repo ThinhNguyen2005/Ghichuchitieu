@@ -26,8 +26,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -57,7 +55,7 @@ import com.notepay.core.designsystem.adaptive.LocalContentGutter
 import com.notepay.core.designsystem.adaptive.LocalWindowLayout
 import com.notepay.core.designsystem.adaptive.WindowLayout
 import com.notepay.core.designsystem.adaptive.usesNavigationRail
-import com.notepay.core.designsystem.component.effect.iosCardShadow
+import com.notepay.core.designsystem.component.surface.AppSurfaceCard
 import com.notepay.core.designsystem.theme.AppTheme
 import com.notepay.core.navigation.rememberMainTabBottomClearance
 import com.notepay.domain.analytics.StatsRange
@@ -287,13 +285,10 @@ private fun StatsPeriodControlBar(
         val rangeBarBg = AppTheme.colors.surface.copy(
             alpha = if (AppTheme.colors.isLight) 0.88f else 0.82f,
         )
-        Surface(
+        AppSurfaceCard(
             shape = AppTheme.shapes.capsule,
-            color = rangeBarBg,
-            border = BorderStroke(0.5.dp, AppTheme.colors.hairline),
-            modifier = Modifier
-                .fillMaxWidth()
-                .iosCardShadow(shape = AppTheme.shapes.capsule, elevated = false),
+            containerColor = rangeBarBg,
+            modifier = Modifier.fillMaxWidth(),
         ) {
             Row(
                 modifier = Modifier
@@ -359,11 +354,10 @@ private fun StatsPeriodNavigatorPill(
         alpha = if (AppTheme.colors.isLight) 0.92f else 0.86f,
     )
 
-    Surface(
+    AppSurfaceCard(
         shape = pillShape,
-        color = containerColor,
-        border = BorderStroke(0.5.dp, AppTheme.colors.hairline),
-        modifier = modifier.iosCardShadow(shape = pillShape, elevated = false),
+        containerColor = containerColor,
+        modifier = modifier,
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -444,14 +438,10 @@ private fun StatsCategoryStructureCard(
         breakdown.sortedByDescending { it.amount.amountInCents }
     }
 
-    Card(
+    AppSurfaceCard(
         shape = AppTheme.shapes.corner24,
-        colors = CardDefaults.cardColors(containerColor = AppTheme.colors.surface),
-        border = BorderStroke(0.5.dp, AppTheme.colors.hairline),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .iosCardShadow(shape = AppTheme.shapes.corner24, elevated = false),
+        containerColor = AppTheme.colors.surface,
+        modifier = Modifier.fillMaxWidth(),
     ) {
         Column(
             modifier = Modifier
@@ -526,14 +516,10 @@ private fun StatsTimeBarCard(
     activeSelectedCategory: Category?,
     showAmounts: Boolean,
 ) {
-    Card(
+    AppSurfaceCard(
         shape = AppTheme.shapes.corner24,
-        colors = CardDefaults.cardColors(containerColor = AppTheme.colors.surface),
-        border = BorderStroke(0.5.dp, AppTheme.colors.hairline),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .iosCardShadow(shape = AppTheme.shapes.corner24, elevated = false),
+        containerColor = AppTheme.colors.surface,
+        modifier = Modifier.fillMaxWidth(),
     ) {
         Column(
             modifier = Modifier
