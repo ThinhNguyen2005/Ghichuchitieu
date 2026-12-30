@@ -179,6 +179,8 @@
     <string name="feedback_bill_split_marked_paid">Đã ghi nhận thanh toán</string>
     <string name="feedback_bill_split_mark_failed">Không thể ghi nhận thanh toán</string>
     <string name="feedback_bill_split_reconciled">Đã ghi nhận thanh toán &amp; đối soát thành công</string>
+    <string name="feedback_bill_split_nothing_settled">Không có khoản nào cần tất toán</string>
+    <string name="feedback_bill_split_reconcile_invalid_tx">Giao dịch thu nhập đối soát không hợp lệ</string>
     <string name="feedback_bill_split_deleted">Đã xóa khoản chia tiền</string>
     <string name="feedback_bill_split_delete_failed">Không thể xóa khoản chia tiền</string>
     <string name="feedback_vietqr_saved">Đã cập nhật cấu hình VietQR</string>

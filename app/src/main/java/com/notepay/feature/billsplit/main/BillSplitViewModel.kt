@@ -7,6 +7,7 @@ import com.notepay.R
 import com.notepay.data.remote.VietQrBankRepository
 import com.notepay.domain.billsplit.BillSplitEngine
 import com.notepay.domain.model.BillSplit
+import com.notepay.domain.model.TransactionType
 import com.notepay.domain.model.VietQrBank
 import com.notepay.domain.money.Money
 import com.notepay.domain.repository.BillSplitRepository
@@ -225,13 +226,45 @@ class BillSplitViewModel @Inject constructor(
         incomeTxId: Long?,
     ) {
         viewModelScope.launch {
-            val result = settleBillSplitsUseCase(splitIds)
+            val distinctIds = splitIds.distinct()
+            if (distinctIds.isEmpty()) {
+                _feedback.emit(
+                    UiFeedback(
+                        str(R.string.feedback_bill_split_nothing_settled),
+                        type = FeedbackType.Info,
+                    ),
+                )
+                return@launch
+            }
+
+            if (incomeTxId != null && !isValidReconciliationIncome(incomeTxId)) {
+                _feedback.emit(
+                    UiFeedback(
+                        str(R.string.feedback_bill_split_reconcile_invalid_tx),
+                        type = FeedbackType.Error,
+                    ),
+                )
+                return@launch
+            }
+
+            val result = settleBillSplitsUseCase(distinctIds)
             if (result.isFailure) {
                 _feedback.emit(
                     UiFeedback(
                         str(R.string.feedback_bill_split_mark_failed),
-                        type = FeedbackType.Error
-                    )
+                        type = FeedbackType.Error,
+                    ),
+                )
+                return@launch
+            }
+
+            val updatedCount = result.getOrDefault(0)
+            if (updatedCount <= 0) {
+                _feedback.emit(
+                    UiFeedback(
+                        str(R.string.feedback_bill_split_nothing_settled),
+                        type = FeedbackType.Info,
+                    ),
                 )
                 return@launch
             }
@@ -243,6 +276,18 @@ class BillSplitViewModel @Inject constructor(
             }
             _settledFeedback.emit(UiFeedback(msg, type = FeedbackType.Success))
         }
+    }
+
+    private suspend fun isValidReconciliationIncome(incomeTxId: Long): Boolean = try {
+        val tx = transactionRepository.getById(incomeTxId)
+        tx != null &&
+            tx.type == TransactionType.INCOME &&
+            !tx.isInternalTransfer &&
+            tx.deletedAtEpochMs == null
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        false
     }
 
     private val _selectedTab = MutableStateFlow(0)
