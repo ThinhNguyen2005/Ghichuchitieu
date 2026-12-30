@@ -643,3 +643,7 @@ val HomePresetMinimalCanvasDarkTop = Color(0xFF121316)
 val HomePresetMinimalCanvasDarkMid = Color(0xFF16181D)
 val HomePresetMinimalCanvasDarkBottom = Color(0xFF121316)
 
+// Seasonal Accent Tokens (Decorator overlays)
+val SeasonalSnowCapHighlight = Color(0xFFFFFFFF)
+val SeasonalSnowCapBody = Color(0xFFEAF6FD)
+val SeasonalSnowCapRim = Color(0xFFBBDDF2)

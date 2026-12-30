@@ -1,0 +1,81 @@
+package com.notepay.core.designsystem.component.surface
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.unit.dp
+import com.notepay.core.designsystem.component.effect.iosCardShadow
+import com.notepay.core.designsystem.theme.AppTheme
+import com.notepay.core.navigation.notePayPressScale
+
+/**
+ * Reusable NotePay surface card primitive consolidating shape, hairline border,
+ * dual-layer iOS shadow (always applied before [Surface]'s internal clip), and
+ * tactile press-scale feedback.
+ */
+@Composable
+fun AppSurfaceCard(
+    modifier: Modifier = Modifier,
+    containerColor: Color = AppTheme.colors.surface,
+    contentColor: Color = AppTheme.colors.textPrimary,
+    shape: Shape = AppTheme.shapes.corner24,
+    border: BorderStroke? = BorderStroke(0.5.dp, AppTheme.colors.hairline),
+    elevated: Boolean = false,
+    useShadow: Boolean = true,
+    onClick: (() -> Unit)? = null,
+    enabled: Boolean = true,
+    animatePress: Boolean = onClick != null,
+    contentPadding: PaddingValues = PaddingValues(0.dp),
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val cardModifier = modifier
+        .then(if (useShadow) Modifier.iosCardShadow(shape = shape, elevated = elevated) else Modifier)
+        .then(
+            if (animatePress && onClick != null) {
+                Modifier.notePayPressScale(interactionSource, enabled = enabled)
+            } else {
+                Modifier
+            },
+        )
+
+    if (onClick != null) {
+        Surface(
+            onClick = onClick,
+            enabled = enabled,
+            interactionSource = interactionSource,
+            shape = shape,
+            color = containerColor,
+            contentColor = contentColor,
+            border = border,
+            modifier = cardModifier,
+        ) {
+            Column(
+                modifier = Modifier.padding(contentPadding),
+                content = content,
+            )
+        }
+    } else {
+        Surface(
+            shape = shape,
+            color = containerColor,
+            contentColor = contentColor,
+            border = border,
+            modifier = cardModifier,
+        ) {
+            Column(
+                modifier = Modifier.padding(contentPadding),
+                content = content,
+            )
+        }
+    }
+}
