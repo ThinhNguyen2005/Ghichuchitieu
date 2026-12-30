@@ -241,6 +241,86 @@ class BackupExportImportTest {
     }
 
     @Test
+    fun `export and import stay restorable after hard-delete or soft-delete of shared reconciliation income`() = runTest {
+        val wallet = WalletEntity(
+            id = 1L, name = "Ví chung", initialBalanceCents = 0L,
+            iconKey = "cash", colorKey = "primary", isActive = true,
+            isShared = true, createdAt = 1_000L,
+        )
+        val expense = TransactionEntity(
+            id = 10L, amountCents = 100_000_00L, type = "EXPENSE", category = "FOOD",
+            note = "Lẩu nhóm", occurredAt = 2_000L, walletId = 1L, createdAt = 2_000L,
+        )
+        val income = TransactionEntity(
+            id = 11L, amountCents = 100_000_00L, type = "INCOME", category = "OTHER",
+            note = "Chuyển khoản trả nợ", occurredAt = 2_500L, walletId = 1L, createdAt = 2_500L,
+        )
+        val splitA = BillSplitEntity(
+            id = 20L, transactionId = 10L, debtorName = "An", amountCents = 50_000_00L,
+            isPaid = true, memoCode = "NP10A", paidAt = 3_000L, createdAt = 2_100L,
+            reconciliationTxId = 11L,
+        )
+        val splitB = BillSplitEntity(
+            id = 21L, transactionId = 10L, debtorName = "An", amountCents = 50_000_00L,
+            isPaid = true, memoCode = "NP10B", paidAt = 3_000L, createdAt = 2_200L,
+            reconciliationTxId = 11L,
+        )
+
+        database.walletDao().upsert(wallet)
+        database.transactionDao().upsert(expense)
+        database.transactionDao().upsert(income)
+        database.billSplitDao().upsertAll(listOf(splitA, splitB))
+
+        // Scenario 1: soft-delete shared income -> exporter omits income & nulls reconciliationTxId
+        database.transactionDao().markSoftDeleted(
+            id = 11L,
+            deletedAtEpochMs = 4_000L,
+            updatedAtEpochMs = 4_000L,
+            syncStatus = "SYNCED",
+        )
+        val softDeletedJson = exporter.exportToJson()
+        database.withTransaction {
+            database.billSplitDao().deleteAll()
+            database.transactionDao().deleteAll()
+            database.walletDao().deleteAll()
+        }
+        importer.importFromJson(softDeletedJson)
+
+        assertThat(database.transactionDao().getAll()).containsExactly(expense)
+        val afterSoftDelete = database.billSplitDao().getAll().sortedBy { it.id }
+        assertThat(afterSoftDelete).hasSize(2)
+        afterSoftDelete.forEach { restored ->
+            assertThat(restored.isPaid).isTrue()
+            assertThat(restored.paidAt).isEqualTo(3_000L)
+            assertThat(restored.reconciliationTxId).isNull()
+        }
+
+        // Scenario 2: personal hard-delete clears reconciliationTxId atomically in DB before delete
+        database.transactionDao().upsert(income.copy(deletedAtEpochMs = null))
+        database.billSplitDao().upsertAll(listOf(splitA, splitB))
+        database.withTransaction {
+            database.billSplitDao().clearReconciliationTxId(11L)
+            database.transactionDao().delete(11L)
+        }
+        val hardDeletedJson = exporter.exportToJson()
+        database.withTransaction {
+            database.billSplitDao().deleteAll()
+            database.transactionDao().deleteAll()
+            database.walletDao().deleteAll()
+        }
+        importer.importFromJson(hardDeletedJson)
+
+        assertThat(database.transactionDao().getAll()).containsExactly(expense)
+        val afterHardDelete = database.billSplitDao().getAll().sortedBy { it.id }
+        assertThat(afterHardDelete).hasSize(2)
+        afterHardDelete.forEach { restored ->
+            assertThat(restored.isPaid).isTrue()
+            assertThat(restored.paidAt).isEqualTo(3_000L)
+            assertThat(restored.reconciliationTxId).isNull()
+        }
+    }
+
+    @Test
     fun `importFromJson rejects incompatible version or invalid transaction amount without wiping existing data`() = runTest {
         val existingWallet = WalletEntity(
             id = 99L, name = "Ví an toàn", initialBalanceCents = 500_000_00L,

@@ -57,4 +57,7 @@ interface BillSplitDao {
 
     @Query("SELECT COUNT(*) FROM bill_splits WHERE reconciliation_tx_id = :reconciliationTxId")
     suspend fun countByReconciliationTxId(reconciliationTxId: Long): Int
+
+    @Query("UPDATE bill_splits SET reconciliation_tx_id = NULL WHERE reconciliation_tx_id = :txId")
+    suspend fun clearReconciliationTxId(txId: Long): Int
 }

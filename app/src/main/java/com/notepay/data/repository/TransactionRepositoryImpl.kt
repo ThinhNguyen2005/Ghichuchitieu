@@ -228,8 +228,10 @@ class TransactionRepositoryImpl @Inject constructor(
                     incomingWalletId = incomingDomain.walletId,
                 )
                 requireValidTransferPair(outgoingDomain, incomingDomain, allowCrossCurrency)
+                pair.forEach { database.billSplitDao().clearReconciliationTxId(it.id) }
                 dao.deleteTransferGroup(groupId)
             } else {
+                database.billSplitDao().clearReconciliationTxId(id)
                 dao.delete(id)
             }
         }
