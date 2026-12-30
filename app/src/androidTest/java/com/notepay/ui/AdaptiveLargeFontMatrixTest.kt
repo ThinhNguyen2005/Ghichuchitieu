@@ -266,38 +266,38 @@ class AdaptiveLargeFontMatrixTest {
                             .testTag(TAG_SCROLL_CONTENT),
                         verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
-                    EmptyStateWithAction(
-                        title = stringResource(R.string.home_empty_wallet_title),
-                        description = stringResource(R.string.home_empty_wallet_desc),
-                        actionLabel = stringResource(R.string.action_save),
-                        onClick = {},
-                        modifier = Modifier.testTag(TAG_EMPTY_STATE),
-                    )
-                    AppSurfaceCard(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag(TAG_LOADING_CARD),
-                        contentPadding = PaddingValues(16.dp),
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        EmptyStateWithAction(
+                            title = stringResource(R.string.home_empty_wallet_title),
+                            description = stringResource(R.string.home_empty_wallet_desc),
+                            actionLabel = stringResource(R.string.action_save),
+                            onClick = {},
+                            modifier = Modifier.testTag(TAG_EMPTY_STATE),
+                        )
+                        AppSurfaceCard(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag(TAG_LOADING_CARD),
+                            contentPadding = PaddingValues(16.dp),
                         ) {
-                            CircularProgressIndicator(modifier = Modifier.size(24.dp))
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text(
-                                    text = stringResource(R.string.stats_loading_title),
-                                    style = AppTheme.typography.titleSmall,
-                                    color = AppTheme.colors.textPrimary,
-                                )
-                                Text(
-                                    text = stringResource(R.string.stats_loading_description),
-                                    style = AppTheme.typography.bodySmall,
-                                    color = AppTheme.colors.textSecondary,
-                                )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                CircularProgressIndicator(modifier = Modifier.size(24.dp))
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(
+                                        text = stringResource(R.string.stats_loading_title),
+                                        style = AppTheme.typography.titleSmall,
+                                        color = AppTheme.colors.textPrimary,
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.stats_loading_description),
+                                        style = AppTheme.typography.bodySmall,
+                                        color = AppTheme.colors.textSecondary,
+                                    )
+                                }
                             }
                         }
-                    }
                     }
                 }
             }
@@ -675,9 +675,18 @@ class AdaptiveLargeFontMatrixTest {
             action?.invoke(layoutResults)
         }
         assertTrue("$contextLabel: empty TextLayoutResult", layoutResults.isNotEmpty())
+        val result = layoutResults.first()
+        val mp = result.multiParagraph
+        val constraints = result.layoutInput.constraints
+        val style = result.layoutInput.style
         assertFalse(
-            "$contextLabel: unexpected visual overflow",
-            layoutResults.first().hasVisualOverflow,
+            "$contextLabel: unexpected visual overflow " +
+                "(didOverflowWidth=${result.didOverflowWidth}, didOverflowHeight=${result.didOverflowHeight}, " +
+                "didExceedMaxLines=${mp.didExceedMaxLines}, size=${result.size}, " +
+                "mp=${mp.width}x${mp.height}, lines=${result.lineCount}, " +
+                "maxW=${constraints.maxWidth}, maxH=${constraints.maxHeight}, " +
+                "font=${style.fontSize}/${style.lineHeight}/${style.fontWeight})",
+            result.hasVisualOverflow,
         )
     }
 
