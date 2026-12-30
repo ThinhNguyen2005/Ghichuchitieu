@@ -12,6 +12,7 @@ import com.notepay.data.mapper.TransactionMapper
 import com.notepay.data.mapper.WalletMapper
 import com.notepay.data.remote.supabase.SharedTransactionRemoteGateway
 import com.notepay.data.remote.supabase.SupabaseClientProvider
+import com.notepay.data.remote.supabase.dto.OutboxTransactionPayload
 import com.notepay.data.remote.supabase.dto.RemoteSharedTransactionDto
 import com.notepay.data.repository.SharedPrefsSyncCursorStore
 import com.notepay.data.repository.SharedWalletRepositoryImpl
@@ -274,6 +275,77 @@ class SharedWalletSyncEdgeCasesTest {
         val syncedTx = requireNotNull(database.transactionDao().getById(txId))
         assertThat(syncedTx.syncStatus).isEqualTo(SyncStatus.SYNCED.name)
         assertThat(syncedTx.remoteId).isEqualTo("remote-${pendingTx.operationId}")
+        assertThat(database.syncOutboxDao().getAll()).isEmpty()
+    }
+
+    @Test
+    fun retryTransactionSync_alignsZeroUpdatedAtAndOperationIdForLegacyFailedRow() = runTest {
+        val walletId = insertSharedWallet(database, remoteId = "remote-legacy-zero-ts", role = SharedWalletRole.OWNER)
+        val wallet = walletMapper.toDomain(requireNotNull(database.walletDao().getById(walletId)))
+        val txId = database.transactionDao().upsert(
+            sampleEntity(
+                walletId = walletId,
+                amountCents = 55_000_00L,
+                note = "Legacy failed tx zero timestamp",
+                operationId = null,
+                syncStatus = SyncStatus.FAILED.name,
+                updatedAtEpochMs = 0L,
+            ),
+        )
+        val gateway = ScriptedRemoteGateway(isAvailable = true)
+        val processor = newProcessor(database, gateway)
+        val coordinator = newCoordinator(processor)
+
+        val scheduled = coordinator.retryTransactionSync(wallet, txId)
+
+        assertThat(scheduled).isTrue()
+        val pendingTx = requireNotNull(database.transactionDao().getById(txId))
+        val outboxRow = database.syncOutboxDao().getAll().single()
+        val payload = json.decodeFromString(OutboxTransactionPayload.serializer(), outboxRow.payloadJson)
+        assertThat(pendingTx.operationId).isEqualTo(outboxRow.operationId)
+        assertThat(pendingTx.updatedAtEpochMs).isEqualTo(fixedTimeMs)
+        assertThat(payload.updatedAtEpochMs).isEqualTo(fixedTimeMs)
+        assertThat(pendingTx.syncStatus).isEqualTo(SyncStatus.PENDING.name)
+
+        val result = processor.processPending()
+        assertThat(result.syncedCount).isEqualTo(1)
+        val syncedTx = requireNotNull(database.transactionDao().getById(txId))
+        assertThat(syncedTx.syncStatus).isEqualTo(SyncStatus.SYNCED.name)
+        assertThat(syncedTx.remoteId).isEqualTo("remote-${pendingTx.operationId}")
+        assertThat(syncedTx.updatedAtEpochMs).isEqualTo(fixedTimeMs)
+        assertThat(database.syncOutboxDao().getAll()).isEmpty()
+    }
+
+    @Test
+    fun enqueueTransactionUpsert_alignsZeroUpdatedAtAndBlankOperationIdOnExistingRow() = runTest {
+        val walletId = insertSharedWallet(database, remoteId = "remote-enqueue-zero-ts", role = SharedWalletRole.OWNER)
+        val txId = database.transactionDao().upsert(
+            sampleEntity(
+                walletId = walletId,
+                amountCents = 33_000_00L,
+                note = "Legacy pending tx zero timestamp",
+                operationId = "",
+                syncStatus = SyncStatus.PENDING.name,
+                updatedAtEpochMs = 0L,
+            ),
+        )
+        val legacyRow = requireNotNull(database.transactionDao().getById(txId))
+        val gateway = ScriptedRemoteGateway(isAvailable = true)
+        val processor = newProcessor(database, gateway)
+
+        val opId = processor.enqueueTransactionUpsert("remote-enqueue-zero-ts", legacyRow)
+        val alignedLocal = requireNotNull(database.transactionDao().getById(txId))
+        val outboxRow = requireNotNull(database.syncOutboxDao().getByOperationId(opId))
+        val payload = json.decodeFromString(OutboxTransactionPayload.serializer(), outboxRow.payloadJson)
+        assertThat(alignedLocal.operationId).isEqualTo(opId)
+        assertThat(alignedLocal.updatedAtEpochMs).isEqualTo(fixedTimeMs)
+        assertThat(payload.updatedAtEpochMs).isEqualTo(fixedTimeMs)
+
+        val result = processor.processPending()
+        assertThat(result.syncedCount).isEqualTo(1)
+        val synced = requireNotNull(database.transactionDao().getById(txId))
+        assertThat(synced.syncStatus).isEqualTo(SyncStatus.SYNCED.name)
+        assertThat(synced.remoteId).isEqualTo("remote-$opId")
         assertThat(database.syncOutboxDao().getAll()).isEmpty()
     }
 
