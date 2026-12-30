@@ -3,6 +3,7 @@ package com.notepay.data.repository
 import androidx.room.withTransaction
 import com.notepay.data.local.NotePayDatabase
 import com.notepay.data.local.dao.BillSplitDao
+import com.notepay.data.local.entity.TransactionEntity
 import com.notepay.data.mapper.BillSplitMapper
 import com.notepay.di.IoDispatcher
 import com.notepay.domain.model.BillSplit
@@ -102,12 +103,8 @@ class BillSplitRepositoryImpl @Inject constructor(
     ): BillSplitSettlementResult = try {
         database.withTransaction {
             val incomeTx = database.transactionDao().getById(incomeTxId)
-            if (
-                incomeTx == null ||
-                incomeTx.type != TransactionType.INCOME.name ||
-                incomeTx.isInternalTransfer ||
-                incomeTx.deletedAtEpochMs != null
-            ) {
+                ?: return@withTransaction BillSplitSettlementResult.InvalidIncomeTransaction
+            if (!isEligibleReconciliationIncome(incomeTx)) {
                 return@withTransaction BillSplitSettlementResult.InvalidIncomeTransaction
             }
 
@@ -181,6 +178,11 @@ class BillSplitRepositoryImpl @Inject constructor(
             null
         }
     }
+
+    private fun isEligibleReconciliationIncome(tx: TransactionEntity): Boolean =
+        tx.type == TransactionType.INCOME.name &&
+            !tx.isInternalTransfer &&
+            tx.deletedAtEpochMs == null
 
     private class SplitAlreadyPaidException : Exception()
     private class ReconciliationRollbackException : Exception()
