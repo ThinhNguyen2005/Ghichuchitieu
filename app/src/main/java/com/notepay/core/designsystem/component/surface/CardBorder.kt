@@ -35,7 +35,7 @@ object CardBorder {
     fun state(color: Color, width: Dp = 1.dp): BorderStroke = BorderStroke(width, color)
 
     val neutral: BorderStroke?
-        @Composable @ReadOnlyComposable get() = of(AppTheme.colors.hairline)
+        @Composable get() = of(AppTheme.colors.hairline)
 
     @Composable
     @ReadOnlyComposable
