@@ -8,6 +8,16 @@ import androidx.compose.material.icons.rounded.*
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import com.notepay.R
+import com.notepay.core.designsystem.theme.WalletSwatchBrown
+import com.notepay.core.designsystem.theme.WalletSwatchCoral
+import com.notepay.core.designsystem.theme.WalletSwatchEmerald
+import com.notepay.core.designsystem.theme.WalletSwatchOcean
+import com.notepay.core.designsystem.theme.WalletSwatchPrimary
+import com.notepay.core.designsystem.theme.WalletSwatchRose
+import com.notepay.core.designsystem.theme.WalletSwatchSecondary
+import com.notepay.core.designsystem.theme.WalletSwatchSlate
+import com.notepay.core.designsystem.theme.WalletSwatchTeal
+import com.notepay.core.designsystem.theme.WalletSwatchTertiary
 import com.notepay.domain.model.AccountNature
 import com.notepay.domain.model.WalletPurpose
 import com.notepay.domain.model.WalletType
@@ -93,30 +103,20 @@ object WalletUiHelper {
         WalletPurpose.SHARED -> R.string.wallet_purpose_shared
     }
 
-    fun getColor(key: String): Color = when (key) {
-        "primary" -> Color(0xFF007AFF) // Deep iOS Blue
-        "secondary" -> Color(0xFF34C759) // Apple Green
-        "tertiary" -> Color(0xFFFF9500) // Amber Orange
-        "emerald" -> Color(0xFF00A86B)
-        "ocean" -> Color(0xFF007791)
-        "coral" -> Color(0xFFFF6F61)
-        "teal" -> Color(0xFF008080)
-        "slate" -> Color(0xFF4A5568)
-        "brown" -> Color(0xFF8B5A2B)
-        "rose" -> Color(0xFFE31B23)
-        else -> Color(0xFF007AFF)
-    }
-
-    val colorList = listOf(
-        "primary" to Color(0xFF007AFF),
-        "secondary" to Color(0xFF34C759),
-        "tertiary" to Color(0xFFFF9500),
-        "emerald" to Color(0xFF00A86B),
-        "ocean" to Color(0xFF007791),
-        "coral" to Color(0xFFFF6F61),
-        "teal" to Color(0xFF008080),
-        "slate" to Color(0xFF4A5568),
-        "brown" to Color(0xFF8B5A2B),
-        "rose" to Color(0xFFE31B23)
+    val colorList: List<Pair<String, Color>> = listOf(
+        "primary" to WalletSwatchPrimary,
+        "secondary" to WalletSwatchSecondary,
+        "tertiary" to WalletSwatchTertiary,
+        "emerald" to WalletSwatchEmerald,
+        "ocean" to WalletSwatchOcean,
+        "coral" to WalletSwatchCoral,
+        "teal" to WalletSwatchTeal,
+        "slate" to WalletSwatchSlate,
+        "brown" to WalletSwatchBrown,
+        "rose" to WalletSwatchRose,
     )
+
+    private val colorMap: Map<String, Color> = colorList.toMap()
+
+    fun getColor(key: String): Color = colorMap[key] ?: WalletSwatchPrimary
 }

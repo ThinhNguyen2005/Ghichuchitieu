@@ -30,8 +30,6 @@ import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Warning
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -71,7 +69,7 @@ import com.notepay.core.designsystem.adaptive.LocalWindowLayout
 import com.notepay.core.designsystem.adaptive.WindowLayout
 import com.notepay.core.designsystem.adaptive.usesNavigationRail
 import com.notepay.core.designsystem.component.dialog.ConfirmDeleteDialog
-import com.notepay.core.designsystem.component.effect.iosCardShadow
+import com.notepay.core.designsystem.component.surface.AppSurfaceCard
 import com.notepay.core.designsystem.component.feedback.EmptyStateWithAction
 import com.notepay.core.designsystem.feedback.UiFeedback
 import com.notepay.core.designsystem.formatter.MoneyFormatter
@@ -656,15 +654,11 @@ private fun BudgetProjectionCard(
     }
     val performHaptic = rememberNotePayHaptic()
 
-    Card(
-        modifier = modifier
-            .fillMaxWidth()
-            .iosCardShadow(shape = cardShape, elevated = false),
+    AppSurfaceCard(
+        modifier = modifier.fillMaxWidth(),
         shape = cardShape,
-        colors = CardDefaults.cardColors(
-            containerColor = AppTheme.colors.surface,
-            contentColor = AppTheme.colors.textPrimary,
-        ),
+        containerColor = AppTheme.colors.surface,
+        contentColor = AppTheme.colors.textPrimary,
         border = BorderStroke(0.5.dp, status.color.copy(alpha = 0.28f)),
     ) {
         Column(

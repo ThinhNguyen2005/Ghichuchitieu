@@ -10,6 +10,10 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import com.notepay.core.designsystem.theme.NavGlassDarkContainer
+import com.notepay.core.designsystem.theme.NavGlassLightContainer
+import com.notepay.core.designsystem.theme.NavUnselectedDark
+import com.notepay.core.designsystem.theme.NavUnselectedLight
 import com.notepay.core.designsystem.theme.isAppDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -226,9 +230,13 @@ fun BoxScope.NotePayBottomBar(
         if (showQuickAddSheet) R.string.quick_add_close_menu else R.string.quick_add_open_menu
     )
     val isLightTheme = !isAppDarkTheme()
-    val containerColor = if (isLightTheme) Color.White.copy(alpha = 0.28f) else Color(0xFF1A1A1A).copy(alpha = 0.35f)
+    val containerColor = if (isLightTheme) {
+        NavGlassLightContainer.copy(alpha = 0.28f)
+    } else {
+        NavGlassDarkContainer.copy(alpha = 0.35f)
+    }
     val accentColor = if (isLightTheme) AppTheme.colors.ink else AppTheme.colors.sand
-    val unselectedColor = if (isLightTheme) Color(0xFF555555) else Color(0x99FFFFFF)
+    val unselectedColor = if (isLightTheme) NavUnselectedLight else NavUnselectedDark
     val density = LocalDensity.current
     val isLtr = LocalLayoutDirection.current == LayoutDirection.Ltr
 

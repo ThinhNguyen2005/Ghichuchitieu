@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CalendarMonth
@@ -67,7 +66,7 @@ internal fun TransactionActionBar(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 4.dp),
-        shape = RoundedCornerShape(16.dp),
+        shape = AppTheme.shapes.corner16,
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, AppTheme.colors.hairline),
     ) {
@@ -175,7 +174,7 @@ private fun DateRangeZone(label: String, onClick: () -> Unit) {
     val maxLabelWidth = (112.dp * LocalDensity.current.fontScale).coerceAtMost(150.dp)
     Row(
         modifier = Modifier
-            .clip(RoundedCornerShape(12.dp))
+            .clip(AppTheme.shapes.corner12)
             .clickable(onClick = onClick)
             .defaultMinSize(minHeight = 48.dp)
             .padding(horizontal = 8.dp),
@@ -212,7 +211,7 @@ private fun FilterZone(activeFilterCount: Int, onClick: () -> Unit) {
     Box(
         modifier = Modifier
             .size(48.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .clip(AppTheme.shapes.corner12)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {

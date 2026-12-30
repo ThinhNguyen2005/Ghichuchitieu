@@ -1,6 +1,5 @@
 package com.notepay.feature.home.component
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -40,7 +39,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.notepay.R
-import com.notepay.core.designsystem.component.effect.iosCardShadow
+import com.notepay.core.designsystem.component.surface.AppSurfaceCard
 import com.notepay.core.designsystem.formatter.MoneyFormatter
 import com.notepay.core.designsystem.theme.AppTheme
 import com.notepay.core.designsystem.util.localizedName
@@ -108,14 +107,11 @@ internal fun SmartInsightsCard(
 
     val (title, description) = resolveTipCopy(tip)
 
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .iosCardShadow(shape = cardShape, elevated = false),
+    AppSurfaceCard(
+        modifier = modifier.fillMaxWidth(),
         shape = cardShape,
-        color = colors.surface,
+        containerColor = colors.surface,
         contentColor = colors.textPrimary,
-        border = BorderStroke(0.5.dp, colors.hairline),
     ) {
         Column(
             modifier = Modifier
