@@ -18,7 +18,7 @@ This document records the automated layout-invariant matrix added now on top of 
 Verified invariants per matrix cell:
 - No crash, zero-size node, or clipping outside parent container bounds (`positionInRoot` + `size`, `2px` rounding tolerance).
 - Minimum interactive touch target `>= 48.dp` (`size` for explicitly sized controls; `touchBoundsInRoot` for Material 3 `Button`/`TextButton` controls relying on `minimumInteractiveComponentSize`).
-- No unexpected `TextLayoutResult.hasVisualOverflow` on unconstrained financial amounts, status messages, and loading titles.
+- No unexpected text overflow or truncation (`didExceedMaxLines == false`, `didOverflowHeight == false`, no ellipsized lines, per-line `getLineLeft`/`getLineRight` within `size.width <= constraints.maxWidth`) on unconstrained financial amounts, status messages, and loading titles. (Raw `TextLayoutResult.didOverflowWidth` reports false positives on wrap-content single-line `Text` because Compose sets `multiParagraph.width = constraints.maxWidth` while shrinking `size.width` to intrinsic text width.)
 - Non-overlap checks: monetary amount sits above `GradientBottomActionBar`; bottom tabs do not overlap `FloatingAddButton`; two-pane tablet cards do not overlap horizontally.
 
 ## 2. Audit Findings to Track Separately

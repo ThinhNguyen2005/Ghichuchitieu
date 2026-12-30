@@ -678,15 +678,35 @@ class AdaptiveLargeFontMatrixTest {
         val result = layoutResults.first()
         val mp = result.multiParagraph
         val constraints = result.layoutInput.constraints
-        val style = result.layoutInput.style
+        // On wrap-content single-line Text, Compose sets multiParagraph.width = constraints.maxWidth
+        // while shrinking size.width to intrinsic text width, causing raw didOverflowWidth false
+        // positives. Check real rendered line bounds, height, maxLines, and ellipsization instead.
         assertFalse(
-            "$contextLabel: unexpected visual overflow " +
-                "(didOverflowWidth=${result.didOverflowWidth}, didOverflowHeight=${result.didOverflowHeight}, " +
-                "didExceedMaxLines=${mp.didExceedMaxLines}, size=${result.size}, " +
-                "mp=${mp.width}x${mp.height}, lines=${result.lineCount}, " +
-                "maxW=${constraints.maxWidth}, maxH=${constraints.maxHeight}, " +
-                "font=${style.fontSize}/${style.lineHeight}/${style.fontWeight})",
-            result.hasVisualOverflow,
+            "$contextLabel: exceeded maxLines (lines=${result.lineCount}, maxH=${constraints.maxHeight})",
+            mp.didExceedMaxLines,
+        )
+        assertFalse(
+            "$contextLabel: vertical overflow (size=${result.size}, mpHeight=${mp.height})",
+            result.didOverflowHeight,
+        )
+        val ellipsizedLine = (0 until result.lineCount).firstOrNull { result.isLineEllipsized(it) }
+        assertTrue(
+            "$contextLabel: line $ellipsizedLine was unexpectedly ellipsized",
+            ellipsizedLine == null,
+        )
+        val minLineLeft = (0 until result.lineCount).minOfOrNull { result.getLineLeft(it) } ?: 0f
+        val maxLineRight = (0 until result.lineCount).maxOfOrNull { result.getLineRight(it) } ?: 0f
+        val actualLineWidth = maxLineRight - minLineLeft
+        assertTrue(
+            "$contextLabel: horizontal glyph overflow (minLeft=$minLineLeft, maxRight=$maxLineRight, " +
+                "actualW=$actualLineWidth, size=${result.size}, maxW=${constraints.maxWidth})",
+            minLineLeft >= -TOLERANCE_PX &&
+                maxLineRight <= result.size.width + TOLERANCE_PX &&
+                actualLineWidth <= result.size.width + TOLERANCE_PX,
+        )
+        assertTrue(
+            "$contextLabel: exceeds maxWidth constraint (sizeW=${result.size.width}, maxW=${constraints.maxWidth})",
+            result.size.width <= constraints.maxWidth,
         )
     }
 
