@@ -1,0 +1,173 @@
+name: Release R8 & Security Verification
+
+on:
+  workflow_dispatch:
+    inputs:
+      fail_on_warning:
+        description: 'Fail static audit if WARNING findings exist'
+        required: false
+        type: boolean
+        default: false
+  pull_request:
+    branches: [ main, master, dev ]
+    paths:
+      - '.github/workflows/release-verify.yml'
+      - '.github/workflows/android-release.yml'
+      - 'app/build.gradle.kts'
+      - 'app/proguard-rules.pro'
+      - 'app/src/main/AndroidManifest.xml'
+      - 'app/src/full/AndroidManifest.xml'
+      - 'app/src/play/AndroidManifest.xml'
+      - 'app/src/main/res/xml/backup_rules.xml'
+      - 'app/src/main/res/xml/data_extraction_rules.xml'
+      - 'app/src/main/res/xml/file_paths.xml'
+      - 'gradle.properties'
+      - 'gradle/libs.versions.toml'
+      - 'scripts/verify_release_security.py'
+      - 'scripts/test_verify_release_security.py'
+
+concurrency:
+  group: release-verify-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  security-audit:
+    name: Static Release & Security Audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+
+      - name: Run Security Auditor Self-Tests
+        shell: bash
+        run: python3 -m unittest discover -s scripts -p 'test_*.py' -v
+
+      - name: Run Static Release & Security Audit
+        shell: bash
+        env:
+          FAIL_ON_WARNING: ${{ inputs.fail_on_warning || 'false' }}
+        run: |
+          set -euo pipefail
+          args=(--markdown-out release-security-report.md --json)
+          if [[ "$FAIL_ON_WARNING" == "true" ]]; then
+            args+=(--fail-on-warning)
+          fi
+          python3 scripts/verify_release_security.py "${args[@]}" > release-security-report.json
+          cat release-security-report.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Static Security Audit Report
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-security-audit-report
+          path: |
+            release-security-report.md
+            release-security-report.json
+          if-no-files-found: warn
+          retention-days: 14
+
+  unsigned-r8-build:
+    name: Unsigned R8 Release Build (Full & Play)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v6
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Setup Gradle Cache
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-read-only: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/master' && github.ref != 'refs/heads/dev' }}
+
+      - name: Configure CI JVM Memory
+        shell: bash
+        run: |
+          mkdir -p ~/.gradle
+          echo "org.gradle.jvmargs=-Xmx3072m -XX:MaxMetaspaceSize=1024m -XX:+UseG1GC -Dfile.encoding=UTF-8" >> ~/.gradle/gradle.properties
+          echo "kotlin.daemon.jvmargs=-Xmx2048m -XX:+UseG1GC" >> ~/.gradle/gradle.properties
+
+      - name: Grant Execute Permission for Gradlew
+        run: chmod +x gradlew
+
+      - name: Build Unsigned Release Artifacts with R8 (No Keystore)
+        env:
+          # Opt into app/build.gradle.kts's documented local-unsigned-artifact mode
+          # exclusively for this verification step; artifacts are never signed or published.
+          CI: "false"
+          NOTEPAY_REQUIRE_RELEASE_SIGNING: "false"
+        run: ./gradlew :app:assembleFullRelease :app:assemblePlayRelease :app:bundlePlayRelease --stacktrace
+
+      - name: Verify Unsigned Artifacts, R8 Mappings, Sizes & Security Hygiene
+        shell: bash
+        run: |
+          set -euo pipefail
+          ls -lh app/build/outputs/apk/full/release/ app/build/outputs/apk/play/release/ app/build/outputs/bundle/playRelease/ app/build/outputs/mapping/fullRelease/ app/build/outputs/mapping/playRelease/
+          python3 scripts/verify_release_security.py \
+            --verify-artifacts \
+            --expect-unsigned \
+            --markdown-out release-artifact-report.md
+          cat release-artifact-report.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Verify Play APK Flavor Isolation & Non-Debuggable Manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          android_home="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          if [[ -z "$android_home" || ! -d "$android_home" ]]; then
+            echo "ERROR: Android SDK location is unavailable."
+            exit 1
+          fi
+          aapt_path="$(find "$android_home/build-tools" -type f -name aapt -print 2>/dev/null | sort -V | tail -n 1)"
+          if [[ -z "$aapt_path" ]]; then
+            echo "ERROR: aapt was not found."
+            exit 1
+          fi
+
+          play_apk="app/build/outputs/apk/play/release/app-play-release-unsigned.apk"
+          full_apk="app/build/outputs/apk/full/release/app-full-release-unsigned.apk"
+          play_manifest="$("$aapt_path" dump xmltree "$play_apk" AndroidManifest.xml)"
+          full_manifest="$("$aapt_path" dump xmltree "$full_apk" AndroidManifest.xml)"
+
+          if grep -Eq 'NotePayNotificationListenerService|BIND_NOTIFICATION_LISTENER_SERVICE' <<< "$play_manifest"; then
+            echo "ERROR: Play unsigned release APK unexpectedly declares notification listener components or permissions."
+            exit 1
+          fi
+          if grep -Eq 'android:debuggable\([^)]*\)=\(type 0x12\)0xffffffff' <<< "$play_manifest"; then
+            echo "ERROR: Play unsigned release APK is marked debuggable."
+            exit 1
+          fi
+          if grep -Eq 'android:debuggable\([^)]*\)=\(type 0x12\)0xffffffff' <<< "$full_manifest"; then
+            echo "ERROR: Full unsigned release APK is marked debuggable."
+            exit 1
+          fi
+
+          echo "OK: Play APK isolates notification listener; neither release APK is debuggable."
+          {
+            echo ""
+            echo "### Compiled Manifest Isolation Check"
+            echo ""
+            echo "- Play APK notification listener absent: **PASS**"
+            echo "- Play APK non-debuggable: **PASS**"
+            echo "- Full APK non-debuggable: **PASS**"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Sanitized Artifact Verification Report (No APKs or Mappings)
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-artifact-verification-report
+          path: release-artifact-report.md
+          if-no-files-found: warn
+          retention-days: 14
