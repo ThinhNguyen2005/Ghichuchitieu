@@ -28,11 +28,7 @@ value class Money(val amountInCents: Long) : Comparable<Money> {
     operator fun times(multiplier: Double): Money {
         require(multiplier.isFinite()) { "Multiplier must be finite, got $multiplier" }
         val result = amountInCents * multiplier
-        // roundToLong() bám vào Long.MAX/MIN chứ không ném, nên phải tự kiểm tra biên.
-        if (!result.isFinite() || result > Long.MAX_VALUE.toDouble() || result < Long.MIN_VALUE.toDouble()) {
-            throw ArithmeticException("Money overflow: $amountInCents * $multiplier")
-        }
-        return Money(result.roundToLong())
+        return Money(doubleToCheckedCents(result, "$amountInCents * $multiplier"))
     }
 
     /**
@@ -95,13 +91,19 @@ value class Money(val amountInCents: Long) : Comparable<Money> {
         fun fromMajorUnit(major: Double): Money {
             require(major.isFinite()) { "Amount must be finite, got $major" }
             val cents = major * 100.0
-            if (cents > Long.MAX_VALUE.toDouble() || cents < Long.MIN_VALUE.toDouble()) {
-                throw ArithmeticException("Money overflow: $major major units")
-            }
-            return Money(cents.roundToLong())
+            return Money(doubleToCheckedCents(cents, "$major major units"))
         }
 
         fun fromMajorUnit(major: Long): Money = Money(Math.multiplyExact(major, 100L))
         fun fromMinorUnit(cents: Long): Money = Money(cents)
+
+        private fun doubleToCheckedCents(value: Double, expression: String): Long {
+            // Long.MAX_VALUE.toDouble() rounds up to 2^63, so >= rejects silent roundToLong() saturation.
+            // Long.MIN_VALUE.toDouble() is exactly -2^63, which fits in Long.MIN_VALUE.
+            if (!value.isFinite() || value >= Long.MAX_VALUE.toDouble() || value < Long.MIN_VALUE.toDouble()) {
+                throw ArithmeticException("Money overflow: $expression")
+            }
+            return value.roundToLong()
+        }
     }
 }

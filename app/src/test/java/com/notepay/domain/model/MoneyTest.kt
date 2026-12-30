@@ -38,15 +38,72 @@ class MoneyTest {
             { Money(Long.MIN_VALUE) - Money(1L) },
             { Money(Long.MAX_VALUE / 2L) * 3L },
             { Money(Long.MAX_VALUE) * 2.0 },
+            { Money(1L shl 62) * 2.0 },
+            { Money(-(1L shl 62)) * 2.1 },
+            { Money.fromMajorUnit((1L shl 62).toDouble() / 50.0) },
+            { Money.fromMajorUnit(Long.MAX_VALUE.toDouble() / 100.0) },
             { -Money(Long.MIN_VALUE) },
             { Money(Long.MIN_VALUE).abs() },
             { Money(Long.MIN_VALUE) / -1L },
             { Money.fromMajorUnit(Long.MAX_VALUE / 100L + 1L) },
+            { Money.fromMajorUnit(Long.MIN_VALUE / 100L - 1L) },
             { listOf(huge, huge, huge).reduce { acc, m -> acc + m } },
         )
 
         overflowOperations.forEach { op ->
             assertThrows(ArithmeticException::class.java) { op() }
         }
+    }
+
+    @Test
+    fun `double boundary allows exact Long MIN_VALUE and rejects values at or above 2 pow 63`() {
+        val exactMin = Money(1L shl 62) * -2.0
+        assertThat(exactMin.amountInCents).isEqualTo(Long.MIN_VALUE)
+
+        val exactMinFromMajor = Money.fromMajorUnit(Long.MIN_VALUE.toDouble() / 100.0)
+        assertThat(exactMinFromMajor.amountInCents).isEqualTo(Long.MIN_VALUE)
+
+        val justBelowMaxDouble = Math.nextDown(Long.MAX_VALUE.toDouble())
+        assertThat((Money(1L) * justBelowMaxDouble).amountInCents).isEqualTo(justBelowMaxDouble.toLong())
+
+        assertThrows(ArithmeticException::class.java) {
+            Money(1L) * Long.MAX_VALUE.toDouble()
+        }
+        assertThrows(ArithmeticException::class.java) {
+            Money.fromMajorUnit(Math.nextDown(Long.MIN_VALUE.toDouble() / 100.0))
+        }
+    }
+
+    @Test
+    fun `non finite double inputs throw IllegalArgumentException`() {
+        listOf(Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY).forEach { invalid ->
+            assertThrows(IllegalArgumentException::class.java) { Money(100_00) * invalid }
+            assertThrows(IllegalArgumentException::class.java) { Money.fromMajorUnit(invalid) }
+        }
+    }
+
+    @Test
+    fun `exchange rate multiplication rounds nearest half up toward positive infinity`() {
+        assertThat((Money(100_00) * 1.00005).amountInCents).isEqualTo(10_001L)
+        assertThat((Money(1_00) * 25_456.784).amountInCents).isEqualTo(2_545_678L)
+        assertThat((Money(1_00) * 25_456.786).amountInCents).isEqualTo(2_545_679L)
+        assertThat((Money(-1_00) * 1.236).amountInCents).isEqualTo(-124L)
+        assertThat((Money(10_00) * 0.0).amountInCents).isEqualTo(0L)
+        assertThat((Money(10_00) * -0.5).amountInCents).isEqualTo(-5_00L)
+    }
+
+    @Test
+    fun `splitEvenly preserves exact Long sum for positive and negative remainders`() {
+        val positiveParts = Money(10_00).splitEvenly(3)
+        assertThat(positiveParts.map { it.amountInCents }).containsExactly(334L, 333L, 333L).inOrder()
+        assertThat(positiveParts.reduce { acc, m -> acc + m }).isEqualTo(Money(10_00))
+
+        val negativeParts = Money(-10_00).splitEvenly(3)
+        assertThat(negativeParts.map { it.amountInCents }).containsExactly(-334L, -333L, -333L).inOrder()
+        assertThat(negativeParts.reduce { acc, m -> acc + m }).isEqualTo(Money(-10_00))
+
+        val singleRemainder = Money(1L).splitEvenly(4)
+        assertThat(singleRemainder.map { it.amountInCents }).containsExactly(1L, 0L, 0L, 0L).inOrder()
+        assertThat(singleRemainder.reduce { acc, m -> acc + m }).isEqualTo(Money(1L))
     }
 }
