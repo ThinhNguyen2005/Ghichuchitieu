@@ -153,8 +153,13 @@ class SharedWalletSyncCoordinator @Inject constructor(
             ) {
                 return@withTransaction false
             }
-            outboxProcessor.enqueueTransactionUpsert(remoteWalletId, entity)
-            transactionDao.upsert(entity.copy(syncStatus = SyncStatus.PENDING.name))
+            val effectiveOpId = entity.operationId?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
+            val updatedEntity = entity.copy(
+                operationId = effectiveOpId,
+                syncStatus = SyncStatus.PENDING.name,
+            )
+            outboxProcessor.enqueueTransactionUpsert(remoteWalletId, updatedEntity)
+            transactionDao.upsert(updatedEntity)
             true
         }
         if (scheduled) SharedWalletSyncWorker.enqueueOneTime(context)

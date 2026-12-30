@@ -288,7 +288,7 @@ class SyncOutboxProcessor internal constructor(
         if (existing == null) return false
         val hasPendingDifferentOp =
             existing.syncStatus == SyncStatus.PENDING.name && existing.operationId != remoteOperationId
-        val localIsNewer = existing.updatedAtEpochMs > remoteUpdatedMs && remoteUpdatedMs > 0L
+        val localIsNewer = existing.updatedAtEpochMs > remoteUpdatedMs
         return hasPendingDifferentOp || localIsNewer
     }
 
