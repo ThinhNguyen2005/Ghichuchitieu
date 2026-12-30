@@ -8,13 +8,26 @@ import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.notepay.core.designsystem.component.button.LocalSeasonalAccent
 import com.notepay.core.platform.LocaleHelper
+import kotlinx.coroutines.delay
+import kotlinx.datetime.DateTimeUnit
+import kotlinx.datetime.TimeZone
+import kotlinx.datetime.atStartOfDayIn
+import kotlinx.datetime.plus
+import kotlin.time.Clock
 
 val LocalDarkTheme = staticCompositionLocalOf { false }
 
@@ -125,8 +138,36 @@ fun NotePayTheme(
     val appTypography = DefaultAppTypography
     val appShapes = DefaultAppShapes
     val appDimensions = DefaultAppDimensions
-    val seasonalAccent = remember(seasonalThemesEnabled) {
-        SeasonalEvent.on().resolveAccent(enabled = seasonalThemesEnabled)
+    var currentDate by remember { mutableStateOf(SeasonalEvent.currentLocalDate()) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, seasonalThemesEnabled) {
+        if (seasonalThemesEnabled) {
+            currentDate = SeasonalEvent.currentLocalDate()
+        }
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && seasonalThemesEnabled) {
+                currentDate = SeasonalEvent.currentLocalDate()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+    LaunchedEffect(currentDate, seasonalThemesEnabled) {
+        if (!seasonalThemesEnabled) return@LaunchedEffect
+        val zone = TimeZone.currentSystemDefault()
+        val nextMidnightMs = currentDate
+            .plus(1, DateTimeUnit.DAY)
+            .atStartOfDayIn(zone)
+            .toEpochMilliseconds()
+        val nowMs = Clock.System.now().toEpochMilliseconds()
+        val delayMs = (nextMidnightMs - nowMs + 500L).coerceAtLeast(1_000L)
+        delay(delayMs)
+        currentDate = SeasonalEvent.currentLocalDate()
+    }
+    val seasonalAccent = remember(currentDate, seasonalThemesEnabled) {
+        SeasonalEvent.on(currentDate).resolveAccent(enabled = seasonalThemesEnabled)
     }
 
     CompositionLocalProvider(

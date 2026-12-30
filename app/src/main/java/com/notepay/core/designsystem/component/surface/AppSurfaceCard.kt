@@ -13,6 +13,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.notepay.core.designsystem.component.effect.iosCardShadow
 import com.notepay.core.designsystem.theme.AppTheme
@@ -21,7 +24,7 @@ import com.notepay.core.navigation.notePayPressScale
 /**
  * Reusable NotePay surface card primitive consolidating shape, hairline border (via [CardBorder]),
  * dual-layer iOS shadow (always applied before [Surface]'s internal clip), [LocalCardBackground],
- * and tactile press-scale feedback.
+ * accessibility [role] when clickable (default [Role.Button]), and tactile press-scale feedback.
  */
 @Composable
 fun AppSurfaceCard(
@@ -35,12 +38,20 @@ fun AppSurfaceCard(
     onClick: (() -> Unit)? = null,
     enabled: Boolean = true,
     animatePress: Boolean = onClick != null,
+    role: Role? = Role.Button,
     contentPadding: PaddingValues = PaddingValues(0.dp),
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val cardModifier = modifier
         .then(if (useShadow) Modifier.iosCardShadow(shape = shape, elevated = elevated) else Modifier)
+        .then(
+            if (onClick != null && role != null) {
+                Modifier.semantics { this.role = role }
+            } else {
+                Modifier
+            },
+        )
         .then(
             if (animatePress && onClick != null) {
                 Modifier.notePayPressScale(interactionSource, enabled = enabled)

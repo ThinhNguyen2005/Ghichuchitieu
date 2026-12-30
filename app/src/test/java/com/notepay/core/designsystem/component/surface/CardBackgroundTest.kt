@@ -9,14 +9,26 @@ import org.junit.Test
 class CardBackgroundTest {
 
     @Test
-    fun `ensureMinSeparation pushes matching colors apart on both dark and light backgrounds`() {
-        val darkBg = Color(0xFF141414)
-        val separatedOnDark = darkBg.ensureMinSeparation(darkBg, minSeparation = 0.15f)
-        assertThat(separatedOnDark.luminance()).isGreaterThan(darkBg.luminance())
+    fun `ensureMinSeparation guarantees threshold on black white dark light and mid-gray pairs`() {
+        val minSeparation = 0.15f
+        val cases = listOf(
+            Color.Black to Color.Black,
+            Color.White to Color.White,
+            Color(0xFF141414) to Color(0xFF141414),
+            Color(0xFFF5F5F5) to Color(0xFFF5F5F5),
+            Color(0xFF777777) to Color(0xFF777777),
+            Color.Black to Color(0xFF1A1A1A),
+        )
 
-        val lightBg = Color(0xFFF5F5F5)
-        val separatedOnLight = lightBg.ensureMinSeparation(lightBg, minSeparation = 0.15f)
-        assertThat(separatedOnLight.luminance()).isLessThan(lightBg.luminance())
+        cases.forEach { (fg, bg) ->
+            val result = fg.ensureMinSeparation(bg, minSeparation = minSeparation)
+            assertThat(abs(result.luminance() - bg.luminance())).isAtLeast(minSeparation)
+        }
+
+        assertThat(Color.Black.ensureMinSeparation(Color.Black, minSeparation).luminance())
+            .isAtLeast(minSeparation)
+        assertThat(Color.White.ensureMinSeparation(Color.White, minSeparation).luminance())
+            .isAtMost(1f - minSeparation)
     }
 
     @Test

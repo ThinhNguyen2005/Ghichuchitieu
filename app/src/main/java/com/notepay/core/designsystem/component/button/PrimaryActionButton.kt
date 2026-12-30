@@ -39,6 +39,8 @@ fun PrimaryActionButton(
     leadingIcon: ImageVector? = null,
     containerColor: Color = AppTheme.colors.ink,
     contentColor: Color = AppTheme.colors.onInk,
+    disabledContainerColor: Color = AppTheme.colors.surfaceSunken,
+    disabledContentColor: Color = AppTheme.colors.textMuted,
     accent: SeasonalAccent = LocalSeasonalAccent.current,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
@@ -56,6 +58,8 @@ fun PrimaryActionButton(
             colors = ButtonDefaults.buttonColors(
                 containerColor = containerColor,
                 contentColor = contentColor,
+                disabledContainerColor = disabledContainerColor,
+                disabledContentColor = disabledContentColor,
             ),
             contentPadding = PaddingValues(horizontal = 24.dp, vertical = 14.dp),
             modifier = Modifier

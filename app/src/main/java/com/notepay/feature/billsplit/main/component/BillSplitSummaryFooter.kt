@@ -5,11 +5,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -20,9 +17,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.notepay.R
+import com.notepay.core.designsystem.component.button.PrimaryActionButton
 import com.notepay.domain.model.Transaction
 import com.notepay.domain.money.Money
 import com.notepay.feature.billsplit.main.sheet.BillSplitStep
@@ -174,26 +171,9 @@ private fun SheetPrimaryButton(
     enabled: Boolean,
     onClick: () -> Unit,
 ) {
-    Button(
+    PrimaryActionButton(
+        text = label,
         onClick = onClick,
         enabled = enabled,
-        shape = AppTheme.shapes.capsule,
-        colors = ButtonDefaults.buttonColors(
-            containerColor = AppTheme.colors.ink,
-            contentColor = AppTheme.colors.onInk,
-            disabledContainerColor = AppTheme.colors.surfaceSunken,
-            disabledContentColor = AppTheme.colors.textMuted,
-        ),
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 52.dp),
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
+    )
 }

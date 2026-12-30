@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.notepay.R
+import com.notepay.core.designsystem.component.button.PrimaryActionButton
 import com.notepay.core.designsystem.component.dialog.ConfirmDeleteDialog
 import com.notepay.core.designsystem.component.effect.AppAtmosphericBackground
 import com.notepay.core.designsystem.component.effect.iosCardShadow
@@ -323,23 +324,14 @@ fun DebtorDetailScreen(
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth(),
             ) {
-                Button(
+                PrimaryActionButton(
+                    text = stringResource(R.string.action_confirm_payment),
+                    leadingIcon = Icons.Rounded.Payments,
                     onClick = { showReconciliationSheet = true },
-                    shape = AppTheme.shapes.capsule,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = AppTheme.colors.ink,
-                        contentColor = AppTheme.colors.onInk,
-                    ),
                     modifier = Modifier
-                        .fillMaxWidth()
                         .navigationBarsPadding()
-                        .padding(horizontal = 16.dp, vertical = 12.dp)
-                        .defaultMinSize(minHeight = 52.dp),
-                ) {
-                    Icon(Icons.Rounded.Payments, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(stringResource(R.string.action_confirm_payment), fontWeight = FontWeight.Bold)
-                }
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                )
             }
         }
     }

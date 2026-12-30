@@ -16,21 +16,40 @@ val LocalCardBackground = compositionLocalOf<Color?> { null }
 
 private const val DEFAULT_MIN_SEPARATION = 0.15f
 
+private const val SEPARATION_SEARCH_STEPS = 16
+
 /**
  * Pure helper pushing [this] color away from [background] in luminance if their luminance gap is
  * below [minSeparation], keeping badges and controls legible on arbitrary wallet swatch colors.
+ *
+ * Uses monotonic binary search along `lerp(this, target, t)` so the threshold holds reliably
+ * regardless of the color space used by Compose's [lerp] (e.g., Oklab vs sRGB).
  */
 fun Color.ensureMinSeparation(
     background: Color,
     minSeparation: Float = DEFAULT_MIN_SEPARATION,
 ): Color {
+    val required = minSeparation.coerceIn(0f, 1f)
     val bgLum = background.luminance()
-    val fgLum = luminance()
-    if (abs(fgLum - bgLum) >= minSeparation) return this
-    val target = if (bgLum > 0.5f) Color.Black else Color.White
-    val deficit = (minSeparation - abs(fgLum - bgLum)).coerceIn(0f, 1f)
-    val fraction = (deficit * 2.2f).coerceIn(0.18f, 0.75f)
-    return lerp(this, target, fraction)
+    if (abs(luminance() - bgLum) >= required) return this
+    val moveBrighter = bgLum <= 0.5f
+    val target = if (moveBrighter) Color.White else Color.Black
+    val targetDelta = if (moveBrighter) target.luminance() - bgLum else bgLum - target.luminance()
+    if (targetDelta < required) return target
+
+    var low = 0f
+    var high = 1f
+    repeat(SEPARATION_SEARCH_STEPS) {
+        val mid = (low + high) * 0.5f
+        val candidateLum = lerp(this, target, mid).luminance()
+        val achieved = if (moveBrighter) {
+            candidateLum - bgLum >= required
+        } else {
+            bgLum - candidateLum >= required
+        }
+        if (achieved) high = mid else low = mid
+    }
+    return lerp(this, target, high)
 }
 
 /** Returns this color separated from [LocalCardBackground] when rendered inside a card. */
