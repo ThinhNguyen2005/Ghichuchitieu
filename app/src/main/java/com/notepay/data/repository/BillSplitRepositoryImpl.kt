@@ -6,6 +6,8 @@ import com.notepay.data.local.dao.BillSplitDao
 import com.notepay.data.mapper.BillSplitMapper
 import com.notepay.di.IoDispatcher
 import com.notepay.domain.model.BillSplit
+import com.notepay.domain.model.BillSplitSettlementResult
+import com.notepay.domain.model.TransactionType
 import com.notepay.domain.repository.BillSplitRepository
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.Flow
@@ -69,6 +71,93 @@ class BillSplitRepositoryImpl @Inject constructor(
         }
     }
 
+    override suspend fun settleSplitsWithReconciliationAtomically(
+        splitIds: List<Long>,
+        paidAt: Instant,
+        incomeTxId: Long?,
+    ): BillSplitSettlementResult {
+        val distinctIds = splitIds.distinct()
+        if (distinctIds.isEmpty()) return BillSplitSettlementResult.NothingSettled
+        val paidAtMs = paidAt.toEpochMilliseconds()
+        return withContext(dispatcher) {
+            if (incomeTxId == null) {
+                database.withTransaction {
+                    val updated = distinctIds.sumOf { id -> dao.markAsPaid(id, paidAtMs) }
+                    when {
+                        updated <= 0 -> BillSplitSettlementResult.NothingSettled
+                        updated < distinctIds.size -> BillSplitSettlementResult.Partial(updated, distinctIds.size)
+                        else -> BillSplitSettlementResult.Settled(updatedCount = updated, reconciled = false)
+                    }
+                }
+            } else {
+                settleReconciledInTransaction(distinctIds, paidAtMs, incomeTxId)
+            }
+        }
+    }
+
+    private suspend fun settleReconciledInTransaction(
+        distinctIds: List<Long>,
+        paidAtMs: Long,
+        incomeTxId: Long,
+    ): BillSplitSettlementResult = try {
+        database.withTransaction {
+            val incomeTx = database.transactionDao().getById(incomeTxId)
+            if (
+                incomeTx == null ||
+                incomeTx.type != TransactionType.INCOME.name ||
+                incomeTx.isInternalTransfer ||
+                incomeTx.deletedAtEpochMs != null
+            ) {
+                return@withTransaction BillSplitSettlementResult.InvalidIncomeTransaction
+            }
+
+            if (dao.countByReconciliationTxId(incomeTxId) > 0) {
+                return@withTransaction BillSplitSettlementResult.IncomeAlreadyUsed
+            }
+
+            val splits = distinctIds.mapNotNull { id -> dao.getById(id) }
+            val unpaidSplits = splits.filter { !it.isPaid }
+            if (unpaidSplits.isEmpty()) {
+                return@withTransaction BillSplitSettlementResult.NothingSettled
+            }
+            if (unpaidSplits.size != distinctIds.size) {
+                return@withTransaction BillSplitSettlementResult.PartialConflict
+            }
+
+            val incomeWallet = database.walletDao().getById(incomeTx.walletId) ?: return@withTransaction (
+                BillSplitSettlementResult.InvalidIncomeTransaction
+                )
+            for (split in unpaidSplits) {
+                val parentTx = database.transactionDao().getById(split.transactionId)
+                val parentWallet = parentTx?.let { database.walletDao().getById(it.walletId) }
+                if (parentWallet == null || parentWallet.currencyCode != incomeWallet.currencyCode) {
+                    return@withTransaction BillSplitSettlementResult.InvalidIncomeTransaction
+                }
+            }
+
+            val expectedCents = unpaidSplits.fold(0L) { acc, split ->
+                Math.addExact(acc, split.amountCents)
+            }
+            if (incomeTx.amountCents != expectedCents) {
+                return@withTransaction BillSplitSettlementResult.AmountMismatch(
+                    expectedCents = expectedCents,
+                    actualCents = incomeTx.amountCents,
+                )
+            }
+
+            var updatedCount = 0
+            for (id in distinctIds) {
+                updatedCount += dao.markAsPaidWithReconciliation(id, paidAtMs, incomeTxId)
+            }
+            if (updatedCount != distinctIds.size) {
+                throw ReconciliationRollbackException()
+            }
+            BillSplitSettlementResult.Settled(updatedCount = updatedCount, reconciled = true)
+        }
+    } catch (_: ReconciliationRollbackException) {
+        BillSplitSettlementResult.PartialConflict
+    }
+
     override suspend fun markSplitsPaidAtomically(
         splitIds: List<Long>,
         paidAt: Instant,
@@ -94,4 +183,5 @@ class BillSplitRepositoryImpl @Inject constructor(
     }
 
     private class SplitAlreadyPaidException : Exception()
+    private class ReconciliationRollbackException : Exception()
 }

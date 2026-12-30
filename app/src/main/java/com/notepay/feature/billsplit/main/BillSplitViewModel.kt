@@ -6,8 +6,9 @@ import androidx.lifecycle.viewModelScope
 import com.notepay.R
 import com.notepay.data.remote.VietQrBankRepository
 import com.notepay.domain.billsplit.BillSplitEngine
+import com.notepay.core.designsystem.formatter.MoneyFormatter
 import com.notepay.domain.model.BillSplit
-import com.notepay.domain.model.TransactionType
+import com.notepay.domain.model.BillSplitSettlementResult
 import com.notepay.domain.model.VietQrBank
 import com.notepay.domain.money.Money
 import com.notepay.domain.repository.BillSplitRepository
@@ -237,18 +238,11 @@ class BillSplitViewModel @Inject constructor(
                 return@launch
             }
 
-            if (incomeTxId != null && !isValidReconciliationIncome(incomeTxId)) {
-                _feedback.emit(
-                    UiFeedback(
-                        str(R.string.feedback_bill_split_reconcile_invalid_tx),
-                        type = FeedbackType.Error,
-                    ),
-                )
-                return@launch
-            }
-
-            val result = settleBillSplitsUseCase(distinctIds)
-            if (result.isFailure) {
+            val result = settleBillSplitsUseCase.settleWithReconciliation(
+                splitIds = distinctIds,
+                incomeTxId = incomeTxId,
+            )
+            val outcome = result.getOrElse {
                 _feedback.emit(
                     UiFeedback(
                         str(R.string.feedback_bill_split_mark_failed),
@@ -258,36 +252,57 @@ class BillSplitViewModel @Inject constructor(
                 return@launch
             }
 
-            val updatedCount = result.getOrDefault(0)
-            if (updatedCount <= 0) {
-                _feedback.emit(
+            when (outcome) {
+                is BillSplitSettlementResult.Settled -> {
+                    val msg = if (outcome.reconciled) {
+                        str(R.string.feedback_bill_split_reconciled)
+                    } else {
+                        str(R.string.feedback_bill_split_marked_paid)
+                    }
+                    _settledFeedback.emit(UiFeedback(msg, type = FeedbackType.Success))
+                }
+                is BillSplitSettlementResult.Partial -> _feedback.emit(
+                    UiFeedback(
+                        str(R.string.feedback_bill_split_partial_settled, outcome.updatedCount, outcome.requestedCount),
+                        type = FeedbackType.Warning,
+                    ),
+                )
+                BillSplitSettlementResult.NothingSettled -> _feedback.emit(
                     UiFeedback(
                         str(R.string.feedback_bill_split_nothing_settled),
                         type = FeedbackType.Info,
                     ),
                 )
-                return@launch
+                BillSplitSettlementResult.InvalidIncomeTransaction -> _feedback.emit(
+                    UiFeedback(
+                        str(R.string.feedback_bill_split_reconcile_invalid_tx),
+                        type = FeedbackType.Error,
+                    ),
+                )
+                BillSplitSettlementResult.IncomeAlreadyUsed -> _feedback.emit(
+                    UiFeedback(
+                        str(R.string.feedback_bill_split_reconcile_tx_used),
+                        type = FeedbackType.Error,
+                    ),
+                )
+                is BillSplitSettlementResult.AmountMismatch -> _feedback.emit(
+                    UiFeedback(
+                        str(
+                            R.string.feedback_bill_split_reconcile_amount_mismatch,
+                            MoneyFormatter.format(Money(outcome.actualCents)),
+                            MoneyFormatter.format(Money(outcome.expectedCents)),
+                        ),
+                        type = FeedbackType.Error,
+                    ),
+                )
+                BillSplitSettlementResult.PartialConflict -> _feedback.emit(
+                    UiFeedback(
+                        str(R.string.feedback_bill_split_reconcile_partial_conflict),
+                        type = FeedbackType.Warning,
+                    ),
+                )
             }
-
-            val msg = if (incomeTxId != null) {
-                str(R.string.feedback_bill_split_reconciled)
-            } else {
-                str(R.string.feedback_bill_split_marked_paid)
-            }
-            _settledFeedback.emit(UiFeedback(msg, type = FeedbackType.Success))
         }
-    }
-
-    private suspend fun isValidReconciliationIncome(incomeTxId: Long): Boolean = try {
-        val tx = transactionRepository.getById(incomeTxId)
-        tx != null &&
-            tx.type == TransactionType.INCOME &&
-            !tx.isInternalTransfer &&
-            tx.deletedAtEpochMs == null
-    } catch (cancelled: CancellationException) {
-        throw cancelled
-    } catch (_: Exception) {
-        false
     }
 
     private val _selectedTab = MutableStateFlow(0)

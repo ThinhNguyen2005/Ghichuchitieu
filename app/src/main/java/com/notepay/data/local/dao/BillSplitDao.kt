@@ -44,4 +44,17 @@ interface BillSplitDao {
 
     @Query("UPDATE bill_splits SET is_paid = 1, paid_at = :paidAt WHERE id = :id AND is_paid = 0")
     suspend fun markAsPaid(id: Long, paidAt: Long): Int
+
+    @Query(
+        "UPDATE bill_splits SET is_paid = 1, paid_at = :paidAt, reconciliation_tx_id = :reconciliationTxId " +
+            "WHERE id = :id AND is_paid = 0",
+    )
+    suspend fun markAsPaidWithReconciliation(
+        id: Long,
+        paidAt: Long,
+        reconciliationTxId: Long,
+    ): Int
+
+    @Query("SELECT COUNT(*) FROM bill_splits WHERE reconciliation_tx_id = :reconciliationTxId")
+    suspend fun countByReconciliationTxId(reconciliationTxId: Long): Int
 }

@@ -15,7 +15,8 @@ class BillSplitMapper @Inject constructor() {
         isPaid = entity.isPaid,
         memoCode = entity.memoCode,
         paidAt = entity.paidAt?.let { kotlin.time.Instant.fromEpochMilliseconds(it) },
-        createdAt = kotlin.time.Instant.fromEpochMilliseconds(entity.createdAt)
+        createdAt = kotlin.time.Instant.fromEpochMilliseconds(entity.createdAt),
+        reconciliationTxId = entity.reconciliationTxId,
     )
 
     fun toEntity(domain: BillSplit): BillSplitEntity = BillSplitEntity(
@@ -26,6 +27,7 @@ class BillSplitMapper @Inject constructor() {
         isPaid = domain.isPaid,
         memoCode = domain.memoCode,
         paidAt = domain.paidAt?.toEpochMilliseconds(),
-        createdAt = domain.createdAt.toEpochMilliseconds()
+        createdAt = domain.createdAt.toEpochMilliseconds(),
+        reconciliationTxId = domain.reconciliationTxId,
     )
 }

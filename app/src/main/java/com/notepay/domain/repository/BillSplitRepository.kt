@@ -1,6 +1,7 @@
 package com.notepay.domain.repository
 
 import com.notepay.domain.model.BillSplit
+import com.notepay.domain.model.BillSplitSettlementResult
 import kotlinx.coroutines.flow.Flow
 import kotlin.time.Instant
 
@@ -19,6 +20,11 @@ interface BillSplitRepository {
         splitIds: List<Long>,
         paidAt: Instant,
     ): Int
+    suspend fun settleSplitsWithReconciliationAtomically(
+        splitIds: List<Long>,
+        paidAt: Instant,
+        incomeTxId: Long?,
+    ): BillSplitSettlementResult
     suspend fun markSplitsPaidAtomically(
         splitIds: List<Long>,
         paidAt: Instant,

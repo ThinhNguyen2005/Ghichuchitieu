@@ -26,7 +26,7 @@ import com.notepay.data.local.entity.SyncOutboxEntity
         DebtPaymentEntity::class,
         SyncOutboxEntity::class,
     ],
-    version = 12,
+    version = 13,
     exportSchema = true,
 )
 abstract class NotePayDatabase : RoomDatabase() {
@@ -270,6 +270,15 @@ abstract class NotePayDatabase : RoomDatabase() {
                 )
                 db.execSQL(
                     "CREATE INDEX IF NOT EXISTS `index_debt_payments_wallet_id` ON `debt_payments` (`wallet_id`)",
+                )
+            }
+        }
+        val MIGRATION_12_13 = object : androidx.room.migration.Migration(12, 13) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `bill_splits` ADD COLUMN `reconciliation_tx_id` INTEGER")
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_bill_splits_reconciliation_tx_id` " +
+                        "ON `bill_splits` (`reconciliation_tx_id`)",
                 )
             }
         }

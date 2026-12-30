@@ -474,8 +474,41 @@ class DatabaseMigrationTest {
     }
 
     @Test
+    fun testMigration12To13() {
+        val dbName = "migration_12_13.db"
+        helper.createDatabase(dbName, 12).use { db ->
+            db.execSQL(
+                """
+                INSERT INTO wallets (id, name, initial_balance_cents, icon_key, color_key, is_active, created_at, currency_code, is_shared, sync_status, updated_at_epoch_ms)
+                VALUES (1, 'Ví chính', 0, 'wallet', 'primary', 1, 1000, 'VND', 0, 'LOCAL_ONLY', 1000)
+                """.trimIndent(),
+            )
+            db.execSQL(
+                """
+                INSERT INTO transactions (id, amount_cents, type, category, note, occurred_at, wallet_id, is_auto_capture, is_internal_transfer, created_at, sync_status, updated_at_epoch_ms)
+                VALUES (1, 100000, 'EXPENSE', 'FOOD', 'Bữa trưa', 2000, 1, 0, 0, 2000, 'LOCAL_ONLY', 2000)
+                """.trimIndent(),
+            )
+            db.execSQL(
+                """
+                INSERT INTO bill_splits (id, transaction_id, debtor_name, amount_cents, is_paid, memo_code, paid_at, created_at)
+                VALUES (1, 1, 'An', 50000, 0, 'NP1', NULL, 2500)
+                """.trimIndent(),
+            )
+        }
+
+        val db = helper.runMigrationsAndValidate(dbName, 13, true, NotePayDatabase.MIGRATION_12_13)
+        val indexNames = readIndexNames(db)
+        assertThat(indexNames).contains("index_bill_splits_reconciliation_tx_id")
+        db.query("SELECT reconciliation_tx_id FROM bill_splits WHERE id = 1").use { cursor ->
+            assertThat(cursor.moveToFirst()).isTrue()
+            assertThat(cursor.isNull(0)).isTrue()
+        }
+    }
+
+    @Test
     fun testMigration1To12FullChain() = runTest {
-        val dbName = "migration_1_to_12_full.db"
+        val dbName = "migration_1_to_13_full.db"
         helper.createDatabase(dbName, 1).use { db ->
             db.execSQL(
                 """
@@ -491,7 +524,7 @@ class DatabaseMigrationTest {
             )
         }
 
-        helper.runMigrationsAndValidate(dbName, 12, true, *ALL_MIGRATIONS).close()
+        helper.runMigrationsAndValidate(dbName, 13, true, *ALL_MIGRATIONS).close()
 
         val roomDb = Room.databaseBuilder(
             RuntimeEnvironment.getApplication(),
@@ -585,6 +618,7 @@ class DatabaseMigrationTest {
             NotePayDatabase.MIGRATION_9_10,
             NotePayDatabase.MIGRATION_10_11,
             NotePayDatabase.MIGRATION_11_12,
+            NotePayDatabase.MIGRATION_12_13,
         )
     }
 
