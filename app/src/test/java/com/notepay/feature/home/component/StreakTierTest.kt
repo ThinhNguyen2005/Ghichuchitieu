@@ -7,6 +7,7 @@ class StreakTierTest {
 
     @Test
     fun `streakTierFor maps day thresholds accurately`() {
+        assertThat(streakTierFor(0)).isEqualTo(StreakTier.SPARK)
         assertThat(streakTierFor(1)).isEqualTo(StreakTier.SPARK)
         assertThat(streakTierFor(2)).isEqualTo(StreakTier.SPARK)
         assertThat(streakTierFor(3)).isEqualTo(StreakTier.BLAZE)

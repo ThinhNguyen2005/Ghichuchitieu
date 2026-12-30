@@ -1,6 +1,5 @@
 package com.notepay.feature.home.component
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -22,7 +21,6 @@ import androidx.compose.material.icons.rounded.Autorenew
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
@@ -44,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import com.notepay.R
 import com.notepay.core.designsystem.component.effect.iosCardShadow
+import com.notepay.core.designsystem.component.surface.AppSurfaceCard
 import com.notepay.core.designsystem.theme.AppTheme
 import com.notepay.core.designsystem.util.LocalAuthUser
 import com.notepay.core.designsystem.util.rememberUserGreeting
@@ -190,18 +189,17 @@ private fun HomeQuickActionTile(
     val badgeAlpha = if (AppTheme.colors.isLight) 0.12f else 0.22f
     val label = stringResource(action.labelRes)
 
-    Surface(
+    AppSurfaceCard(
         onClick = {
             performHaptic(HapticFeedbackType.TextHandleMove)
             action.onClick()
         },
         shape = tileShape,
-        color = surfaceColor,
+        containerColor = surfaceColor,
         contentColor = AppTheme.colors.textPrimary,
-        border = BorderStroke(0.5.dp, AppTheme.colors.hairline),
-        modifier = modifier
-            .defaultMinSize(minHeight = if (stacked) 48.dp else 72.dp)
-            .iosCardShadow(shape = tileShape, elevated = false),
+        elevated = false,
+        useShadow = true,
+        modifier = modifier.defaultMinSize(minHeight = if (stacked) 48.dp else 72.dp),
     ) {
         if (stacked) {
             Row(
