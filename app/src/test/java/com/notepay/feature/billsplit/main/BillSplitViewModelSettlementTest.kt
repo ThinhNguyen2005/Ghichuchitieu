@@ -144,12 +144,12 @@ class BillSplitViewModelSettlementTest {
     @Test
     fun `reconciliation rejections emit exact error or warning and never emit settled Success`() = runTest {
         val scenarios = listOf(
-            BillSplitSettlementResult.NothingSettled to UiFeedback("nothing_settled", FeedbackType.Info),
-            BillSplitSettlementResult.InvalidIncomeTransaction to UiFeedback("invalid_tx", FeedbackType.Error),
-            BillSplitSettlementResult.IncomeAlreadyUsed to UiFeedback("tx_used", FeedbackType.Error),
+            BillSplitSettlementResult.NothingSettled to UiFeedback("nothing_settled", type = FeedbackType.Info),
+            BillSplitSettlementResult.InvalidIncomeTransaction to UiFeedback("invalid_tx", type = FeedbackType.Error),
+            BillSplitSettlementResult.IncomeAlreadyUsed to UiFeedback("tx_used", type = FeedbackType.Error),
             BillSplitSettlementResult.AmountMismatch(100_000_00L, 50_000_00L) to
-                UiFeedback("amount_mismatch", FeedbackType.Error),
-            BillSplitSettlementResult.PartialConflict to UiFeedback("partial_conflict", FeedbackType.Warning),
+                UiFeedback("amount_mismatch", type = FeedbackType.Error),
+            BillSplitSettlementResult.PartialConflict to UiFeedback("partial_conflict", type = FeedbackType.Warning),
         )
         val feedback = mutableListOf<UiFeedback>()
         val settled = mutableListOf<UiFeedback>()
