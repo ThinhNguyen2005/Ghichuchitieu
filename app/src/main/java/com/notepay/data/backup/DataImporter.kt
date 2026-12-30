@@ -173,6 +173,11 @@ class DataImporter @Inject constructor(
                         memoCode = obj.getString("memoCode"),
                         paidAt = if (obj.isNull("paidAt")) null else obj.getLong("paidAt"),
                         createdAt = obj.getLong("createdAt"),
+                        reconciliationTxId = if (obj.has("reconciliationTxId") && !obj.isNull("reconciliationTxId")) {
+                            obj.getLong("reconciliationTxId")
+                        } else {
+                            null
+                        },
                     ),
                 )
             }
@@ -295,6 +300,11 @@ class DataImporter @Inject constructor(
             require(split.getLong("amountCents") > 0L) { context.getString(R.string.backup_invalid_amount) }
             require(split.getLong("transactionId") in transactionIds) {
                 context.getString(R.string.backup_invalid_transaction)
+            }
+            if (split.has("reconciliationTxId") && !split.isNull("reconciliationTxId")) {
+                require(split.getLong("reconciliationTxId") in transactionIds) {
+                    context.getString(R.string.backup_invalid_transaction)
+                }
             }
         }
     }

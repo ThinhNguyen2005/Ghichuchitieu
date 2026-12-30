@@ -142,6 +142,7 @@ class DataExporter @Inject constructor(
                 put("memoCode", b.memoCode)
                 put("paidAt", b.paidAt ?: JSONObject.NULL)
                 put("createdAt", b.createdAt)
+                put("reconciliationTxId", b.reconciliationTxId ?: JSONObject.NULL)
             })
         }
     }

@@ -162,9 +162,14 @@ class BackupExportImportTest {
             note = "Lẩu cuối tuần", occurredAt = 2_000L, walletId = 1L, createdAt = 2_000L,
             isAutoCapture = true, isInternalTransfer = true, transferGroupId = "grp-backup-1",
         )
+        val incomeTx = TransactionEntity(
+            id = 11L, amountCents = 60_000_00L, type = "INCOME", category = "OTHER",
+            note = "Minh trả tiền lẩu", occurredAt = 2_800L, walletId = 1L, createdAt = 2_800L,
+        )
         val split = BillSplitEntity(
             id = 20L, transactionId = 10L, debtorName = "Minh", amountCents = 60_000_00L,
-            isPaid = false, memoCode = "NP10 MINH", createdAt = 2_500L,
+            isPaid = true, memoCode = "NP10 MINH", paidAt = 2_900L, createdAt = 2_500L,
+            reconciliationTxId = 11L,
         )
         val sub = SubscriptionEntity(
             id = 30L, name = "Spotify", amountCents = 59_000_00L, category = "ENTERTAINMENT",
@@ -178,6 +183,7 @@ class BackupExportImportTest {
 
         database.walletDao().upsert(wallet)
         database.transactionDao().upsert(tx)
+        database.transactionDao().upsert(incomeTx)
         database.billSplitDao().upsert(split)
         database.subscriptionDao().upsert(sub)
         categoryRepository.addCustomCategory(customCat)
@@ -194,10 +200,44 @@ class BackupExportImportTest {
         importer.importFromJson(json)
 
         assertThat(database.walletDao().getAll()).containsExactly(wallet)
-        assertThat(database.transactionDao().getAll()).containsExactly(tx)
+        assertThat(database.transactionDao().getAll()).containsExactly(tx, incomeTx)
         assertThat(database.billSplitDao().getAll()).containsExactly(split)
+        assertThat(database.billSplitDao().getById(20L)?.reconciliationTxId).isEqualTo(11L)
         assertThat(database.subscriptionDao().getAll()).containsExactly(sub)
         assertThat(categoryRepository.getCategories().filter { it.isCustom }).containsExactly(customCat)
+    }
+
+    @Test
+    fun `importFromJson accepts legacy billSplit missing reconciliationTxId and rejects dangling link`() = runTest {
+        val legacyJson = """
+            {
+              "version": 1,
+              "data": {
+                "wallets": [{"id": 1, "name": "W", "initialBalanceCents": 0, "iconKey": "cash", "colorKey": "primary", "isActive": true, "createdAt": 1000}],
+                "transactions": [{"id": 10, "amountCents": 50000, "type": "EXPENSE", "category": "FOOD", "note": "", "occurredAt": 1000, "walletId": 1, "createdAt": 1000}],
+                "billSplits": [{"id": 20, "transactionId": 10, "debtorName": "An", "amountCents": 25000, "isPaid": true, "memoCode": "NP10", "paidAt": 2000, "createdAt": 1500}]
+              }
+            }
+        """.trimIndent()
+
+        importer.importFromJson(legacyJson)
+        val restored = database.billSplitDao().getById(20L)
+        assertThat(restored).isNotNull()
+        assertThat(restored?.reconciliationTxId).isNull()
+
+        val danglingJson = """
+            {
+              "version": 1,
+              "data": {
+                "wallets": [{"id": 1, "name": "W", "initialBalanceCents": 0, "iconKey": "cash", "colorKey": "primary", "isActive": true, "createdAt": 1000}],
+                "transactions": [{"id": 10, "amountCents": 50000, "type": "EXPENSE", "category": "FOOD", "note": "", "occurredAt": 1000, "walletId": 1, "createdAt": 1000}],
+                "billSplits": [{"id": 21, "transactionId": 10, "debtorName": "Bình", "amountCents": 25000, "isPaid": true, "memoCode": "NP10B", "paidAt": 2000, "createdAt": 1500, "reconciliationTxId": 999}]
+              }
+            }
+        """.trimIndent()
+
+        assertFailsWith<IllegalArgumentException> { importer.importFromJson(danglingJson) }
+        assertThat(database.billSplitDao().getAll()).containsExactly(restored)
     }
 
     @Test
