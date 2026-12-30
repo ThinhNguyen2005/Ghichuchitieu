@@ -65,17 +65,20 @@ class MoneyTest {
         val exactMax = Money(Long.MAX_VALUE) * 1.0
         assertThat(exactMax.amountInCents).isEqualTo(Long.MAX_VALUE)
 
-        val exactMinFromMajor = Money.fromMajorUnit(Long.MIN_VALUE.toDouble() / 100.0)
-        assertThat(exactMinFromMajor.amountInCents).isEqualTo(Long.MIN_VALUE)
+        // In binary64, Long.MIN_VALUE.toDouble() / 100.0 is exactly -92233720368547760.0;
+        // multiplying by exact 100 yields Long.MIN_VALUE - 192, so it must overflow.
+        val minDiv100 = Long.MIN_VALUE.toDouble() / 100.0
+        assertThrows(ArithmeticException::class.java) {
+            Money.fromMajorUnit(minDiv100)
+        }
+        val nextUpMinDiv100 = Math.nextUp(minDiv100)
+        assertThat(Money.fromMajorUnit(nextUpMinDiv100).amountInCents).isEqualTo(-9_223_372_036_854_774_400L)
 
         val justBelowMaxDouble = Math.nextDown(Long.MAX_VALUE.toDouble())
         assertThat((Money(1L) * justBelowMaxDouble).amountInCents).isEqualTo(justBelowMaxDouble.toLong())
 
         assertThrows(ArithmeticException::class.java) {
             Money(1L) * Long.MAX_VALUE.toDouble()
-        }
-        assertThrows(ArithmeticException::class.java) {
-            Money.fromMajorUnit(Math.nextDown(Long.MIN_VALUE.toDouble() / 100.0))
         }
     }
 
