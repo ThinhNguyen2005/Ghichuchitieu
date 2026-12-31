@@ -7,7 +7,7 @@
 
 NotePay is a local-first personal finance app for Android, written in Kotlin with Jetpack Compose. It records income and expenses, tracks wallets, debts and subscriptions, forecasts spending, splits bills with a VietQR-compatible payload, and can optionally import transactions from bank notifications or OCR on the device.
 
-Everything the app knows about your money stays in a local Room database. Google Sign-In is optional and used only for identity: there is no sync server, no analytics upload, and no transaction data sent to any backend.
+Personal finance records are stored locally in Room. Google Sign-In is optional. If you use a configured shared wallet, its transactions and membership sync with Supabase. Optional cloud AI sends the input needed for the selected feature to Google Gemini. Neither Full nor Play is an offline-only build.
 
 ## Table of contents
 
@@ -53,11 +53,11 @@ Everything the app knows about your money stays in a local Room database. Google
 
 ## Privacy and security
 
-- Financial records live in the app's local Room database and DataStore preferences; nothing is uploaded by default.
-- OCR, forecasting and the default AI advisor run on the device.
-- Notification access is opt-in, and only packages you explicitly enable are parsed. Notification text is never logged.
-- Cloud AI is disabled unless you enter an API key and enable it; when enabled, only the prompt needed for that request leaves the device.
-- No transaction contents, notification samples, OCR images or tokens are written to logs, issues or pull requests.
+- Personal records are stored in local Room. Shared-wallet data syncs only for the configured shared-wallet feature; server membership rules apply to shared data.
+- OCR and forecasting run on the device. If Smart Receipt AI is enabled and local parsing cannot extract the receipt, filtered OCR text can be sent to Gemini. Filtering reduces exposure but does not guarantee anonymization. Other optional Gemini features can send typed input or budget data, depending on the feature.
+- Full bank notification capture requires the Android notification access grant and the app setting; Play has no bank notification listener. The local parser processes enabled supported packages.
+- A JSON backup is readable and may contain financial and bank account information. The destination and any recipient you select can retain a copy. Restore may also restore optional feature settings; review them before using the app again.
+- Do not include transaction contents, notification samples, OCR images or tokens in diagnostic logs, issues or pull requests. See the [security threat model and acceptance evidence](docs/SECURITY_THREAT_MODEL.md) for current limits.
 
 ## Tech stack
 
@@ -104,7 +104,7 @@ com.notepay
 └── util/          shared helpers
 ```
 
-Flavor-specific code lives in `app/src/full/` (notification listener, capture settings) and `app/src/play/` (watchdog-only build). Unit tests are under `app/src/test/`, flavor tests under `app/src/testFull/`, and instrumentation tests under `app/src/androidTest/`.
+Flavor-specific code lives in `app/src/full/` (notification listener, capture settings) and `app/src/play/` (no bank notification listener). Unit tests are under `app/src/test/`, flavor tests under `app/src/testFull/`, and instrumentation tests under `app/src/androidTest/`.
 
 ## Getting started
 
@@ -173,6 +173,7 @@ Unit tests run on the JVM with Robolectric, MockK, Turbine and Truth. Cover mone
 | [docs/DEBT_MANAGEMENT.md](docs/DEBT_MANAGEMENT.md) | Debt schemas, use cases and repayment flows |
 | [docs/BANK_NOTIFICATION_GUIDE.md](docs/BANK_NOTIFICATION_GUIDE.md) | Notification capture flow and adding a new bank parser |
 | [docs/BACKUP_RESTORE.md](docs/BACKUP_RESTORE.md) | Backup file format and restore behaviour |
+| [docs/SECURITY_THREAT_MODEL.md](docs/SECURITY_THREAT_MODEL.md) | Data flows, MASVS controls, and limits of current verification |
 | [docs/VIETQR_FULLSCREEN_FLOW.md](docs/VIETQR_FULLSCREEN_FLOW.md) | QR presentation and bill-split flow |
 | [docs/TABLET_ADAPTIVE_PLAN.md](docs/TABLET_ADAPTIVE_PLAN.md) | Adaptive layout strategy for tablets and foldables |
 | [docs/THIRD_PARTY_ASSETS.md](docs/THIRD_PARTY_ASSETS.md) | Bundled asset provenance and trademark notes |
