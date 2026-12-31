@@ -16,6 +16,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.cancelAndJoin
+import org.junit.Rule
+import org.junit.rules.TemporaryFolder
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.test.runTest
@@ -193,6 +196,160 @@ class AiSettingsDataStoreTest {
         first.join()
         second.join()
         assertThat(orderedStore.geminiApiKey.first()).isEqualTo("AIzaSecond")
+    }
+
+    @get:Rule
+    val temporaryFolder = TemporaryFolder()
+
+    @Test
+    fun `receipt pilot needs two local choices and debug kill can only deny`() = runTest {
+        dataStore = AiSettingsDataStore(cipher, rawStore, smartReceiptFallbackAllowed = true)
+        assertThat(dataStore.cloudAiEnabled.first()).isFalse()
+        assertThat(dataStore.smartReceiptConsentRevision.first()).isNull()
+
+        dataStore.setSmartReceiptAiEnabled(true)
+        assertThat(dataStore.smartReceiptConsentRevision.first()).isNull()
+        dataStore.setCloudAiEnabled(true)
+        val subscribedRevision = dataStore.smartReceiptConsentRevision.first()
+        assertThat(subscribedRevision).isNotNull()
+
+        val qaDisabled = AiSettingsDataStore(cipher, rawStore, smartReceiptFallbackAllowed = false)
+        assertThat(qaDisabled.smartReceiptConsentRevision.first()).isNull()
+        assertThat(qaDisabled.cloudAiEnabled.first()).isTrue()
+        assertThat(qaDisabled.smartReceiptAiEnabled.first()).isTrue()
+
+        dataStore.setCloudAiEnabled(false)
+        assertThat(dataStore.smartReceiptConsentRevision.first()).isNull()
+        dataStore.setCloudAiEnabled(true)
+        assertThat(dataStore.smartReceiptConsentRevision.first()).isNotEqualTo(subscribedRevision)
+    }
+
+    @Test
+    fun `general cloud consent is default off and cannot revive a request across regrant or key rotation`() = runTest {
+        assertThat(dataStore.cloudAiConsentRevision.first()).isNull()
+        dataStore.setGeminiApiKey("synthetic-first")
+        assertThat(dataStore.cloudAiConsentRevision.first()).isNull()
+        dataStore.setCloudAiEnabled(true)
+        val first = checkNotNull(dataStore.cloudAiConsentRevision.first())
+        dataStore.setCloudAiEnabled(false)
+        assertThat(dataStore.cloudAiConsentRevision.first()).isNull()
+        dataStore.setCloudAiEnabled(true)
+        val renewed = checkNotNull(dataStore.cloudAiConsentRevision.first())
+        assertThat(renewed).isGreaterThan(first)
+        dataStore.setGeminiApiKey("synthetic-second")
+        assertThat(checkNotNull(dataStore.cloudAiConsentRevision.first())).isGreaterThan(renewed)
+        dataStore.setGeminiApiKey(null)
+        assertThat(dataStore.geminiApiKey.first()).isNull()
+    }
+
+    @Test
+    fun `legacy true flags and key changes require separate explicit local confirmations across restart`() = runTest {
+        val file = temporaryFolder.newFile("legacy-opt-in.preferences_pb")
+        val jobs = List(3) { SupervisorJob() }
+        try {
+            fun open(index: Int) = PreferenceDataStoreFactory.create(
+                scope = CoroutineScope(jobs[index] + Dispatchers.IO),
+                produceFile = { file },
+            )
+            val legacy = open(0)
+            // This is exactly the shape old import code could write; provenance is unknown.
+            legacy.edit {
+                it[AiSettingsDataStore.KEY_CLOUD_AI_ENABLED] = true
+                it[AiSettingsDataStore.KEY_SMART_RECEIPT_AI_ENABLED] = true
+                it[AiSettingsDataStore.KEY_GEMINI_API_KEY] = cipher.encrypt("synthetic-existing-key")
+            }
+            val before = AiSettingsDataStore(cipher, legacy, smartReceiptFallbackAllowed = true)
+            assertThat(before.cloudAiEnabled.first()).isFalse()
+            assertThat(before.smartReceiptAiEnabled.first()).isFalse()
+            assertThat(before.cloudAiConsentRevision.first()).isNull()
+            assertThat(before.smartReceiptConsentRevision.first()).isNull()
+            assertThat(before.geminiApiKey.first()).isEqualTo("synthetic-existing-key")
+            before.setGeminiApiKey("synthetic-rotated-key")
+            before.setCloudModelName("gemini-3.8-flash")
+            assertThat(before.cloudAiConsentRevision.first()).isNull()
+            assertThat(before.smartReceiptConsentRevision.first()).isNull()
+            assertThat(legacy.data.first()[AiSettingsDataStore.KEY_CLOUD_AI_ENABLED]).isTrue()
+            assertThat(legacy.data.first()[AiSettingsDataStore.KEY_SMART_RECEIPT_AI_ENABLED]).isTrue()
+
+            // Confirming receipt alone must not validate the legacy Cloud Ai true flag.
+            before.setSmartReceiptAiEnabled(true)
+            assertThat(before.smartReceiptAiEnabled.first()).isTrue()
+            assertThat(before.cloudAiEnabled.first()).isFalse()
+            assertThat(before.smartReceiptConsentRevision.first()).isNull()
+            jobs[0].cancelAndJoin()
+
+            val reopened = AiSettingsDataStore(cipher, open(1), smartReceiptFallbackAllowed = true)
+            assertThat(reopened.geminiApiKey.first()).isEqualTo("synthetic-rotated-key")
+            assertThat(reopened.cloudModelName.first()).isEqualTo("gemini-3.8-flash")
+            assertThat(reopened.cloudAiEnabled.first()).isFalse()
+            assertThat(reopened.smartReceiptAiEnabled.first()).isTrue()
+            reopened.setCloudAiEnabled(true)
+            val granted = checkNotNull(reopened.smartReceiptConsentRevision.first())
+            jobs[1].cancelAndJoin()
+
+            val restarted = AiSettingsDataStore(cipher, open(2), smartReceiptFallbackAllowed = true)
+            assertThat(restarted.cloudAiEnabled.first()).isTrue()
+            assertThat(restarted.smartReceiptAiEnabled.first()).isTrue()
+            assertThat(restarted.smartReceiptConsentRevision.first()).isEqualTo(granted)
+            restarted.setCloudAiEnabled(false)
+            assertThat(restarted.cloudAiConsentRevision.first()).isNull()
+            assertThat(restarted.smartReceiptConsentRevision.first()).isNull()
+            restarted.setCloudAiEnabled(true)
+            assertThat(checkNotNull(restarted.smartReceiptConsentRevision.first())).isGreaterThan(granted)
+        } finally {
+            jobs.forEach { it.cancelAndJoin() }
+        }
+    }
+
+    @Test
+    fun `confirming cloud alone does not validate an unversioned legacy receipt flag`() = runTest {
+        rawStore.edit {
+            it[AiSettingsDataStore.KEY_CLOUD_AI_ENABLED] = true
+            it[AiSettingsDataStore.KEY_SMART_RECEIPT_AI_ENABLED] = true
+        }
+        dataStore = AiSettingsDataStore(cipher, rawStore, smartReceiptFallbackAllowed = true)
+        dataStore.setCloudAiEnabled(true)
+        assertThat(dataStore.cloudAiEnabled.first()).isTrue()
+        assertThat(dataStore.cloudAiConsentRevision.first()).isNotNull()
+        assertThat(dataStore.smartReceiptAiEnabled.first()).isFalse()
+        assertThat(dataStore.smartReceiptConsentRevision.first()).isNull()
+        dataStore.setGeminiApiKey("synthetic-key")
+        assertThat(dataStore.smartReceiptConsentRevision.first()).isNull()
+        dataStore.setSmartReceiptAiEnabled(true)
+        assertThat(dataStore.smartReceiptConsentRevision.first()).isNotNull()
+    }
+
+    @Test
+    fun `receipt consent changes persist across reopening the same settings file`() = runTest {
+        val file = temporaryFolder.newFile("receipt.preferences_pb")
+        val initialJob = SupervisorJob()
+        val restartJob = SupervisorJob()
+        try {
+            val initial = PreferenceDataStoreFactory.create(
+                scope = CoroutineScope(initialJob + Dispatchers.IO),
+                produceFile = { file },
+            )
+            val installed = AiSettingsDataStore(cipher, initial, smartReceiptFallbackAllowed = true)
+            installed.setCloudAiEnabled(true)
+            installed.setSmartReceiptAiEnabled(true)
+            val granted = installed.smartReceiptConsentRevision.first()
+            assertThat(granted).isNotNull()
+            installed.setSmartReceiptAiEnabled(false)
+            initialJob.cancelAndJoin()
+
+            val reopened = PreferenceDataStoreFactory.create(
+                scope = CoroutineScope(restartJob + Dispatchers.IO),
+                produceFile = { file },
+            )
+            val restarted = AiSettingsDataStore(cipher, reopened, smartReceiptFallbackAllowed = true)
+            assertThat(restarted.cloudAiEnabled.first()).isTrue()
+            assertThat(restarted.smartReceiptConsentRevision.first()).isNull()
+            restarted.setSmartReceiptAiEnabled(true)
+            assertThat(restarted.smartReceiptConsentRevision.first()).isNotEqualTo(granted)
+        } finally {
+            initialJob.cancelAndJoin()
+            restartJob.cancelAndJoin()
+        }
     }
 
     @Test

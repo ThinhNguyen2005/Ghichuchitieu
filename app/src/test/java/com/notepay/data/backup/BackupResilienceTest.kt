@@ -71,14 +71,12 @@ class BackupResilienceTest {
     private lateinit var budgetSettingsStore: BudgetSettingsStore
     private lateinit var advisorFeedbackStore: AdvisorFeedbackStore
     private lateinit var categoryLearningStore: CategoryLearningStoreImpl
-    private lateinit var autoCaptureBackupBridge: AutoCaptureBackupBridge
     private lateinit var preferencesStore: BackupPreferencesStore
     private lateinit var exporter: DataExporter
     private lateinit var importer: DataImporter
 
     private var currentMonthlyBudgetCents: Long = LIVE_BUDGET_CENTS
     private var currentAdvisorFeedbacks: Map<String, Int> = emptyMap()
-    private var currentAutoCapture: AutoCaptureBackupData? = null
 
     @Before
     fun setup() {
@@ -112,23 +110,12 @@ class BackupResilienceTest {
             }
         }
         categoryLearningStore = CategoryLearningStoreImpl(context)
-        autoCaptureBackupBridge = object : AutoCaptureBackupBridge(context) {
-            override suspend fun read(): AutoCaptureBackupData? = currentAutoCapture
-            override suspend fun restore(enabled: Boolean?, enabledPackages: Set<String>?) {
-                val prev = currentAutoCapture ?: AutoCaptureBackupData(false, emptySet())
-                currentAutoCapture = AutoCaptureBackupData(
-                    autoCaptureEnabled = enabled ?: prev.autoCaptureEnabled,
-                    enabledPackages = enabledPackages ?: prev.enabledPackages,
-                )
-            }
-        }
         preferencesStore = BackupPreferencesStore(
             appSettingsDataStore = appSettingsDataStore,
             budgetSettingsStore = budgetSettingsStore,
             aiSettingsDataStore = aiSettingsDataStore,
             advisorFeedbackStore = advisorFeedbackStore,
             categoryLearningStore = categoryLearningStore,
-            autoCaptureBackupBridge = autoCaptureBackupBridge,
             context = context,
         )
         openDatabaseAndBindHandlers()
