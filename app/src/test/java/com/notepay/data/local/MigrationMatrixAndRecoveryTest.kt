@@ -126,6 +126,38 @@ class MigrationMatrixAndRecoveryTest {
     }
 
     @Test
+    fun migrationV10_ambiguousLinkedDuplicateAbortsWithoutDeletingEitherRow() {
+        val context = RuntimeEnvironment.getApplication()
+        val dbName = "migration_v10_ambiguous_link.db"
+        try {
+            helper.createDatabase(dbName, 10).use { db ->
+                seedV10DedupFixture(db)
+                // The remote-id pass first relinks bill split 5 to 11. Failure in the
+                // later operation-id pass must undo that earlier work as well.
+                db.execSQL("UPDATE transactions SET amount_cents = 23000 WHERE id = 20")
+                db.beginTransaction()
+                try {
+                    assertFailsWith<IllegalStateException> {
+                        NotePayDatabase.MIGRATION_10_11.migrate(db)
+                    }
+                } finally {
+                    db.endTransaction()
+                }
+                db.query("SELECT id FROM transactions WHERE id IN (10, 11, 20, 21) ORDER BY id").use { cursor ->
+                    assertThat(cursor.count).isEqualTo(4)
+                }
+                db.query("SELECT transaction_id FROM bill_splits WHERE id = 5").use { cursor ->
+                    assertThat(cursor.moveToFirst()).isTrue()
+                    assertThat(cursor.getLong(0)).isEqualTo(10L)
+                }
+                assertSqliteIntegrityAndForeignKeys(db, "ambiguous duplicate rollback")
+            }
+        } finally {
+            context.deleteDatabase(dbName)
+        }
+    }
+
+    @Test
     fun migrationFromV11ToV12_preservesFullDatasetAndHotQueryIndicesAcrossReopen() = runTest {
         val context = RuntimeEnvironment.getApplication()
         val dbName = "migration_v11_to_12_indices_reopen.db"
@@ -702,10 +734,10 @@ class MigrationMatrixAndRecoveryTest {
         insertWalletFixture(db, 10, WALLET_SECONDARY_ID, "Synthetic Shared", 1_000_000L, "bank", "secondary", false, 1_100L)
 
         listOf(
-            TxFixture(10L, 10_000L, "EXPENSE", "FOOD", "Old dup remote", 1_000L, 1L, remoteId = "dup-rem", operationId = "op-10", syncStatus = "SYNCED"),
+            TxFixture(10L, 12_000L, "EXPENSE", "FOOD", "New dup remote", 1_100L, 1L, remoteId = "dup-rem", operationId = "op-11", syncStatus = "SYNCED"),
             TxFixture(11L, 12_000L, "EXPENSE", "FOOD", "New dup remote", 1_100L, 1L, remoteId = "dup-rem", operationId = "op-11", syncStatus = "SYNCED"),
-            TxFixture(20L, 20_000L, "EXPENSE", "FOOD", "Old dup op", 2_000L, 1L, remoteId = "rem-20", operationId = "dup-op", syncStatus = "PENDING"),
-            TxFixture(21L, 22_000L, "EXPENSE", "FOOD", "New dup op", 2_100L, 1L, remoteId = "rem-21", operationId = "dup-op", syncStatus = "PENDING"),
+            TxFixture(20L, 22_000L, "EXPENSE", "FOOD", "New dup op", 2_100L, WALLET_SECONDARY_ID, operationId = "dup-op", syncStatus = "PENDING"),
+            TxFixture(21L, 22_000L, "EXPENSE", "FOOD", "New dup op", 2_100L, WALLET_SECONDARY_ID, operationId = "dup-op", syncStatus = "PENDING"),
             TxFixture(30L, 30_000L, "EXPENSE", "FOOD", "Local 1", 3_000L, 1L),
             TxFixture(31L, 31_000L, "EXPENSE", "FOOD", "Local 2", 3_100L, 1L),
             TxFixture(40L, 40_000L, "EXPENSE", "FOOD", "Soft deleted", 4_000L, 2L, remoteId = "rem-40", operationId = "op-40", syncStatus = "PENDING", deletedAt = 4_500L),
@@ -716,7 +748,7 @@ class MigrationMatrixAndRecoveryTest {
             SQLiteDatabase.CONFLICT_ABORT,
             ContentValues().apply {
                 put("id", 5L)
-                put("transaction_id", 11L)
+                put("transaction_id", 10L)
                 put("debtor_name", "Synthetic User A")
                 put("amount_cents", 6_000L)
                 put("is_paid", 0)
@@ -724,7 +756,24 @@ class MigrationMatrixAndRecoveryTest {
                 put("created_at", 1_200L)
             },
         )
-        insertOutboxRow(db, "op-dedup-keep", "21", SyncOutboxEntity.ACTION_UPSERT, SyncOutboxEntity.STATUS_PENDING, 1, "retrying", 2_200L)
+        db.execSQL(
+            "INSERT INTO debts (id, person_name, type, original_amount_cents, created_at, note, is_settled) VALUES (5, 'Synthetic debt', 'BORROW', 22000, 1000, '', 0)",
+        )
+        db.execSQL(
+            "INSERT INTO debt_payments (id, debt_id, amount_cents, wallet_id, paid_at, note, transaction_id) VALUES (5, 5, 22000, 2, 2100, '', 20)",
+        )
+        insertOutboxRow(db, "dup-op", "20", SyncOutboxEntity.ACTION_UPSERT, SyncOutboxEntity.STATUS_PENDING, 1, "retrying", 2_200L)
+        val payload = org.json.JSONObject()
+            .put("localTransactionId", 20L)
+            .put("operationId", "dup-op")
+            .put("walletRemoteId", REMOTE_WALLET_ID)
+            .put("type", "EXPENSE")
+            .put("amountMinor", 22_000L)
+            .put("categoryId", "FOOD")
+            .put("note", "New dup op")
+            .put("occurredAtEpochMs", 2_100L)
+            .put("updatedAtEpochMs", 2_100L)
+        db.execSQL("UPDATE sync_outbox SET payload_json = ? WHERE operation_id = 'dup-op'", arrayOf(payload.toString()))
     }
 
     private suspend fun assertV10DedupSnapshot(db: NotePayDatabase) {
@@ -734,10 +783,17 @@ class MigrationMatrixAndRecoveryTest {
         assertThat(db.transactionDao().getById(20L)).isNull()
         assertThat(db.transactionDao().getById(40L)?.deletedAtEpochMs).isEqualTo(4_500L)
         assertThat(db.billSplitDao().getByMemoCode("SYNTH-DEDUP")?.transactionId).isEqualTo(11L)
-        val outbox = db.syncOutboxDao().getByOperationId("op-dedup-keep")
-        assertThat(outbox?.status).isEqualTo(SyncOutboxEntity.STATUS_PENDING)
-        assertThat(outbox?.retryCount).isEqualTo(1)
-        assertThat(outbox?.lastError).isEqualTo("retrying")
+        assertThat(db.debtDao().getAllPayments().single().transactionId).isEqualTo(21L)
+        val outbox = checkNotNull(db.syncOutboxDao().getByOperationId("dup-op"))
+        assertThat(outbox.entityId).isEqualTo("21")
+        val payload = org.json.JSONObject(outbox.payloadJson)
+        assertThat(payload.getLong("localTransactionId")).isEqualTo(21L)
+        assertThat(payload.getString("operationId")).isEqualTo("dup-op")
+        assertThat(payload.getLong("amountMinor")).isEqualTo(22_000L)
+        assertThat(payload.getLong("updatedAtEpochMs")).isEqualTo(2_100L)
+        assertThat(outbox.status).isEqualTo(SyncOutboxEntity.STATUS_PENDING)
+        assertThat(outbox.retryCount).isEqualTo(1)
+        assertThat(outbox.lastError).isEqualTo("retrying")
     }
 
     private fun assertUniqueSyncKeyConstraints(db: SupportSQLiteDatabase) {
