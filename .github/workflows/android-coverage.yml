@@ -73,11 +73,22 @@ jobs:
           mkdir -p "$directory"
           temporary="$(mktemp "$directory/.android-all.XXXXXX")"
           trap 'rm -f "$temporary"' EXIT
-          curl --fail --silent --show-error --proto '=https' --retry 4 --retry-max-time 180 \
-            --connect-timeout 15 --max-time 120 --output "$temporary" \
-            "https://repo.maven.apache.org/maven2/$coordinate/$filename"
-          verify "$temporary"
-          mv -- "$temporary" "$jar"
+          # Both are official Maven Central hostnames. Never use a mismatched response.
+          for host in repo.maven.apache.org repo1.maven.org; do
+            if curl --fail --silent --show-error --proto '=https' --retry 2 --retry-max-time 90 \
+                --connect-timeout 15 --max-time 90 --output "$temporary" \
+                --write-out "%{http_code} · %{size_download} bytes · $host\n" \
+                "https://$host/maven2/$coordinate/$filename"; then
+              if verify "$temporary"; then
+                mv -- "$temporary" "$jar"
+                exit 0
+              fi
+              echo "Actual SHA-512 received from $host:"
+              sha512sum "$temporary"
+            fi
+          done
+          echo "No official Maven Central endpoint returned the pinned Robolectric SDK." >&2
+          exit 1
 
       - name: Execute Full and Play unit tests with JaCoCo
         run: |
