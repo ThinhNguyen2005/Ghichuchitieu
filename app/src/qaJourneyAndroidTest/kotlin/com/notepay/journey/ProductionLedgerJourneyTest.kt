@@ -289,16 +289,26 @@ class ProductionLedgerJourneyTest {
     private fun actualImeShown(): Boolean {
         // This is the explicit isolated offline emulator only. Read exactly
         // the platform IME visibility flag; never log or save the system dump.
-        val flag = Regex("""\bmInputShown\s*=\s*(true|false)\b""")
+        val flag = Regex("""mInputShown\s*=\s*(true|false)""")
         val states = mutableSetOf<Boolean>()
-        val descriptor = instrumentation.uiAutomation.executeShellCommand("dumpsys -t 3 input_method")
+        var finished = false
+        val descriptor = instrumentation.uiAutomation.executeShellCommand(
+            "set -o pipefail; dumpsys -t 3 input_method 2>/dev/null | " +
+                "grep -owE 'mInputShown[[:space:]]*=[[:space:]]*(true|false)' && printf '%s\\n' IME_QUERY_OK",
+        )
         ParcelFileDescriptor.AutoCloseInputStream(descriptor).bufferedReader().useLines { lines ->
             lines.forEachIndexed { index, line ->
-                check(index < 2_048 && line.length <= 8_192) { "IME state dump exceeded diagnostic bound" }
-                flag.findAll(line).forEach { match -> states.add(match.groupValues[1] == "true") }
+                check(index < 16 && line.length <= 64) { "Filtered IME state exceeded diagnostic bound" }
+                check(!finished) { "Unexpected data after IME query completion" }
+                if (line == "IME_QUERY_OK") {
+                    finished = true
+                } else {
+                    val match = checkNotNull(flag.matchEntire(line.trim())) { "Unexpected filtered IME state" }
+                    states.add(match.groupValues[1] == "true")
+                }
             }
         }
-        check(states.size == 1) { "Actual IME visibility flag was missing or ambiguous" }
+        check(finished && states.size == 1) { "Actual IME visibility flag was missing or ambiguous" }
         return states.single()
     }
 
