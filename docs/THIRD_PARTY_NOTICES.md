@@ -29,7 +29,7 @@ Tài liệu này ghi nhận kết quả rà soát nguồn gốc mã nguồn, m�
 4. **Hai font TTF được đóng gói trong `app/src/main/res/font/`:**
    - [`inter_variable.ttf`](../app/src/main/res/font/inter_variable.ttf), Git blob `4ab79e0102bbe0ffa1ed879b13e52ac8c6487833`: name table ghi Inter Variable 4.001, `git-9221beed3` và SIL OFL 1.1. Tham chiếu [Inter OFL upstream](https://github.com/rsms/inter/blob/master/LICENSE.txt).
    - [`fraunces_variable.ttf`](../app/src/main/res/font/fraunces_variable.ttf), Git blob `acd422aa4a6c4dc97bf66217e85d61c498e4c386`: name table ghi Fraunces SemiBold 1.000, `b76b70a41` và URL OFL. Tham chiếu [Fraunces OFL upstream](https://github.com/undercasetype/Fraunces/blob/master/OFL.txt).
-   - Hai blob không trùng các tệp TTF hiện tại trong Google Fonts; chưa xác nhận bản phân phối upstream byte-identical. Chốt nguồn chính xác và giữ bản quyền/giấy phép của tệp thực sự phân phối; kiểm tra riêng trong artifact.
+   - Cập nhật: Inter trùng từng byte với `InterVariable.ttf` trong [Inter v4.1 chính thức](https://github.com/rsms/inter/releases/tag/v4.1); [bản OFL nguyên văn từ archive](licenses/Inter-v4.1-OFL.txt) được lưu làm bằng chứng nguồn, chưa đóng gói app. Fraunces thực tế là font tĩnh SemiBold (weight 600, không có `fvar`), chưa tìm được tệp upstream trùng từng byte. Xem [đối chiếu bổ sung và hash](PROVENANCE_FOLLOWUP_97.md). Vẫn kiểm tra giấy phép/thông báo trong artifact thật.
 
 ---
 
@@ -142,12 +142,20 @@ Rà soát toàn bộ [`gradle/libs.versions.toml`](../gradle/libs.versions.toml)
 - [x] Bỏ bốn primitive được nêu ở mục (c) khỏi candidate #80 `65e6553`; giữ đối chiếu lịch sử. Việc này không thay thế nghiệm thu chức năng và không đóng các gap phân phối khác.
 - [ ] Xem xét cung cấp màn hình "Giấy phép mã nguồn mở" hoặc đóng gói `THIRD_PARTY_NOTICES.md` vào release do `app/build.gradle.kts` loại bỏ `META-INF/LICENSE*` và `META-INF/NOTICE*`.
 - [ ] Hoàn tất kiểm tra dependency gián tiếp (transitive dependencies) bằng công cụ Gradle license report trên CI có truy cập Maven Central đầy đủ.
-- [ ] Xử lý quyền sử dụng 42 logo ngân hàng PNG theo [THIRD_PARTY_ASSETS.md](THIRD_PARTY_ASSETS.md) và xác minh nguồn/bản quyền/thông báo của hai font với artifact thực tế.
+- [ ] Xử lý quyền sử dụng 42 logo ngân hàng PNG, hình Google G và wordmark/emblem VietQR/NAPAS do app vẽ theo [THIRD_PARTY_ASSETS.md](THIRD_PARTY_ASSETS.md); đã xác minh đúng nguồn Inter v4.1, còn Fraunces và phân phối NOTICE trong artifact thực tế.
 - [ ] Xác minh lại nguồn gốc ý tưởng ForumFlash nếu nhóm có liên kết/tài liệu nội bộ (hiện trạng: **`Chưa xác minh`**).
 
 ---
+
+## Cập nhật đối chiếu nguồn và artifact
+
+Xem [PROVENANCE_FOLLOWUP_97.md](PROVENANCE_FOLLOWUP_97.md) để biết exact main/candidate, font Inter khớp byte, các binary Maven/POM thực tế và NOTICE còn thiếu. Không coi kiểm kê một phần là toàn bộ dependency graph hoặc giấy phép phân phối.
 
 ## Bằng chứng kiểm tra chưa chạy
 
 - Không chạy Gradle build / Detekt / Unit Test cục bộ vì đây là thay đổi tài liệu thuần túy (`docs/THIRD_PARTY_NOTICES.md`) và không chỉnh sửa mã Kotlin/Gradle/XML; đồng thời Maven Central trên môi trường audit trả `HTTP 429` nên chưa sinh báo cáo transitive dependency graph tự động.
 - Workflow `.github/workflows/android.yml` có cấu hình `paths-ignore` cho `docs/**` và `**.md`, nên các job Android CI sẽ được bỏ qua tự động cho PR chỉ chứa tài liệu.
+
+### Current exact package inventory (distribution HOLD)
+
+See [the current provenance follow-up](PROVENANCE_FOLLOWUP_97.md#current-main-and-actual-package-inventory-plan-distribution-hold). This CI inventory records exact graph and actual unsigned package metadata, not legal clearance. Source notice documents and the Inter OFL reference in this repository do not by themselves establish an accessible notice in the distributed APK/AAB.

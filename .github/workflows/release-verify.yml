@@ -61,9 +61,11 @@ jobs:
           '
           fi
 
-      - name: Run Security Auditor Self-Tests
+      - name: Run Security and Provenance Inventory Self-Tests
         shell: bash
-        run: python3 -m unittest discover -s scripts -p 'test_verify_release_security.py' -v
+        run: |
+          python3 -m unittest discover -s scripts -p 'test_verify_release_security.py' -v
+          python3 -m unittest discover -s scripts -p 'test_inventory_release_provenance.py' -v
 
       - name: Run Static Release & Security Audit
         shell: bash
@@ -139,7 +141,12 @@ jobs:
               exit 1
             fi
           done
-          ./gradlew :app:assembleFullRelease :app:assemblePlayRelease :app:bundlePlayRelease --stacktrace
+          # Resolve the existing release graph task in the same invocation/configuration as R8.
+          ./gradlew --no-configuration-cache \
+            --init-script .github/qa/notepay-dependency-graph.init.gradle \
+            "-Dnotepay.graph.output=$RUNNER_TEMP/notepay-release-provenance-graph.json" \
+            :app:assembleFullRelease :app:assemblePlayRelease :app:bundlePlayRelease \
+            :app:notePaySupplyChainGraph --stacktrace
 
       - name: Verify Unsigned Artifacts, R8 Mappings, Sizes & Security Hygiene
         shell: bash
@@ -220,11 +227,25 @@ jobs:
           reject "AAB package or version mismatch" "${gate[@]}" aab "$aab" "${bundle_args[@]}" --package com.fixture.wrong
           echo "PASS: signed APK v2/v3, signed AAB, invalid AAB, wrong identity rejected" | tee -a release-artifact-report.md >> "$GITHUB_STEP_SUMMARY"
 
+          # Inventory the original verified unsigned bytes, never the negative-control copies.
+          python3 scripts/inventory_release_provenance.py \
+            --root "$GITHUB_WORKSPACE" --git-sha "$(git rev-parse HEAD)" \
+            --graph "$RUNNER_TEMP/notepay-release-provenance-graph.json" \
+            --compiled-report release-artifact-report.md \
+            --full-apk "$full_apk" --play-apk "$play_apk" --play-aab "$aab" \
+            --aapt "$aapt_path" --bundletool "$bundletool" \
+            --output "$temp/release-provenance-report.json" --summary "$temp/release-provenance-summary.md"
+          cp "$temp/release-provenance-report.json" "$temp/release-provenance-summary.md" .
+          cat release-provenance-summary.md >> "$GITHUB_STEP_SUMMARY"
+
       - name: Upload Sanitized Artifact Verification Report (No APKs or Mappings)
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release-artifact-verification-report
-          path: release-artifact-report.md
+          path: |
+            release-artifact-report.md
+            release-provenance-report.json
+            release-provenance-summary.md
           if-no-files-found: warn
           retention-days: 14
