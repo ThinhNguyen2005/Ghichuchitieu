@@ -6,6 +6,7 @@ on:
     paths:
       - '.github/workflows/gradle-cache-pilot.yml'
       - '.github/qa/notepay-gradle-cache.py'
+      - '.github/qa/NotePayApkCertificate.java'
       - '.github/qa/test_notepay_gradle_cache.py'
   workflow_dispatch:
 

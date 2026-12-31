@@ -27,7 +27,6 @@ ENTITY = "app/src/main/java/com/notepay/data/local/entity/TransactionEntity.kt"
 DATABASE = "app/src/main/java/com/notepay/data/local/NotePayDatabase.kt"
 SCHEMAS = "app/schemas/com.notepay.data.local.NotePayDatabase"
 TASK = re.compile(r"^> Task (:\S+)(?:[ \t]+(\S+))?$", re.MULTILINE)
-SIG = re.compile(r"^Signer #1 certificate SHA-256 digest: ([a-fA-F\d]{64})\s*$", re.MULTILINE)
 SIGNATURE_METADATA = re.compile(r"META-INF/(?:MANIFEST\.MF|[^/]+\.(?:SF|RSA|DSA|EC))$", re.I)
 
 
@@ -131,6 +130,10 @@ class Bench:
         for key in ("HOME", "ANDROID_USER_HOME", "GRADLE_USER_HOME"):
             Path(self.env[key]).mkdir()
         self.apksigner = sdk_tool(sdk, "apksigner")
+        self.apksig_jar = Path(self.apksigner).parent / "lib/apksigner.jar"
+        self.signer_probe = self.repo / ".github/qa/NotePayApkCertificate.java"
+        if not self.apksig_jar.is_file():
+            raise ValueError("Official Android apksigner.jar not installed")
         self.aapt = sdk_tool(sdk, "aapt")
         self.info = {
             "commit": self.sha,
@@ -212,12 +215,16 @@ class Bench:
         expected_id = "com.notepay.full.debug" if flavor == "Full" else "com.notepay.debug"
         if not re.search(rf"^package: name='{re.escape(expected_id)}' ", id_info, re.M):
             raise ValueError(f"APK has the wrong application ID for {variant}")
-        cert_info = subprocess.check_output([self.apksigner, "verify", "--print-certs", str(apk)], env=self.env, text=True)
-        signature = SIG.search(cert_info)
-        if not signature:
+        # Build-tools 37 renamed CLI certificate labels (for example, V3.0 Signer).
+        # Use the very same official SDK verifier API and require one cryptographically verified signer.
+        signature = subprocess.check_output(
+            ["java", "--class-path", str(self.apksig_jar), str(self.signer_probe), str(apk)],
+            env=self.env, text=True,
+        ).strip()
+        if re.fullmatch(r"[a-f0-9]{64}", signature) is None:
             raise ValueError(f"{variant} APK has no verifiable debug certificate")
         record["apk_payload_sha256"] = payload_digest(apk)
-        record["debug_cert_sha256"] = signature[1].lower()
+        record["debug_cert_sha256"] = signature
         if self.cert is None:
             self.cert = record["debug_cert_sha256"]
         if scenario != "signing" and self.cert != record["debug_cert_sha256"]:
@@ -436,6 +443,8 @@ def main():
         except (ValueError, OSError, subprocess.CalledProcessError) as exc:
             bench.errors.append(str(exc))
         bench.report(args.out, repetitions, args.smoke)
+        for error in dict.fromkeys(bench.errors):
+            print(f"Pilot gate: {error}", flush=True)
         return bool(bench.errors)
 
 
