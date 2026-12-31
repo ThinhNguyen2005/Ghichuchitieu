@@ -25,10 +25,40 @@ jobs:
     name: Static Release & Security Audit
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      r8_required: ${{ steps.scope.outputs.r8_required }}
 
     steps:
       - name: Checkout Code
         uses: actions/checkout@v7
+
+        with:
+          fetch-depth: 0
+
+      - name: Classify R8 build scope
+        id: scope
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" != "pull_request" ]]; then
+            echo "r8_required=true" >> "$GITHUB_OUTPUT"
+          else
+            # Skip only documentation-only changes; all other changes are
+            # conservatively build-relevant. The static audit always runs.
+            git diff --name-only -z "$BASE_SHA" "$HEAD_SHA" | python3 -c '
+          import os, sys
+          paths = [p for p in sys.stdin.buffer.read().split(b"\0") if p]
+          docs_only = bool(paths) and all(
+              p.startswith(b"docs/") or (b"/" not in p and p.lower().endswith(b".md"))
+              for p in paths
+          )
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              out.write(f"r8_required={str(not docs_only).lower()}\n")
+          '
+          fi
 
       - name: Run Security Auditor Self-Tests
         shell: bash
@@ -60,6 +90,8 @@ jobs:
 
   unsigned-r8-build:
     name: Unsigned R8 Release Build (Full & Play)
+    needs: security-audit
+    if: needs.security-audit.outputs.r8_required == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
@@ -152,15 +184,21 @@ jobs:
           jarsigner -verify "$temp/signed.aab" >/dev/null
           printf 'not a bundle' > "$temp/invalid.aab"
           reject() {
-            if "$@"; then
+            expected="$1"
+            shift
+            if output="$("$@" 2>&1)"; then
               echo "ERROR: compiled gate unexpectedly accepted negative control"
               exit 1
             fi
+            if [[ "$output" != "FAIL: $expected" ]]; then
+              echo "ERROR: negative control failed for the wrong reason"
+              exit 1
+            fi
           }
-          reject "${gate[@]}" apk "$temp/signed.apk" "${apk_args[@]}" --package com.notepay --name 1.0 --play
-          reject "${gate[@]}" aab "$temp/signed.aab" "${bundle_args[@]}" --package com.notepay
-          reject "${gate[@]}" aab "$temp/invalid.aab" "${bundle_args[@]}" --package com.notepay
-          reject "${gate[@]}" aab "$aab" "${bundle_args[@]}" --package com.fixture.wrong
+          reject "APK signing block present" "${gate[@]}" apk "$temp/signed.apk" "${apk_args[@]}" --package com.notepay --name 1.0 --play
+          reject "JAR signature metadata present" "${gate[@]}" aab "$temp/signed.aab" "${bundle_args[@]}" --package com.notepay
+          reject "unable to inspect compiled artifact" "${gate[@]}" aab "$temp/invalid.aab" "${bundle_args[@]}" --package com.notepay
+          reject "AAB package or version mismatch" "${gate[@]}" aab "$aab" "${bundle_args[@]}" --package com.fixture.wrong
           echo "PASS: signed APK v2/v3, signed AAB, invalid AAB, wrong identity rejected" | tee -a release-artifact-report.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Sanitized Artifact Verification Report (No APKs or Mappings)
