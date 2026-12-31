@@ -870,12 +870,12 @@ class ProductionLedgerJourneyTest {
             beforeExpand = reconciliationUiEvidence(candidate)
             val visibleExpand = displayedIndices(expand)
             if (visibleExpand.isNotEmpty()) {
-                assertEquals("One actual visible partially expanded sheet handle", 1, visibleExpand.size)
+                assertEquals("One actual visible Expand sheet handle", 1, visibleExpand.size)
                 val handle = awaitDisplayed(expand)
                 val bounds = handle.getUnclippedBoundsInRoot()
-                // Expand semantics can remain visible even with the handle
-                // already at the status bar. Drag only if the measured
-                // viewport has physical room; otherwise prove usable height.
+                // Expand semantics can remain visible when the sheet already
+                // occupies most of the window. Drag only if there is actual
+                // physical room; otherwise prove contiguous usable height.
                 if (bounds.top >= 180.dp) {
                     val dragPx = with(compose.density) { 180.dp.toPx() }
                     handle.performTouchInput {
@@ -893,8 +893,8 @@ class ProductionLedgerJourneyTest {
                 } else {
                     val viewport = awaitDisplayed(sheetScroll).getUnclippedBoundsInRoot()
                     assertTrue(
-                        "Near-top handle must have an actual usable sheet viewport: $bounds / $viewport",
-                        bounds.top <= 32.dp && viewport.top <= bounds.bottom + 8.dp &&
+                        "Handle without drag room must have an actual usable sheet viewport: $bounds / $viewport",
+                        viewport.top >= bounds.bottom - 2.dp && viewport.top <= bounds.bottom + 8.dp &&
                             viewport.bottom - viewport.top >= 400.dp,
                     )
                 }
