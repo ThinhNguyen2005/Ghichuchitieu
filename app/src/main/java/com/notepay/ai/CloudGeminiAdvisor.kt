@@ -183,9 +183,25 @@ class CloudGeminiAdvisor internal constructor(
         throw IllegalStateException(sanitizeAiErrorMessage(lastException))
     }
 
-    suspend fun extractReceiptInfo(ocrText: String): SmartReceiptExtractionResult? = withContext(ioDispatcher) {
+    /** Capture once before the scan starts; a later opt-in cannot authorize existing receipt data. */
+    internal suspend fun captureReceiptConsentRevision(): Long? = withContext(ioDispatcher) {
         if (isOfflineFlavor) return@withContext null
-        val consentRevision = aiSettings.smartReceiptConsentRevision.first() ?: return@withContext null
+        try {
+            aiSettings.smartReceiptConsentRevision.first()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Consent storage failure must deny cloud fallback without preventing local QR/OCR.
+            null
+        }
+    }
+
+    internal suspend fun extractReceiptInfo(
+        ocrText: String,
+        consentRevision: Long?,
+    ): SmartReceiptExtractionResult? = withContext(ioDispatcher) {
+        if (isOfflineFlavor || consentRevision == null) return@withContext null
+        if (aiSettings.smartReceiptConsentRevision.first() != consentRevision) return@withContext null
         val apiKey = aiSettings.geminiApiKey.first()?.takeIf { it.isNotBlank() } ?: return@withContext null
         val redactedOcr = ReceiptOcrPiiRedactor.redact(ocrText)
             .let { RECEIPT_TAG_REGEX.replace(it, "") }

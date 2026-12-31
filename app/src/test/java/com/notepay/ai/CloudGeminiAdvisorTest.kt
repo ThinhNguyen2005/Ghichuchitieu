@@ -76,8 +76,10 @@ class CloudGeminiAdvisorTest {
         every { aiSettings.geminiApiKey } returns flowOf(null)
 
         val advisor = createAdvisor()
-        assertThat(advisor.extractReceiptInfo("Synthetic receipt")).isNull()
-        verify { restClient wasNot Called }
+        assertThat(advisor.extractReceiptInfo("Synthetic receipt", 3L)).isNull()
+        verify(exactly = 0) {
+            restClient.generateContent(any(), any(), any(), any(), any(), any(), any(), any())
+        }
     }
 
     @Test
@@ -111,7 +113,7 @@ class CloudGeminiAdvisorTest {
                 Circle K - Mua nuoc
             """.trimIndent()
 
-            val result = createAdvisor().extractReceiptInfo(rawOcr)
+            val result = createAdvisor().extractReceiptInfo(rawOcr, 3L)
 
             assertThat(result).isNotNull()
             assertThat(result?.amountInCents).isEqualTo(5_000_000L)
@@ -138,10 +140,14 @@ class CloudGeminiAdvisorTest {
     fun `missing consent or offline flavor never accesses receipt key or transport`() = runTest(testDispatcher) {
         every { aiSettings.smartReceiptConsentRevision } returns flowOf(null)
 
-        assertThat(createAdvisor().extractReceiptInfo("Synthetic receipt")).isNull()
-        assertThat(createAdvisor(isOffline = true).extractReceiptInfo("Synthetic receipt")).isNull()
+        assertThat(createAdvisor().captureReceiptConsentRevision()).isNull()
+        assertThat(createAdvisor().extractReceiptInfo("Synthetic receipt", null)).isNull()
+        assertThat(createAdvisor().extractReceiptInfo("Synthetic receipt", 3L)).isNull()
+        assertThat(createAdvisor(isOffline = true).extractReceiptInfo("Synthetic receipt", 3L)).isNull()
         verify(exactly = 0) { aiSettings.geminiApiKey }
-        verify { restClient wasNot Called }
+        verify(exactly = 0) {
+            restClient.generateContent(any(), any(), any(), any(), any(), any(), any(), any())
+        }
     }
 
     @Test
@@ -155,7 +161,7 @@ class CloudGeminiAdvisorTest {
             """{"amount":12345}"""
         }
 
-        assertThat(createAdvisor().extractReceiptInfo("Synthetic receipt")).isNull()
+        assertThat(createAdvisor().extractReceiptInfo("Synthetic receipt", 3L)).isNull()
         verify(exactly = 1) {
             restClient.generateContent(any(), any(), any(), any(), any(), any(), any(), any())
         }
@@ -171,7 +177,7 @@ class CloudGeminiAdvisorTest {
             throw IOException("Synthetic offline")
         }
 
-        assertThat(createAdvisor().extractReceiptInfo("Synthetic receipt")).isNull()
+        assertThat(createAdvisor().extractReceiptInfo("Synthetic receipt", 3L)).isNull()
         verify(exactly = 1) {
             restClient.generateContent(any(), any(), any(), any(), any(), any(), any(), any())
         }
@@ -184,7 +190,7 @@ class CloudGeminiAdvisorTest {
             restClient.generateContent(any(), any(), any(), any(), any(), any(), any(), any())
         } throws IOException("Synthetic offline")
 
-        assertThat(createAdvisor().extractReceiptInfo("Synthetic receipt")).isNull()
+        assertThat(createAdvisor().extractReceiptInfo("Synthetic receipt", 3L)).isNull()
         verify(exactly = AiSettingsDataStore.AVAILABLE_MODELS.distinct().size) {
             restClient.generateContent(any(), any(), any(), any(), any(), any(), any(), any())
         }
