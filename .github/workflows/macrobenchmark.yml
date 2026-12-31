@@ -3,6 +3,7 @@ name: Macrobenchmark lab pilot
 on:
   pull_request:
     branches: [main, master, dev]
+    types: [opened, synchronize, reopened, labeled]
     paths:
       - 'macrobenchmark/**'
       - 'app/src/benchmark/**'
@@ -29,11 +30,14 @@ concurrency:
 
 jobs:
   compile:
+    # Other label events do not allocate a runner.
+    if: ${{ github.event.action != 'labeled' || (github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name == 'benchmark-smoke' && github.repository == 'ThinhNguyen2005/Ghichuchitieu' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'test/91-macrobenchmark-lab' && github.event.pull_request.base.ref == 'main') }}
     name: Compile lab target, test APK & manifest gates
     runs-on: ubuntu-latest
     timeout-minutes: 35
     env:
       FLAVOR: ${{ inputs.flavor || 'Full' }}
+      RUN_SMOKE: ${{ (github.event_name == 'workflow_dispatch' && inputs.smoke) || (github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name == 'benchmark-smoke' && github.repository == 'ThinhNguyen2005/Ghichuchitieu' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'test/91-macrobenchmark-lab' && github.event.pull_request.base.ref == 'main') }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -82,12 +86,12 @@ jobs:
           test -n "$actual" && test "$actual" = "$expected"
           echo "PASS APK signed only with the generated lab debug key"
       - name: Enable emulator acceleration (manual smoke only)
-        if: github.event_name == 'workflow_dispatch' && inputs.smoke
+        if: env.RUN_SMOKE == 'true'
         run: |
           test -e /dev/kvm
           sudo chmod 666 /dev/kvm
       - name: "Emulator smoke: fixture gate and one cold start"
-        if: github.event_name == 'workflow_dispatch' && inputs.smoke
+        if: env.RUN_SMOKE == 'true'
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 34
@@ -99,7 +103,7 @@ jobs:
           script: |
             ./gradlew -Pnotepay.benchmark=true ":macrobenchmark:connected${FLAVOR}BenchmarkAndroidTest" -Pandroid.testInstrumentationRunnerArguments.class=com.notepay.macrobenchmark.NotePayMacrobenchmark#fixtureEntryRejectsOrdinaryCaller,com.notepay.macrobenchmark.NotePayMacrobenchmark#coldStartup -Pandroid.testInstrumentationRunnerArguments.notepay.iterations=1 -Pandroid.testInstrumentationRunnerArguments.androidx.benchmark.suppressErrors=EMULATOR --stacktrace
       - name: Check smoke test execution (not a latency baseline)
-        if: github.event_name == 'workflow_dispatch' && inputs.smoke
+        if: env.RUN_SMOKE == 'true'
         shell: bash
         run: |
           python3 - <<'PY'
@@ -111,4 +115,22 @@ jobs:
           assert {c.get("name") for c in cases} == expected, [c.get("name") for c in cases]
           assert len(cases) == 2 and all(c.find("skipped") is None and c.find("failure") is None and c.find("error") is None for c in cases)
           print("PASS 2/2 actual emulator smoke tests; do not use this timing as a baseline")
+          # Check evidence exists, but do not publish raw trace data or benchmark values from an emulator.
+          import hashlib, json
+          output = pathlib.Path("macrobenchmark/build/outputs")
+          runs = []
+          for report in output.rglob("*benchmarkData.json"):
+              runs.extend(
+                  entry for entry in json.loads(report.read_text()).get("benchmarks", [])
+                  if entry.get("name") == "coldStartup"
+              )
+          assert len(runs) == 1, "Missing/duplicate measured cold startup"
+          metrics = runs[0]["metrics"]
+          for name in ("timeToInitialDisplayMs", "timeToFullDisplayMs"):
+              assert len(metrics[name]["runs"]) == 1, "Missing or extra measured sample: " + name
+              print(name + " sample present (emulator smoke only)")
+          traces = list(output.rglob("*.perfetto-trace"))
+          assert traces and all(trace.stat().st_size > 0 for trace in traces), "Missing Perfetto trace"
+          for trace in traces:
+              print("Nonempty smoke trace SHA256: " + hashlib.sha256(trace.read_bytes()).hexdigest())
           PY
