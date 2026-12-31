@@ -1,0 +1,82 @@
+name: Android Coverage
+
+on:
+  push:
+    branches: [main]
+    paths: &coverage-paths
+      - 'app/**'
+      - '*.gradle.kts'
+      - 'gradle.properties'
+      - 'gradle/**'
+      - 'gradlew'
+      - 'scripts/report_unit_test_coverage.py'
+      - 'scripts/test_report_unit_test_coverage.py'
+      - '.github/workflows/android-coverage.yml'
+      - '.github/actions/setup-robolectric/**'
+  pull_request:
+    branches: [main]
+    paths: *coverage-paths
+  workflow_dispatch:
+
+concurrency:
+  group: android-coverage-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  coverage:
+    name: Domain & Data JVM Coverage (Full and Play)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Restore Gradle dependencies
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+
+      - name: Verify evidence parser
+        run: python3 -m unittest discover -s scripts -p test_report_unit_test_coverage.py
+
+      - name: Set up Robolectric API 34
+        uses: ./.github/actions/setup-robolectric
+
+      - name: Execute Full and Play unit tests with JaCoCo
+        run: |
+          bash gradlew -Pnotepay.enableUnitTestCoverage=true --no-build-cache --stacktrace \
+            :app:createFullDebugUnitTestCoverageReport :app:createPlayDebugUnitTestCoverageReport
+
+      - name: Verify JUnit and record domain/data baseline
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          mkdir -p app/build/reports/notepay-coverage
+          for flavor in full play; do
+            python3 scripts/report_unit_test_coverage.py "$flavor" "$GITHUB_SHA" \
+              | tee "app/build/reports/notepay-coverage/$flavor.md" >> "$GITHUB_STEP_SUMMARY"
+          done
+
+      - name: Upload baseline, JaCoCo XML/HTML and JUnit
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: notepay-domain-data-coverage-${{ github.sha }}
+          path: |
+            app/build/reports/notepay-coverage/
+            app/build/reports/coverage/test/
+            app/build/test-results/testFullDebugUnitTest/*.xml
+            app/build/test-results/testPlayDebugUnitTest/*.xml
+          if-no-files-found: error
+          retention-days: 14

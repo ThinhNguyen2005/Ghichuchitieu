@@ -21,9 +21,7 @@ import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
 
-import com.notepay.data.datastore.AiSettingsDataStore
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
@@ -42,7 +40,7 @@ data class LocalImageScanResult(
 }
 
 /**
- * Reads a user-selected screenshot entirely on-device.
+ * Reads a user-selected screenshot on-device before any optional cloud fallback.
  * VietQR's EMV amount (tag 54) is preferred; otherwise ML Kit OCR selects a conservative amount
  * candidate and never uses account numbers or balances as a draft amount.
  * When regex heuristics fail, optionally enhances extraction via Cloud Gemini if configured.
@@ -51,13 +49,17 @@ data class LocalImageScanResult(
 class LocalTransactionImageScanner @Inject constructor(
     @param:ApplicationContext private val context: Context,
     private val cloudAdvisor: CloudGeminiAdvisor,
-    private val aiSettings: AiSettingsDataStore,
     @param:DefaultDispatcher private val defaultDispatcher: CoroutineDispatcher,
 ) {
-    suspend fun scan(uri: Uri): LocalImageScanResult = withContext(defaultDispatcher) {
+    suspend fun scan(uri: Uri): LocalImageScanResult = scan(uri, ::recognizeLines)
+
+    internal suspend fun scan(
+        uri: Uri,
+        recognize: suspend (Bitmap) -> List<String>,
+    ): LocalImageScanResult = withContext(defaultDispatcher) {
+        val consentRevision = cloudAdvisor.captureReceiptConsentRevision()
         val bitmap = decodeBitmap(uri)
             ?: return@withContext LocalImageScanResult(message = context.getString(R.string.image_scan_read_error))
-        var recognizer: TextRecognizer? = null
         try {
             val vietQrAmount = extractVietQrAmount(bitmap)
             if (vietQrAmount != null) {
@@ -68,10 +70,7 @@ class LocalTransactionImageScanner @Inject constructor(
                 )
             }
 
-            recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
-            val image = InputImage.fromBitmap(bitmap, 0)
-            val text = recognizer.process(image).await()
-            val reconstructedLines = reconstructHorizontalLines(text)
+            val reconstructedLines = recognize(bitmap)
             val fullRawText = reconstructedLines.joinToString("\n")
             val payload = com.notepay.domain.ingestion.RawTransactionPayload(
                 rawText = fullRawText,
@@ -89,11 +88,7 @@ class LocalTransactionImageScanner @Inject constructor(
                 }
 
                 is com.notepay.domain.ingestion.ParsedTransactionResult.Unrecognized -> {
-                    // Try smart AI extraction if enabled and configured
-                    val aiExtraction =
-                        if (aiSettings.smartReceiptAiEnabled.first() && cloudAdvisor.isConfigured()) {
-                            cloudAdvisor.extractReceiptInfo(ReceiptOcrPiiRedactor.redact(fullRawText))
-                        } else null
+                    val aiExtraction = cloudAdvisor.extractReceiptInfo(fullRawText, consentRevision)
 
                     if (aiExtraction?.amountInCents != null) {
                         val majorUnits = aiExtraction.amountInCents / 100L
@@ -131,8 +126,16 @@ class LocalTransactionImageScanner @Inject constructor(
             if (e is CancellationException) throw e
             LocalImageScanResult(message = context.getString(R.string.image_scan_read_error))
         } finally {
-            runCatching { recognizer?.close() }
             if (!bitmap.isRecycled) bitmap.recycle()
+        }
+    }
+
+    private suspend fun recognizeLines(bitmap: Bitmap): List<String> {
+        val recognizer: TextRecognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+        return try {
+            reconstructHorizontalLines(recognizer.process(InputImage.fromBitmap(bitmap, 0)).await())
+        } finally {
+            runCatching { recognizer.close() }
         }
     }
 

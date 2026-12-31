@@ -246,7 +246,7 @@ private fun LazyListScope.statsMainItems(
 
 /** Thanh chọn kỳ trung tính theo `filter-chip` v4 và bộ lùi/tiến kỳ gọn gàng. */
 @Composable
-private fun StatsPeriodControlBar(
+internal fun StatsPeriodControlBar(
     state: StatsUiState,
     onPreviousMonth: () -> Unit,
     onNextMonth: () -> Unit,

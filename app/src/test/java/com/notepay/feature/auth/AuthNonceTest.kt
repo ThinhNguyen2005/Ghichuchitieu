@@ -23,7 +23,7 @@ import java.util.Base64
 class AuthNonceTest {
 
     @Test
-    fun `generateRawNonce returns high-entropy unique url-safe base64 strings`() {
+    fun `generateRawNonce returns two distinct samples with 32-byte url-safe base64 encoding`() {
         val first = GoogleSignInNonceGenerator.generateRawNonce()
         val second = GoogleSignInNonceGenerator.generateRawNonce()
 
@@ -31,6 +31,9 @@ class AuthNonceTest {
         assertThat(first).doesNotContain("=")
         assertThat(first).doesNotContain("+")
         assertThat(first).doesNotContain("/")
+        assertThat(second).doesNotContain("=")
+        assertThat(second).doesNotContain("+")
+        assertThat(second).doesNotContain("/")
         assertThat(Base64.getUrlDecoder().decode(first)).hasLength(32)
         assertThat(Base64.getUrlDecoder().decode(second)).hasLength(32)
     }
