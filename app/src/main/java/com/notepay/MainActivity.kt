@@ -18,6 +18,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.notepay.core.designsystem.adaptive.ProvideWindowLayout
 import com.notepay.core.designsystem.component.button.SeasonalAccent
 import com.notepay.core.designsystem.component.effect.LocalAppAtmosphericBackground
+import com.notepay.core.designsystem.component.effect.ProvideAmbientMotionState
 import com.notepay.core.designsystem.theme.NotePayTheme
 import com.notepay.core.designsystem.theme.SeasonalEvent
 import com.notepay.core.designsystem.theme.resolveAccent
@@ -104,15 +105,17 @@ class MainActivity : ComponentActivity() {
                         seasonalAccent = if (seasonalEnabled) seasonalAccent else SeasonalAccent.None,
                     ) {
                         CompositionLocalProvider(LocalAppAtmosphericBackground provides backgroundConfig) {
-                            NotePayNavHost(
-                                authUser = authUser,
-                                startDestination = startDestination ?: Route.Home.path,
-                                liquidGlassEnabled = glassEnabled,
-                                hapticFeedbackEnabled = hapticEnabled,
-                                pendingRoute = targetRoute,
-                                onRouteHandled = viewModel::onRouteHandled,
-                                onCompleteWelcome = viewModel::completeWelcome,
-                            )
+                            ProvideAmbientMotionState {
+                                NotePayNavHost(
+                                    authUser = authUser,
+                                    startDestination = startDestination ?: Route.Home.path,
+                                    liquidGlassEnabled = glassEnabled,
+                                    hapticFeedbackEnabled = hapticEnabled,
+                                    pendingRoute = targetRoute,
+                                    onRouteHandled = viewModel::onRouteHandled,
+                                    onCompleteWelcome = viewModel::completeWelcome,
+                                )
+                            }
                         }
                     }
                 }

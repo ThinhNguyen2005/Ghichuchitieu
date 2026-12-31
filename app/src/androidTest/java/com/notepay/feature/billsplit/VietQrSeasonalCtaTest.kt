@@ -7,6 +7,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -31,6 +32,7 @@ import com.notepay.data.datastore.AppSettingsDataStore
 import com.notepay.domain.model.VietQrBank
 import com.notepay.domain.model.Wallet
 import com.notepay.domain.money.Money
+import com.notepay.feature.billsplit.main.sheet.VIETQR_ACCOUNT_NUMBER_TAG
 import com.notepay.feature.billsplit.main.sheet.VietQrConfigFullScreenDialog
 import java.io.File
 import java.util.UUID
@@ -105,6 +107,7 @@ class VietQrSeasonalCtaTest {
         val date = mutableStateOf(LocalDate(2026, 12, 19))
         showVietQr("vi", false, 1f, date) { _, _, _ -> error("Unexpected submit") }
 
+        composeRule.onNodeWithText(label("vi", R.string.billsplit_receiving_info)).assertExists()
         val save = composeRule.onNodeWithText(label("vi", R.string.action_save))
         save.assertIsEnabled()
         composeRule.onNodeWithTag(SEASONAL_OVERLAY_TAG, useUnmergedTree = true).assertDoesNotExist()
@@ -112,12 +115,12 @@ class VietQrSeasonalCtaTest {
         composeRule.runOnIdle { date.value = LocalDate(2026, 12, 20) }
         composeRule.onNodeWithTag(SEASONAL_OVERLAY_TAG, useUnmergedTree = true).assertExists()
 
-        val account = composeRule.onNodeWithText("123456789")
-        account.performTextClearance()
+        val account = composeRule.onNodeWithTag(VIETQR_ACCOUNT_NUMBER_TAG)
+        account.assertTextContains("123456789").performTextClearance()
         save.assertIsNotEnabled()
         composeRule.onNodeWithTag(SEASONAL_OVERLAY_TAG, useUnmergedTree = true).assertDoesNotExist()
-        composeRule.onNodeWithText(label("vi", R.string.billsplit_account_number_label))
-            .performTextInput("123456789")
+        account.performTextInput("123456789")
+        account.assertTextContains("123456789")
         save.assertIsEnabled()
         composeRule.onNodeWithTag(SEASONAL_OVERLAY_TAG, useUnmergedTree = true).assertExists()
     }

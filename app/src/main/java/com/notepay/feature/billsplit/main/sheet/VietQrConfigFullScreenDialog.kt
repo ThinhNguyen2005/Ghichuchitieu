@@ -50,6 +50,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -61,6 +62,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -81,6 +84,8 @@ import com.notepay.core.navigation.NotePayEmphasizedAccelerate
 import com.notepay.core.navigation.NotePayEmphasizedDecelerate
 import com.notepay.core.navigation.rememberNotePayHaptic
 import com.notepay.core.navigation.rememberNotePayReducedMotion
+
+internal const val VIETQR_ACCOUNT_NUMBER_TAG = "vietqr-account-number"
 
 private enum class VietQrStep { SelectBank, EnterAccount }
 
@@ -116,74 +121,79 @@ fun VietQrConfigFullScreenDialog(
     val performHaptic = rememberNotePayHaptic()
     val playHaptic = { performHaptic(HapticFeedbackType.TextHandleMove) }
 
+    // Dialog creates a separate Android window. Preserve NotePayTheme's localized resources
+    // instead of falling back to the host Activity's resource configuration in that window.
+    val localizedResources = LocalResources.current
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-            FirefliesBackground(Modifier.fillMaxSize())
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .statusBarsPadding()
-                    .navigationBarsPadding()
-                    .imePadding()
-                    .padding(horizontal = 20.dp),
-            ) {
-                VietQrDialogHeader(
-                    step = step,
-                    onBack = { playHaptic(); stepName = VietQrStep.SelectBank.name },
-                    onDismiss = onDismiss,
-                )
-                AnimatedContent(
-                    targetState = step,
-                    transitionSpec = {
-                        if (reducedMotion) {
-                            EnterTransition.None togetherWith ExitTransition.None
-                        } else if (targetState == VietQrStep.EnterAccount) {
-                            (slideInHorizontally(tween(260, easing = NotePayEmphasizedDecelerate)) { it / 3 } +
-                                fadeIn(tween(220, easing = NotePayEmphasizedDecelerate)))
-                                .togetherWith(
-                                    slideOutHorizontally(tween(200, easing = NotePayEmphasizedAccelerate)) { -it / 4 } +
-                                        fadeOut(tween(150, easing = NotePayEmphasizedAccelerate)),
-                                )
-                        } else {
-                            (slideInHorizontally(tween(260, easing = NotePayEmphasizedDecelerate)) { -it / 3 } +
-                                fadeIn(tween(220, easing = NotePayEmphasizedDecelerate)))
-                                .togetherWith(
-                                    slideOutHorizontally(tween(200, easing = NotePayEmphasizedAccelerate)) { it / 4 } +
-                                        fadeOut(tween(150, easing = NotePayEmphasizedAccelerate)),
-                                )
+        CompositionLocalProvider(LocalResources provides localizedResources) {
+            Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+                FirefliesBackground(Modifier.fillMaxSize())
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .statusBarsPadding()
+                        .navigationBarsPadding()
+                        .imePadding()
+                        .padding(horizontal = 20.dp),
+                ) {
+                    VietQrDialogHeader(
+                        step = step,
+                        onBack = { playHaptic(); stepName = VietQrStep.SelectBank.name },
+                        onDismiss = onDismiss,
+                    )
+                    AnimatedContent(
+                        targetState = step,
+                        transitionSpec = {
+                            if (reducedMotion) {
+                                EnterTransition.None togetherWith ExitTransition.None
+                            } else if (targetState == VietQrStep.EnterAccount) {
+                                (slideInHorizontally(tween(260, easing = NotePayEmphasizedDecelerate)) { it / 3 } +
+                                    fadeIn(tween(220, easing = NotePayEmphasizedDecelerate)))
+                                    .togetherWith(
+                                        slideOutHorizontally(tween(200, easing = NotePayEmphasizedAccelerate)) { -it / 4 } +
+                                            fadeOut(tween(150, easing = NotePayEmphasizedAccelerate)),
+                                    )
+                            } else {
+                                (slideInHorizontally(tween(260, easing = NotePayEmphasizedDecelerate)) { -it / 3 } +
+                                    fadeIn(tween(220, easing = NotePayEmphasizedDecelerate)))
+                                    .togetherWith(
+                                        slideOutHorizontally(tween(200, easing = NotePayEmphasizedAccelerate)) { it / 4 } +
+                                            fadeOut(tween(150, easing = NotePayEmphasizedAccelerate)),
+                                    )
+                            }
+                        },
+                        label = "vietqr-fullscreen-flow",
+                    ) { currentStep ->
+                        when (currentStep) {
+                            VietQrStep.SelectBank -> BankSelectionStep(
+                                banks = banks,
+                                selectedBank = selectedBank,
+                                onBankSelected = { bank ->
+                                    playHaptic()
+                                    selectedBankBin = bank.bin
+                                    stepName = VietQrStep.EnterAccount.name
+                                },
+                            )
+                            VietQrStep.EnterAccount -> AccountDetailsStep(
+                                walletName = wallet.name,
+                                bank = selectedBank,
+                                accountNumber = accountNumber,
+                                onAccountNumberChange = { accountNumber = it.filter(Char::isDigit) },
+                                accountName = accountName,
+                                onAccountNameChange = { accountName = VietQrGenerator.formatAccountName(it) },
+                                onChangeBank = { playHaptic(); stepName = VietQrStep.SelectBank.name },
+                                submitted = submitted,
+                                onSave = {
+                                    val bank = selectedBank ?: return@AccountDetailsStep
+                                    if (submitted || accountNumber.isBlank() || accountName.isBlank()) {
+                                        return@AccountDetailsStep
+                                    }
+                                    submitted = true
+                                    playHaptic()
+                                    onSave(bank.bin, accountNumber, accountName)
+                                },
+                            )
                         }
-                    },
-                    label = "vietqr-fullscreen-flow",
-                ) { currentStep ->
-                    when (currentStep) {
-                        VietQrStep.SelectBank -> BankSelectionStep(
-                            banks = banks,
-                            selectedBank = selectedBank,
-                            onBankSelected = { bank ->
-                                playHaptic()
-                                selectedBankBin = bank.bin
-                                stepName = VietQrStep.EnterAccount.name
-                            },
-                        )
-                        VietQrStep.EnterAccount -> AccountDetailsStep(
-                            walletName = wallet.name,
-                            bank = selectedBank,
-                            accountNumber = accountNumber,
-                            onAccountNumberChange = { accountNumber = it.filter(Char::isDigit) },
-                            accountName = accountName,
-                            onAccountNameChange = { accountName = VietQrGenerator.formatAccountName(it) },
-                            onChangeBank = { playHaptic(); stepName = VietQrStep.SelectBank.name },
-                            submitted = submitted,
-                            onSave = {
-                                val bank = selectedBank ?: return@AccountDetailsStep
-                                if (submitted || accountNumber.isBlank() || accountName.isBlank()) {
-                                    return@AccountDetailsStep
-                                }
-                                submitted = true
-                                playHaptic()
-                                onSave(bank.bin, accountNumber, accountName)
-                            },
-                        )
                     }
                 }
             }
@@ -448,7 +458,7 @@ private fun AccountDetailsStep(
             OutlinedTextField(
                 value = accountNumber,
                 onValueChange = onAccountNumberChange,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().testTag(VIETQR_ACCOUNT_NUMBER_TAG),
                 label = { Text(stringResource(R.string.billsplit_account_number_label)) },
                 leadingIcon = { Icon(Icons.Rounded.CreditCard, contentDescription = null) },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
