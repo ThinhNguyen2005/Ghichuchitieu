@@ -1,5 +1,6 @@
 package com.notepay.feature.home
 
+import com.notepay.domain.model.ReconciledTransactionException
 import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -94,6 +95,8 @@ class HomeViewModel @Inject constructor(
                             },
                         ),
                     )
+                } else if (result.exceptionOrNull() is ReconciledTransactionException) {
+                    _feedback.emit(UiFeedback(context.getString(R.string.feedback_reconciliation_locked), type = FeedbackType.Error))
                 } else {
                     emitDeleteTransactionFailed(transactionId)
                 }
@@ -180,9 +183,10 @@ class HomeViewModel @Inject constructor(
 
     fun toggleBalanceHidden() {
         viewModelScope.launch {
-            appSettingsDataStore.setHomeBalanceHidden(!state.value.isBalanceHidden)
+            val hide = !state.value.isBalanceHidden
+            appSettingsDataStore.setHomeBalanceHidden(hide)
             try {
-                WidgetUpdateHelper.notifyWidgetsDataChanged(context)
+                WidgetUpdateHelper.notifyPrivacyChanged(context, hidden = hide)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {

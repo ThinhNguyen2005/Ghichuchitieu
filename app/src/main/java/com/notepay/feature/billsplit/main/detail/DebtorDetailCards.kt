@@ -129,17 +129,27 @@ internal fun DebtorHistoryItemCard(
                     fontWeight = FontWeight.Bold,
                     color = if (isPaid) AppTheme.colors.success else AppTheme.colors.warning,
                 )
-                IconButton(
-                    onClick = onDelete,
-                    modifier = Modifier.size(AppTheme.dimensions.minTouchTarget),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.DeleteOutline,
-                        contentDescription = stringResource(R.string.billsplit_history_delete_format, note, amount),
-                        tint = MaterialTheme.colorScheme.error,
-                    )
+                if (item.split.reconciliationTxId == null) {
+                    IconButton(
+                        onClick = onDelete,
+                        modifier = Modifier.size(AppTheme.dimensions.minTouchTarget),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.DeleteOutline,
+                            contentDescription = stringResource(R.string.billsplit_history_delete_format, note, amount),
+                            tint = MaterialTheme.colorScheme.error,
+                        )
+                    }
                 }
             }
+        }
+        if (item.split.reconciliationTxId != null) {
+            Text(
+                text = stringResource(R.string.feedback_reconciliation_locked),
+                style = MaterialTheme.typography.bodySmall,
+                color = AppTheme.colors.textSecondary,
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp),
+            )
         }
     }
 }

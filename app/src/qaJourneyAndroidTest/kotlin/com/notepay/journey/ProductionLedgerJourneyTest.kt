@@ -1,0 +1,705 @@
+package com.notepay.journey
+
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.database.sqlite.SQLiteDatabase
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.os.Build
+import android.provider.Settings
+import android.view.KeyEvent
+import androidx.annotation.StringRes
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDisplayed
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.performImeAction
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.test.core.app.ActivityScenario
+import androidx.test.espresso.Espresso.closeSoftKeyboard
+import androidx.test.espresso.Espresso.pressBack
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.google.firebase.FirebaseApp
+import com.notepay.BuildConfig
+import com.notepay.MainActivity
+import com.notepay.R
+import com.notepay.core.designsystem.util.localizedName
+import com.notepay.core.platform.LocaleHelper
+import com.notepay.data.datastore.AppSettingsDataStore
+import com.notepay.data.local.NotePayDatabase
+import com.notepay.domain.model.Category
+import com.notepay.domain.model.Wallet
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import kotlin.math.abs
+
+/**
+ * Opt-in acceptance on a NEW, disconnected API 34 emulator only.
+ *
+ * The target is the ordinary Full/Play DEBUG package, not a substituted Activity,
+ * ViewModel, repository or database. No seed writes to financial tables, no account,
+ * no clearing an existing database, no fake save callback. All ledger writes are
+ * through the visible production controls. Reads use a fresh read-only SQLite
+ * connection to the actual Room file, including after closing the Activity.
+ *
+ * Run explicitly with notepayJourney=fresh-offline-api34, journeyTheme=light|dark,
+ * journeyFontScale=1.3|2.0 and journeyAnimationScale=0|1. The host must configure
+ * those system values, disable network BEFORE launch/install, exclude cloud
+ * credentials/Firebase config and provision a new emulator for each run.
+ * The lab source set is absent from the standard instrumentation APK. Explicitly
+ * activate notepay.qa.productionJourney and select exactly one method per run.
+ * A missing or invalid instrumentation argument fails rather than skipping.
+ *
+ * Activity relaunch is not process death; no physical TalkBack/multi-window or
+ * timing/performance claim follows from this test.
+ */
+@RunWith(AndroidJUnit4::class)
+class ProductionLedgerJourneyTest {
+    @get:Rule
+    val compose = createEmptyComposeRule()
+
+    private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
+    private val context get() = instrumentation.targetContext
+    private val arguments get() = InstrumentationRegistry.getArguments()
+    private val english get() = LocaleHelper.localizedContext(context, LocaleHelper.LANG_EN)
+    private val databaseFile get() = context.getDatabasePath(NotePayDatabase.DB_NAME)
+
+    @Test
+    fun homeSaveStatsSettingsBillSplitDebtorAndReopen() {
+        require(arguments.getString("notepayJourney") == "fresh-offline-api34") {
+            "Dedicated fresh offline emulator acceptance only"
+        }
+        val theme = requireNotNull(arguments.getString("journeyTheme"))
+        require(theme == "light" || theme == "dark")
+        val font = requireNotNull(arguments.getString("journeyFontScale")).toFloat()
+        require(font == 1.3f || font == 2f)
+        val animator = requireNotNull(arguments.getString("journeyAnimationScale")).toFloat()
+        require(animator == 0f || animator == 1f)
+        requireSafeTarget(animator)
+
+        // A background startup worker may have opened Room. Accept only pristine
+        // metadata plus the exact default local wallet, never reset existing data.
+        if (databaseFile.exists()) verifyPristineLedger()
+        val settings = prepareFreshSettings(theme)
+
+        lateinit var originalExpense: LedgerRow
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                assertTrue(
+                    "Expected real system font scale $font, got ${activity.resources.configuration.fontScale}",
+                    abs(activity.resources.configuration.fontScale - font) < 0.01f,
+                )
+            }
+            awaitDisplayed(clickDescription(R.string.nav_home))
+            compose.waitUntil(TIMEOUT) {
+                databaseFile.isFile && runCatching {
+                    readLedger { database -> rowCount(database, "wallets") == 1L }
+                }.getOrDefault(false)
+            }
+            verifyPristineLedger()
+            createExpense()
+            awaitDisplayed(hasText(label(R.string.action_view_transaction)) and hasClickAction())
+            originalExpense = assertSingleExpense()
+            // Return to Home occurred through the production onSaved callback.
+            awaitDisplayed(clickDescription(R.string.nav_home))
+            openStatsAndAssertExpense()
+            checkAppearanceSettings(theme, settings)
+            openBillSplitAndCreate()
+            assertSplits(originalExpense.id, alicePaid = false)
+            settleFirstDebtor(scenario)
+            assertSplits(originalExpense.id, alicePaid = true)
+            assertEquals(originalExpense, assertSingleExpense())
+        }
+
+        // Open the SQLite file via an independent read-only connection, then
+        // launch MainActivity anew. This proves Activity-reopen durability, not
+        // process restart or a destructive migration on user data.
+        assertEquals(originalExpense, assertSingleExpense())
+        assertSplits(originalExpense.id, alicePaid = true)
+        ActivityScenario.launch(MainActivity::class.java).use {
+            awaitDisplayed(clickDescription(R.string.nav_home))
+            openStatsAndAssertExpense()
+            click(clickDescription(R.string.nav_home))
+            openBillSplit()
+            scrollAndClick(hasText(BOB) and hasClickAction())
+            awaitDisplayed(hasText(english.getString(R.string.debtor_detail_title, BOB)))
+            scrollTo(hasText(NOTE)).assertIsDisplayed()
+            assertEquals(originalExpense, assertSingleExpense())
+            assertSplits(originalExpense.id, alicePaid = true)
+        }
+    }
+
+    private fun prepareFreshSettings(theme: String): AppSettingsDataStore {
+        val settings = AppSettingsDataStore(context)
+        runBlocking {
+            withTimeout(TIMEOUT) {
+                assertFalse("Must start with an untouched welcome preference", settings.hasSeenWelcome.first())
+                settings.setHasSeenWelcome(true)
+                settings.setAppLanguage(LocaleHelper.LANG_EN)
+                withContext(Dispatchers.Main) { LocaleHelper.applyLocaleAsync(context, LocaleHelper.LANG_EN) }
+                settings.setThemeMode(theme)
+                settings.setCurrencyCode("VND")
+                settings.setCurrencySymbolPosition("after")
+                settings.setCurrencyThousandSeparator("dot")
+                settings.setHomeBalanceHidden(false)
+                settings.setHomeSmartTipsDismissed(true)
+                settings.setLiquidGlassEnabled(false)
+                settings.setHapticFeedbackEnabled(false)
+                settings.setDailyReminderEnabled(false)
+                settings.setBudgetAlertsEnabled(false)
+                settings.setWeeklyDigestEnabled(false)
+                settings.setSeasonalThemesEnabled(false)
+            }
+        }
+        return settings
+    }
+
+    private fun requireSafeTarget(animator: Float) {
+        assertTrue("Only debug APKs may run this acceptance", BuildConfig.DEBUG)
+        assertTrue(
+            "Only the isolated Full/Play .debug target packages",
+            context.packageName in setOf("com.notepay.full.debug", "com.notepay.debug"),
+        )
+        assertTrue(
+            "Only an API 34 emulator, not a physical/user phone",
+            Build.VERSION.SDK_INT == 34 &&
+                Build.HARDWARE in setOf("ranchu", "goldfish") &&
+                Build.PRODUCT.startsWith("sdk_gphone"),
+        )
+        assertTrue(
+            "Never run a cloud-configured build",
+            BuildConfig.SUPABASE_URL.isBlank() &&
+                BuildConfig.SUPABASE_ANON_KEY.isBlank() &&
+                BuildConfig.WEB_CLIENT_ID.isBlank() &&
+                FirebaseApp.getApps(context).isEmpty(),
+        )
+        assertEquals(
+            "Cannot confirm offline state without network-state permission",
+            PackageManager.PERMISSION_GRANTED,
+            context.checkSelfPermission(Manifest.permission.ACCESS_NETWORK_STATE),
+        )
+        val connectivity = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        assertTrue("Target must have no active network", connectivity.activeNetwork == null)
+        @Suppress("DEPRECATION")
+        val internet = connectivity.allNetworks.any {
+            connectivity.getNetworkCapabilities(it)
+                ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+        }
+        assertFalse("No Internet-capable network may exist", internet)
+        assertEquals(
+            "Animator setting must be changed by the dedicated emulator host before launch",
+            animator,
+            Settings.Global.getFloat(
+                context.contentResolver,
+                Settings.Global.ANIMATOR_DURATION_SCALE,
+                -1f,
+            ),
+            0.01f,
+        )
+    }
+
+    private fun createExpense() {
+        click(clickDescription(R.string.quick_add_open_menu))
+        scrollAndClick(clickText(R.string.quick_add_expense_title))
+        awaitDisplayed(hasText(label(R.string.add_transaction_step_category_title)))
+        click(hasContentDescription(Category.FOOD.localizedName(english)) and hasClickAction())
+        awaitDisplayed(hasText(label(R.string.add_transaction_step_details_title)))
+        for (digit in listOf("9", "0", "0", "0", "0")) {
+            click(hasContentDescription(digit) and hasClickAction())
+        }
+        val note = scrollTo(hasText(label(R.string.transaction_field_note_placeholder)) and hasSetTextAction())
+        note.performTextInput(NOTE)
+        compose.onNode(hasText(NOTE) and hasSetTextAction()).performImeAction()
+        click(clickText(R.string.action_add_transaction))
+    }
+
+    private fun openStatsAndAssertExpense() {
+        click(clickDescription(R.string.nav_report))
+        awaitDisplayed(hasText(label(R.string.stats_screen_title)))
+        // Both label and exact independently specified VND amount must occur on
+        // the same merged Stats hero semantics node, not another wallet/row.
+        val total = hasText(label(R.string.stats_total_expense)) and hasText(EXPENSE_VND)
+        awaitDisplayed(hasText(label(R.string.stats_range_month)))
+        scrollTo(total).assertIsDisplayed()
+    }
+
+    private fun checkAppearanceSettings(theme: String, settings: AppSettingsDataStore) {
+        click(clickDescription(R.string.nav_more))
+        scrollAndClick(clickText(R.string.utilities_appearance_language_title))
+        awaitDisplayed(hasText(label(R.string.utilities_appearance_language_title)))
+        val themeLabel = if (theme == "light") R.string.theme_light else R.string.theme_dark
+        awaitDisplayed(clickText(themeLabel)).assertIsSelected()
+        val seasonal = scrollTo(clickText(R.string.appearance_seasonal_themes_title))
+        seasonal.assertIsOff().performTouchInput { click() }
+        seasonal.assertIsOn()
+        runBlocking { withTimeout(TIMEOUT) { assertTrue(settings.seasonalThemesEnabled.first()) } }
+        seasonal.performTouchInput { click() }
+        seasonal.assertIsOff()
+        runBlocking { withTimeout(TIMEOUT) { assertFalse(settings.seasonalThemesEnabled.first()) } }
+        pressBack()
+        awaitDisplayed(clickDescription(R.string.nav_home))
+        click(clickDescription(R.string.nav_home))
+    }
+
+    private fun openBillSplit() {
+        click(clickDescription(R.string.quick_add_open_menu))
+        scrollAndClick(clickText(R.string.bill_split_title))
+        awaitDisplayed(hasText(label(R.string.bill_split_title)))
+    }
+
+    private fun openBillSplitAndCreate() {
+        openBillSplit()
+        scrollAndClick(clickText(R.string.billsplit_create_cta))
+        scrollAndClick(hasText(NOTE, substring = true) and hasClickAction())
+        click(clickText(R.string.billsplit_continue))
+        awaitDisplayed(hasText(label(R.string.billsplit_add_participant)))
+        for (name in listOf(ALICE, BOB)) {
+            scrollTo(hasText(label(R.string.billsplit_person_name)) and hasSetTextAction())
+                .performTextInput(name)
+            scrollAndClick(clickDescription(R.string.billsplit_add_person))
+        }
+        closeSoftKeyboard()
+        scrollAndClick(clickText(R.string.billsplit_split_include_me))
+        click(clickText(R.string.billsplit_save_invoice_split))
+        // Feedback from the actual ViewModel after repository completion.
+        val message = hasText(label(R.string.feedback_bill_split_created))
+        awaitDisplayed(message)
+        assertEquals(1, count(message))
+    }
+
+    private fun settleFirstDebtor(scenario: ActivityScenario<MainActivity>) {
+        scrollAndClick(hasText(ALICE) and hasClickAction())
+        awaitDisplayed(hasText(english.getString(R.string.debtor_detail_title, ALICE)))
+        scrollTo(hasText(NOTE)).assertIsDisplayed()
+        click(clickText(R.string.action_confirm_payment))
+        scrollAndClick(clickText(R.string.billsplit_record_cash_payment))
+
+        val success = hasText(label(R.string.feedback_bill_split_marked_paid))
+        awaitDisplayed(success)
+        assertEquals("Exactly one displayed settlement feedback", 1, count(success))
+        awaitDisplayed(hasText(label(R.string.bill_split_title)))
+        // Observe natural dismissal, then lifecycle STOP/START without firing
+        // another action. No artificial sleep or manual callback invocation.
+        compose.waitUntil(TIMEOUT) { count(success) == 0 }
+        scenario.moveToState(Lifecycle.State.CREATED)
+        scenario.moveToState(Lifecycle.State.RESUMED)
+        awaitDisplayed(hasText(label(R.string.bill_split_title)))
+        scrollTo(hasText(BOB) and hasClickAction()).assertIsDisplayed()
+        compose.waitForIdle()
+        assertEquals("No replayed settlement feedback on resume", 0, count(success))
+    }
+
+    private fun label(@StringRes id: Int): String = english.getString(id)
+    private fun clickText(@StringRes id: Int) = hasText(label(id)) and hasClickAction()
+    private fun clickDescription(@StringRes id: Int) = hasContentDescription(label(id)) and hasClickAction()
+
+    private fun count(matcher: SemanticsMatcher) = compose.onAllNodes(matcher).fetchSemanticsNodes().size
+
+    private fun displayedIndices(matcher: SemanticsMatcher): List<Int> {
+        val collection = compose.onAllNodes(matcher)
+        return collection.fetchSemanticsNodes().indices.filter { collection[it].isDisplayed() }
+    }
+
+    private fun awaitDisplayed(matcher: SemanticsMatcher): SemanticsNodeInteraction {
+        compose.waitUntil(TIMEOUT) { displayedIndices(matcher).size == 1 }
+        return compose.onAllNodes(matcher)[displayedIndices(matcher).single()].assertIsDisplayed()
+    }
+
+    private fun click(matcher: SemanticsMatcher) {
+        awaitDisplayed(matcher).assertIsEnabled().performTouchInput { click() }
+    }
+
+    private fun scrollAndClick(matcher: SemanticsMatcher) {
+        scrollTo(matcher).assertIsEnabled().performTouchInput { click() }
+    }
+
+    private fun scrollTo(matcher: SemanticsMatcher): SemanticsNodeInteraction {
+        if (displayedIndices(matcher).size == 1) return awaitDisplayed(matcher)
+        if (count(matcher) == 1) {
+            compose.onNode(matcher).performScrollTo()
+        } else {
+            // Lazy item not yet composed. Refuse ambiguous scroll containers
+            // rather than clicking an off-screen or different route's control.
+            val scrolling = hasScrollAction()
+            val candidates = displayedIndices(scrolling)
+            check(candidates.size == 1) { "Expected a unique visible scroll container" }
+            compose.onAllNodes(scrolling)[candidates.single()].performScrollToNode(matcher)
+        }
+        return awaitDisplayed(matcher)
+    }
+
+    private fun <T> readLedger(block: (SQLiteDatabase) -> T): T {
+        assertTrue("Actual Room file must exist", databaseFile.isFile)
+        return SQLiteDatabase.openDatabase(
+            databaseFile.absolutePath,
+            null,
+            SQLiteDatabase.OPEN_READONLY,
+        ).use(block)
+    }
+
+    private fun rowCount(database: SQLiteDatabase, table: String): Long =
+        database.rawQuery("SELECT COUNT(*) FROM " + '"' + table.replace("\"", "\"\"") + '"', null)
+            .use { cursor ->
+                check(cursor.moveToFirst())
+                cursor.getLong(0)
+            }
+
+    private fun verifyPristineLedger() {
+        readLedger { database ->
+            val tables = database.rawQuery(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
+                null,
+            ).use { cursor -> buildList { while (cursor.moveToNext()) add(cursor.getString(0)) } }
+            val metadata = setOf("room_master_table", "android_metadata", "wallets")
+            tables.filterNot(metadata::contains).forEach { table ->
+                assertEquals("No pre-existing app rows in $table", 0L, rowCount(database, table))
+            }
+            assertEquals("Only the actual app's untouched default wallet", 1L, rowCount(database, "wallets"))
+            database.rawQuery(
+                """SELECT COUNT(*) FROM wallets WHERE name = ? AND initial_balance_cents = 0
+                    AND is_active = 1 AND is_archived = 0 AND is_shared = 0 AND remote_id IS NULL
+                    AND bank_bin IS NULL AND account_number IS NULL AND account_name IS NULL
+                    AND linked_package_name IS NULL AND budget_limit_cents IS NULL""".trimIndent(),
+                arrayOf(Wallet.default().name),
+            ).use { cursor ->
+                check(cursor.moveToFirst())
+                assertEquals("Default wallet is pristine and local", 1L, cursor.getLong(0))
+            }
+        }
+    }
+
+    private data class LedgerRow(val id: Long, val wallet: Long, val cents: Long)
+
+    private fun assertSingleExpense(): LedgerRow = readLedger { database ->
+        assertEquals("No duplicate or fabricated income rows", 1L, rowCount(database, "transactions"))
+        database.rawQuery(
+            """SELECT id, wallet_id, amount_cents, type, note, sync_status, is_internal_transfer,
+                deleted_at_epoch_ms FROM transactions""".trimIndent(),
+            null,
+        ).use { cursor ->
+            assertTrue(cursor.moveToFirst())
+            assertEquals(EXPENSE_CENTS, cursor.getLong(2))
+            assertEquals("EXPENSE", cursor.getString(3))
+            assertEquals(NOTE, cursor.getString(4))
+            assertEquals("LOCAL_ONLY", cursor.getString(5))
+            assertEquals(0, cursor.getInt(6))
+            assertTrue(cursor.isNull(7))
+            val row = LedgerRow(cursor.getLong(0), cursor.getLong(1), cursor.getLong(2))
+            assertFalse(cursor.moveToNext())
+            row
+        }
+    }
+
+    private fun assertSplits(parent: Long, alicePaid: Boolean) {
+        readLedger { database ->
+            assertEquals("Exactly two persisted split rows", 2L, rowCount(database, "bill_splits"))
+            database.rawQuery(
+                "SELECT transaction_id, debtor_name, amount_cents, is_paid, paid_at FROM bill_splits ORDER BY debtor_name",
+                null,
+            ).use { cursor ->
+                for ((name, paid) in listOf(ALICE to alicePaid, BOB to false)) {
+                    assertTrue(cursor.moveToNext())
+                    assertEquals(parent, cursor.getLong(0))
+                    assertEquals(name, cursor.getString(1))
+                    assertEquals(SPLIT_CENTS, cursor.getLong(2))
+                    assertEquals(if (paid) 1 else 0, cursor.getInt(3))
+                    assertEquals(!paid, cursor.isNull(4))
+                }
+                assertFalse(cursor.moveToNext())
+            }
+            database.rawQuery("PRAGMA foreign_key_check", null).use { cursor ->
+                assertFalse("No orphan split rows", cursor.moveToFirst())
+            }
+        }
+    }
+
+    private data class HistoryRow(
+        val id: Long,
+        val parentId: Long,
+        val note: String,
+        val cents: Long,
+        val paid: Boolean,
+        val paidAt: Long?,
+        val reconciliationId: Long?,
+    )
+
+    private fun historyRows(): List<HistoryRow> = readLedger { db ->
+        db.rawQuery(
+            """SELECT s.id, s.transaction_id, t.note, s.amount_cents, s.is_paid,
+                s.paid_at, s.reconciliation_tx_id
+                FROM bill_splits s JOIN transactions t ON t.id = s.transaction_id
+                WHERE s.debtor_name = ? ORDER BY s.created_at DESC, s.id DESC""".trimIndent(),
+            arrayOf("QA Debtor"),
+        ).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) add(
+                    HistoryRow(
+                        cursor.getLong(0), cursor.getLong(1), cursor.getString(2),
+                        cursor.getLong(3), cursor.getInt(4) == 1,
+                        if (cursor.isNull(5)) null else cursor.getLong(5),
+                        if (cursor.isNull(6)) null else cursor.getLong(6),
+                    ),
+                )
+            }
+        }
+    }
+
+    private fun readTable(table: String): List<List<String?>> = readLedger { db ->
+        require(table in setOf("transactions", "bill_split_create_receipts"))
+        val order = if (table == "transactions") "id" else "request_id"
+        db.rawQuery("SELECT * FROM $table ORDER BY $order", null).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) add(
+                    List(cursor.columnCount) { i -> if (cursor.isNull(i)) null else cursor.getString(i) },
+                )
+            }
+        }
+    }
+
+    private fun transactionId(note: String, vnd: Long, type: String): Long = readLedger { db ->
+        db.rawQuery(
+            """SELECT id FROM transactions WHERE note = ? AND amount_cents = ? AND type = ?
+                AND sync_status = 'LOCAL_ONLY' AND deleted_at_epoch_ms IS NULL
+                AND is_internal_transfer = 0""".trimIndent(),
+            arrayOf(note, (vnd * 100).toString(), type),
+        ).use { cursor ->
+            assertTrue(cursor.moveToFirst())
+            val id = cursor.getLong(0)
+            assertFalse(cursor.moveToNext())
+            id
+        }
+    }
+
+    private fun createLedgerTransaction(note: String, vnd: Long, income: Boolean) {
+        awaitDisplayed(clickDescription(R.string.nav_home))
+        click(clickDescription(R.string.quick_add_open_menu))
+        scrollAndClick(clickText(R.string.quick_add_expense_title))
+        awaitDisplayed(hasText(label(R.string.add_transaction_step_category_title)))
+        val type = if (income) R.string.transaction_type_income else R.string.transaction_type_expense
+        val category = if (income) Category.SALARY else Category.FOOD
+        click(clickText(type))
+        click(hasContentDescription(category.localizedName(english)) and hasClickAction())
+        awaitDisplayed(hasText(label(R.string.add_transaction_step_details_title)))
+        for (digit in vnd.toString()) click(hasContentDescription(digit.toString()) and hasClickAction())
+        scrollTo(hasText(label(R.string.transaction_field_note_placeholder)) and hasSetTextAction())
+            .performTextInput(note)
+        compose.onNode(hasText(note) and hasSetTextAction()).performImeAction()
+        click(clickText(R.string.action_add_transaction))
+        awaitDisplayed(hasText(label(R.string.action_view_transaction)) and hasClickAction())
+        compose.waitUntil(TIMEOUT) {
+            runCatching { transactionId(note, vnd, if (income) "INCOME" else "EXPENSE") }.isSuccess
+        }
+        awaitDisplayed(clickDescription(R.string.nav_home))
+    }
+
+    private fun splitOne(note: String) {
+        openBillSplit()
+        scrollAndClick(clickText(R.string.billsplit_create_cta))
+        scrollAndClick(hasText(note, substring = true) and hasClickAction())
+        click(clickText(R.string.billsplit_continue))
+        awaitDisplayed(hasText(label(R.string.billsplit_add_participant)))
+        scrollTo(hasText(label(R.string.billsplit_person_name)) and hasSetTextAction())
+            .performTextInput("QA Debtor")
+        scrollAndClick(clickDescription(R.string.billsplit_add_person))
+        closeSoftKeyboard()
+        scrollAndClick(clickText(R.string.billsplit_split_group_only))
+        click(clickText(R.string.billsplit_save_invoice_split))
+        awaitDisplayed(hasText(label(R.string.feedback_bill_split_created)))
+        compose.waitUntil(TIMEOUT) { historyRows().count { it.note == note } == 1 }
+        awaitDisplayed(hasText(label(R.string.bill_split_title)))
+        pressBack()
+        awaitDisplayed(clickDescription(R.string.nav_home))
+    }
+
+    private val keyboardFocused =
+        SemanticsMatcher.expectValue(SemanticsProperties.Focused, true)
+
+    private fun keyboardPress(keyCode: Int) {
+        instrumentation.sendKeyDownUpSync(keyCode)
+        compose.waitForIdle()
+    }
+
+    private fun isKeyboardFocused(matcher: SemanticsMatcher): Boolean =
+        count(matcher and keyboardFocused) == 1
+
+    private fun awaitFocus(matcher: SemanticsMatcher): SemanticsNodeInteraction {
+        compose.waitUntil(TIMEOUT) { isKeyboardFocused(matcher) }
+        return compose.onNode(matcher and keyboardFocused).assertIsFocused()
+    }
+
+    private fun tabTo(matcher: SemanticsMatcher, maxTabs: Int, forbidden: SemanticsMatcher? = null) {
+        repeat(maxTabs) {
+            if (isKeyboardFocused(matcher)) return
+            if (forbidden != null) assertFalse("Traversal skipped preceding control", isKeyboardFocused(forbidden))
+            keyboardPress(KeyEvent.KEYCODE_TAB)
+        }
+        awaitFocus(matcher)
+    }
+
+    private fun deleteAction(note: String, amount: String): SemanticsMatcher =
+        SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button) and
+            hasContentDescription(english.getString(R.string.billsplit_history_delete_format, note, amount)) and
+            hasClickAction()
+
+    private fun assertFocusedTarget(matcher: SemanticsMatcher) {
+        val node = awaitFocus(matcher).assertIsDisplayed().assertIsEnabled()
+        val bounds = node.getUnclippedBoundsInRoot()
+        assertTrue("Touch target width: ${bounds.width}", bounds.width >= 48.dp)
+        assertTrue("Touch target height: ${bounds.height}", bounds.height >= 48.dp)
+        val semantic = node.fetchSemanticsNode()
+        assertTrue("Action clipped horizontally", semantic.boundsInRoot.width >= semantic.size.width - 2f)
+        assertTrue("Action clipped vertically", semantic.boundsInRoot.height >= semantic.size.height - 2f)
+        val footer = awaitDisplayed(clickText(R.string.action_confirm_payment)).fetchSemanticsNode()
+        assertTrue("Action covered by payment footer", semantic.boundsInRoot.bottom <= footer.boundsInRoot.top + 2f)
+    }
+
+    private fun openHistoryRoute() {
+        scrollAndClick(hasText("QA Debtor") and hasClickAction())
+        awaitDisplayed(hasText(english.getString(R.string.debtor_detail_title, "QA Debtor")))
+    }
+
+    private fun assertDeleteDialog(note: String, amount: String) {
+        awaitDisplayed(hasText(label(R.string.confirm_delete_bill_title)))
+        awaitDisplayed(hasText(english.getString(R.string.dialog_delete_confirm_format, "$note • $amount")))
+    }
+
+    @Test
+    fun debtorHistoryKeyboardDeletesOnlySelectedUnlinkedRow() {
+        require(arguments.getString("notepayJourney") == "fresh-offline-api34")
+        require(arguments.getString("journeyFontScale")?.toFloat() == 2f)
+        require(arguments.getString("journeyTheme") == "light")
+        requireSafeTarget(0f)
+        if (databaseFile.exists()) verifyPristineLedger()
+        prepareFreshSettings("light")
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                val config = activity.resources.configuration
+                assertTrue("Need actual 320dp, got ${config.screenWidthDp}", abs(config.screenWidthDp - 320) <= 2)
+                assertEquals(2f, config.fontScale, 0.01f)
+            }
+            awaitDisplayed(clickDescription(R.string.nav_home))
+            compose.waitUntil(TIMEOUT) {
+                databaseFile.isFile && runCatching { readLedger { rowCount(it, "wallets") == 1L } }.getOrDefault(false)
+            }
+            verifyPristineLedger()
+
+            createLedgerTransaction("QA Link", 11_000, income = false)
+            splitOne("QA Link")
+            createLedgerTransaction("QA Receipt", 11_000, income = true)
+            val incomeId = transactionId("QA Receipt", 11_000, "INCOME")
+            openBillSplit()
+            openHistoryRoute()
+            click(clickText(R.string.action_confirm_payment))
+            scrollAndClick(clickText(R.string.billsplit_receive_by_transfer))
+            scrollAndClick(hasText("QA Receipt") and hasClickAction())
+            scrollAndClick(clickText(R.string.billsplit_confirm_reconcile))
+            awaitDisplayed(hasText(label(R.string.feedback_bill_split_reconciled)))
+            compose.waitUntil(TIMEOUT) {
+                historyRows().singleOrNull()?.let { it.paid && it.reconciliationId == incomeId } == true
+            }
+            awaitDisplayed(hasText(label(R.string.bill_split_title)))
+            pressBack()
+            awaitDisplayed(clickDescription(R.string.nav_home))
+
+            createLedgerTransaction("QA Second", 22_000, income = false)
+            splitOne("QA Second")
+            createLedgerTransaction("QA First", 33_000, income = false)
+            splitOne("QA First")
+            val before = historyRows()
+            assertEquals(listOf("QA First", "QA Second", "QA Link"), before.map { it.note })
+            assertEquals(listOf(3_300_000L, 2_200_000L, 1_100_000L), before.map { it.cents })
+            assertEquals(listOf(null, null, incomeId), before.map { it.reconciliationId })
+            assertEquals(listOf(false, false, true), before.map { it.paid })
+            val transactionsBefore = readTable("transactions")
+            val receiptsBefore = readTable("bill_split_create_receipts")
+            assertEquals(4, transactionsBefore.size)
+            assertEquals(3, receiptsBefore.size)
+            val first = deleteAction("QA First", "33.000 đ")
+            val second = deleteAction("QA Second", "22.000 đ")
+            val locked = deleteAction("QA Link", "11.000 đ")
+            val preceding = clickText(R.string.action_configure_vietqr)
+
+            openBillSplit()
+            openHistoryRoute()
+            scrollTo(hasText("QA Link")).assertIsDisplayed()
+            scrollTo(hasText(label(R.string.feedback_reconciliation_locked))).assertIsDisplayed()
+            assertEquals("Linked row must not offer Delete", 0, count(locked))
+            pressBack()
+            awaitDisplayed(hasText(label(R.string.bill_split_title)))
+            openHistoryRoute()
+
+            // After route entry no touch or SemanticsAction used at all.
+            tabTo(preceding, 12, forbidden = first or second)
+            keyboardPress(KeyEvent.KEYCODE_TAB)
+            assertFocusedTarget(first)
+            keyboardPress(KeyEvent.KEYCODE_ENTER)
+            assertDeleteDialog("QA First", "33.000 đ")
+            tabTo(clickText(R.string.action_cancel), 4)
+            keyboardPress(KeyEvent.KEYCODE_ENTER)
+            compose.waitUntil(TIMEOUT) { count(hasText(label(R.string.confirm_delete_bill_title))) == 0 }
+            awaitFocus(first).assertIsDisplayed()
+            assertEquals("Cancel changed a persisted split", before, historyRows())
+            assertEquals(transactionsBefore, readTable("transactions"))
+
+            keyboardPress(KeyEvent.KEYCODE_TAB)
+            assertFocusedTarget(second)
+            keyboardPress(KeyEvent.KEYCODE_ENTER)
+            assertDeleteDialog("QA Second", "22.000 đ")
+            tabTo(clickText(R.string.action_delete), 4)
+            keyboardPress(KeyEvent.KEYCODE_ENTER)
+            val expected = before.filterNot { it.id == before[1].id }
+            compose.waitUntil(TIMEOUT) { historyRows() == expected }
+            compose.waitUntil(TIMEOUT) { count(hasText(label(R.string.confirm_delete_bill_title))) == 0 }
+            awaitFocus(first or clickText(R.string.action_confirm_payment)).assertIsDisplayed()
+            assertEquals(0, count(second))
+            assertEquals(expected, historyRows())
+            assertEquals(transactionsBefore, readTable("transactions"))
+            assertEquals(receiptsBefore, readTable("bill_split_create_receipts"))
+            readLedger { db ->
+                db.rawQuery("PRAGMA foreign_key_check", null).use { assertFalse(it.moveToFirst()) }
+            }
+        }
+    }
+
+    private companion object {
+        const val TIMEOUT = 15_000L
+        const val NOTE = "QA-100 synthetic expense"
+        const val ALICE = "QA Alice"
+        const val BOB = "QA Bob"
+        const val EXPENSE_CENTS = 9_000_000L
+        const val SPLIT_CENTS = 3_000_000L
+        const val EXPENSE_VND = "90.000 đ"
+    }
+}

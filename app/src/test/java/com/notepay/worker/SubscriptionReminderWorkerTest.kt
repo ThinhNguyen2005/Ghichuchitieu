@@ -12,6 +12,8 @@ import com.notepay.core.platform.notification.NotificationHelper
 import com.notepay.domain.model.Subscription
 import com.notepay.domain.money.Money
 import com.notepay.domain.repository.SubscriptionRepository
+import io.mockk.coEvery
+import io.mockk.verify
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.slot
@@ -151,9 +153,27 @@ class SubscriptionReminderWorkerTest {
         assertThat(title).isEqualTo(context.getString(R.string.notif_subscription_due_today, "Spotify"))
     }
 
+    @Test
+    fun blockedStorageReturnsFailureWithoutReadingSubscriptions() = runTest {
+        val worker = SubscriptionReminderWorker(
+            context,
+            mockk<WorkerParameters>(relaxed = true),
+            subscriptionRepository,
+            mockk<com.notepay.data.local.DatabaseReadiness> { coEvery { ensureReady(any()) } returns false },
+        )
+        assertThat(worker.doWork()).isEqualTo(ListenableWorker.Result.failure(androidx.work.workDataOf("reason" to "storage_unavailable")))
+        verify(exactly = 0) { subscriptionRepository.observeUpcoming(any()) }
+        assertThat(Shadows.shadowOf(notificationManager).allNotifications).isEmpty()
+    }
+
     private fun createWorker(now: Instant): SubscriptionReminderWorker {
         val workerParams = mockk<WorkerParameters>(relaxed = true)
-        return SubscriptionReminderWorker(context, workerParams, subscriptionRepository).apply {
+        return SubscriptionReminderWorker(
+            context,
+            workerParams,
+            subscriptionRepository,
+            mockk<com.notepay.data.local.DatabaseReadiness> { coEvery { ensureReady(any()) } returns true },
+        ).apply {
             clock = object : Clock {
                 override fun now(): Instant = now
             }

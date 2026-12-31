@@ -1,4 +1,5 @@
 import org.gradle.api.GradleException
+import org.gradle.testing.jacoco.plugins.JacocoTaskExtension
 import java.io.File
 import java.util.Properties
 
@@ -67,9 +68,18 @@ val resolvedVersionCode = providers.environmentVariable("NOTEPAY_VERSION_CODE")
         }
     }
 
+val unitTestCoverageEnabled = providers.gradleProperty("notepay.enableUnitTestCoverage").orNull == "true"
+
 android {
     namespace = "com.notepay"
     compileSdk = 37
+
+    // Explicit lab sources never enter the standard instrumentation APK.
+    if (providers.gradleProperty("notepay.qa.productionJourney").orNull == "true") {
+        sourceSets.named("androidTest") {
+            kotlin.srcDir("src/qaJourneyAndroidTest/kotlin")
+        }
+    }
 
     defaultConfig {
         applicationId = "com.notepay"
@@ -117,6 +127,7 @@ android {
 
     buildTypes {
         debug {
+            enableUnitTestCoverage = unitTestCoverageEnabled
             isMinifyEnabled = false
             applicationIdSuffix = ".debug"
         }
@@ -171,6 +182,13 @@ android {
             isReturnDefaultValues = false
             all {
                 it.jvmArgs("-XX:+EnableDynamicAgentLoading", "-Xmx768m")
+                if (unitTestCoverageEnabled && it.name.endsWith("DebugUnitTest")) {
+                    it.extensions.getByType(JacocoTaskExtension::class.java).apply {
+                        // Robolectric loads application classes without a JVM code-source location.
+                        isIncludeNoLocationClasses = true
+                        includes = listOf("com.notepay.domain.*", "com.notepay.data.*")
+                    }
+                }
             }
         }
     }
@@ -224,6 +242,16 @@ composeCompiler {
 
 ksp {
     arg("room.schemaLocation", "$projectDir/schemas")
+}
+
+// Full and Play share the same Room database and checked-in schema directory.
+// Serialize production KSP writers without disabling parallel lint or test tasks.
+val roomSchemaWriters = tasks.matching {
+    it.name.startsWith("ksp") && it.name.endsWith("Kotlin") && !it.name.contains("Test")
+}
+roomSchemaWriters.configureEach {
+    val writerName = name
+    mustRunAfter(roomSchemaWriters.matching { it.name < writerName })
 }
 
 // Ensure KSP exports updated Room schema JSONs before debug/test assets are merged for MigrationTestHelper.
@@ -314,6 +342,12 @@ dependencies {
 
     // Gemini Nano qua Android AICore: inference local, không gửi dữ liệu tài chính lên cloud.
     implementation(libs.mlkit.genai.prompt)
+    constraints {
+        // ML Kit uses kotlinx-coroutines-guava, which currently requests Guava 32.0.0-jre.
+        implementation(libs.guava.android) {
+            because("Guava 33.8.0 includes fixes for CVE-2026-102554 and CVE-2026-118042")
+        }
+    }
     // Both flavors use the dynamic GMS Latin OCR module to avoid bundling ~40 MB of native OCR binaries.
     implementation(libs.mlkit.text.recognition.play)
 

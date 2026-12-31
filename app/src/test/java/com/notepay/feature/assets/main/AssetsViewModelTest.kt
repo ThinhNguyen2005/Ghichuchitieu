@@ -46,6 +46,41 @@ class AssetsViewModelTest {
     private val context: Context = mockk(relaxed = true)
 
     @Test
+    fun `default wallet commit requests one widget refresh and launcher failure does not invalidate selection`() = runTest {
+        every { context.getString(R.string.feedback_wallet_set_active) } returns "selected"
+        every { context.getString(R.string.feedback_wallet_switch_failed) } returns "selection failed"
+        val calls = mutableListOf<String>()
+        coEvery { walletRepository.setActive(1L) } coAnswers {
+            calls.add("wallet committed")
+            Unit
+        }
+        coEvery { walletRepository.setActive(2L) } throws IllegalStateException("database unavailable")
+        val viewModel = AssetsViewModel(
+            context = context,
+            walletRepository = walletRepository,
+            transactionRepository = transactionRepository,
+            getDebtSummaryUseCase = getDebtSummaryUseCase,
+            transferBetweenWalletsUseCase = transferBetweenWalletsUseCase,
+            currencyRateRepository = currencyRateRepository,
+            onDefaultWalletChanged = {
+                assertThat(it).isSameInstanceAs(context)
+                calls.add("widget refresh")
+                throw IllegalStateException("launcher unavailable")
+            },
+        )
+
+        viewModel.feedback.test {
+            viewModel.setActiveWallet(1L)
+            assertThat(awaitItem().type).isEqualTo(FeedbackType.Success)
+            viewModel.setActiveWallet(2L)
+            assertThat(awaitItem().type).isEqualTo(FeedbackType.Error)
+        }
+        assertThat(calls).containsExactly("wallet committed", "widget refresh").inOrder()
+        coVerify(exactly = 1) { walletRepository.setActive(1L) }
+        coVerify(exactly = 1) { walletRepository.setActive(2L) }
+    }
+
+    @Test
     fun `net worth calculates total assets minus liabilities and debt summary`() = runTest {
         val cashWallet = Wallet(
             id = 1L,
@@ -182,10 +217,16 @@ class AssetsViewModelTest {
         viewModel.submitAdjustBalance(walletId = 55L, newBalanceCents = 12_000_000_00L)
         advanceUntilIdle()
 
-        coVerify {
-            walletRepository.upsert(
-                match { it.id == 55L && it.initialBalance == Money(12_000_000_00L) }
-            )
+        coVerify(exactly = 1) {
+            walletRepository.upsert(investmentWallet.copy(initialBalance = Money(12_000_000_00L)))
+        }
+        coVerify(exactly = 1) { walletRepository.upsert(any()) }
+        coVerify(exactly = 0) {
+            transactionRepository.upsert(any())
+            transactionRepository.upsertPendingAutoCapture(any())
+            transactionRepository.upsertTransferPair(any(), any())
+            transactionRepository.linkAsInternalTransferPair(any(), any())
+            transactionRepository.delete(any())
         }
     }
 

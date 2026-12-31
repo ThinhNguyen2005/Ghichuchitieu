@@ -37,9 +37,9 @@ import com.notepay.core.designsystem.util.VietQrCardData
 import com.notepay.core.designsystem.util.VietQrCardRenderer
 import com.notepay.core.designsystem.util.VietQrGenerator
 import com.notepay.domain.money.Money
-import com.notepay.feature.billsplit.main.BillSplitItemState
 import com.notepay.feature.billsplit.main.BillSplitViewModel
 import com.notepay.feature.billsplit.main.sheet.PaymentReconciliationSheet
+import com.notepay.feature.billsplit.main.sheet.isLocalForReconciliation
 import com.notepay.feature.billsplit.main.sheet.VietQrConfigFullScreenDialog
 import kotlinx.coroutines.launch
 
@@ -97,7 +97,7 @@ fun DebtorDetailScreen(
     val shareQrChooserTitle = stringResource(R.string.billsplit_share_qr_image)
     val shareQrFailedMsg = stringResource(R.string.billsplit_share_qr_failed)
     var qrConfigWalletId by remember { mutableStateOf<Long?>(null) }
-    var pendingDeleteBill by remember { mutableStateOf<BillSplitItemState?>(null) }
+    var pendingDeleteSplitId by remember { mutableStateOf<Long?>(null) }
     var showReconciliationSheet by remember { mutableStateOf(false) }
 
     val qrConfigWallet = qrConfigWalletId?.let { id ->
@@ -309,7 +309,11 @@ fun DebtorDetailScreen(
                         items(allDebtorSplits, key = { it.split.id }) { item ->
                             DebtorHistoryItemCard(
                                 item = item,
-                                onDelete = { pendingDeleteBill = item },
+                                onDelete = {
+                                    if (item.split.reconciliationTxId == null) {
+                                        pendingDeleteSplitId = item.split.id
+                                    }
+                                },
                             )
                         }
                     }
@@ -349,19 +353,32 @@ fun DebtorDetailScreen(
         )
     }
 
-    pendingDeleteBill?.let { item ->
+    val pendingDeleteItem = allDebtorSplits.firstOrNull { item ->
+        item.split.id == pendingDeleteSplitId && item.split.reconciliationTxId == null
+    }
+    LaunchedEffect(pendingDeleteSplitId, pendingDeleteItem?.split?.id) {
+        if (pendingDeleteSplitId != null && pendingDeleteItem == null) {
+            pendingDeleteSplitId = null
+        }
+    }
+
+    pendingDeleteItem?.let { item ->
         val note = item.parentTransaction?.note ?: stringResource(R.string.debt_transaction_fallback)
         ConfirmDeleteDialog(
             title = stringResource(R.string.confirm_delete_bill_title),
             itemName = "$note • ${MoneyFormatter.format(item.split.amount)}",
             onConfirm = {
-                if (pendingDeleteBill?.split?.id == item.split.id) {
-                    pendingDeleteBill = null
-                    viewModel.deleteBillSplit(item.split.id)
+                if (pendingDeleteSplitId == item.split.id) {
+                    pendingDeleteSplitId = null
+                    // The repository repeats this check inside its delete transaction.
+                    val stillDeletable = allDebtorSplits.any { current ->
+                        current.split.id == item.split.id && current.split.reconciliationTxId == null
+                    }
+                    if (stillDeletable) viewModel.deleteBillSplit(item.split.id)
                 }
             },
             onDismiss = {
-                if (pendingDeleteBill?.split?.id == item.split.id) pendingDeleteBill = null
+                if (pendingDeleteSplitId == item.split.id) pendingDeleteSplitId = null
             },
         )
     }
@@ -370,6 +387,12 @@ fun DebtorDetailScreen(
         PaymentReconciliationSheet(
             debtorName = debtorName, totalDebt = Money(totalAmountCents),
             recentTransactions = state.recentTransactions, wallets = state.wallets,
+            allowTransferReconciliation = unpaidDebtorSplits.all { item ->
+                item.parentTransaction?.let { tx ->
+                    tx.type == com.notepay.domain.model.TransactionType.EXPENSE && !tx.isInternalTransfer &&
+                        tx.isLocalForReconciliation(item.wallet)
+                } == true
+            },
             onDismiss = { showReconciliationSheet = false },
             onConfirm = { incomeTxId ->
                 showReconciliationSheet = false
