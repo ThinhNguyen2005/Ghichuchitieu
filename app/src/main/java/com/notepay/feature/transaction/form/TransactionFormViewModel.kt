@@ -490,18 +490,9 @@ class TransactionFormViewModel @Inject constructor(
     // ── Save (Add or Edit) ────────────────────────────────────────────────────
 
     private fun save() {
-        TransactionSaveTrace.record(TransactionSaveTrace.Step.VM_ENTERED)
         val current = _state.value
-        if (current.isSaving) {
-            TransactionSaveTrace.record(TransactionSaveTrace.Step.SAVING_FENCE)
-            return
-        }
-        if (_savedTransaction.value != null) {
-            TransactionSaveTrace.record(TransactionSaveTrace.Step.SAVED_FENCE)
-            return
-        }
+        if (current.isSaving || _savedTransaction.value != null) return
         if (!isEditMode && !hasValidCategoryForSave(current)) {
-            TransactionSaveTrace.record(TransactionSaveTrace.Step.CATEGORY_REJECTED)
             _feedback.tryEmit(
                 UiFeedback(context.getString(R.string.transaction_validation_category), type = FeedbackType.Error),
             )
@@ -511,7 +502,6 @@ class TransactionFormViewModel @Inject constructor(
             val evaluated = CalculatorEngine.equals(current.calcState)
             commitCalcState(evaluated)
             if (evaluated.error == CalculatorError.DIVISION_BY_ZERO) {
-                TransactionSaveTrace.record(TransactionSaveTrace.Step.DIVISION_REJECTED)
                 _feedback.tryEmit(
                     UiFeedback(context.getString(R.string.error_division_by_zero), type = FeedbackType.Error),
                 )
@@ -526,7 +516,6 @@ class TransactionFormViewModel @Inject constructor(
             )
         } else {
             val currentState = _state.value
-            TransactionSaveTrace.record(TransactionSaveTrace.Step.DELEGATE_NEW)
             persistenceDelegate.saveNew(
                 current = currentState,
                 hasValidCategory = hasValidCategoryForSave(currentState),

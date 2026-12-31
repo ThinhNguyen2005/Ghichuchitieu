@@ -62,7 +62,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.notepay.R
 import com.notepay.core.designsystem.component.effect.AppAtmosphericBackground
 import com.notepay.core.designsystem.component.effect.iosCardShadow
-import com.notepay.core.designsystem.feedback.FeedbackSnackbarOverlay
+import com.notepay.core.designsystem.feedback.FeedbackSnackbarHost
 import com.notepay.core.designsystem.feedback.UiFeedback
 import com.notepay.core.designsystem.feedback.rememberLatestFeedbackDispatcher
 import com.notepay.core.designsystem.formatter.TransactionDateLabelFormatter
@@ -243,6 +243,10 @@ internal fun TransactionFormContent(
                 },
             )
 
+            // Keep form-specific validation and Retry feedback in layout,
+            // rather than covering the keypad or primary Save action.
+            FeedbackSnackbarHost(hostState = snackbarHostState)
+
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -268,8 +272,6 @@ internal fun TransactionFormContent(
                 }
             }
         }
-
-        FeedbackSnackbarOverlay(hostState = snackbarHostState)
     }
 
     TransactionFormDialogs(state = state, onEvent = onEvent)

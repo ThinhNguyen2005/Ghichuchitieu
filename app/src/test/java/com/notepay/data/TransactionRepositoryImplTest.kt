@@ -4,6 +4,7 @@ import com.google.common.truth.Truth.assertThat
 import com.notepay.data.local.NotePayDatabase
 import com.notepay.data.local.dao.TransactionDao
 import com.notepay.data.local.entity.TransactionEntity
+import com.notepay.data.local.model.WalletBalanceEntry
 import com.notepay.data.local.model.WalletStatsProjection
 import com.notepay.data.mapper.TransactionMapper
 import com.notepay.data.repository.CategoryRepositoryImpl
@@ -146,6 +147,9 @@ class TransactionRepositoryImplTest {
         override fun observeAllOccurredDates(): Flow<List<Long>> = flow.map { list -> list.map { it.occurredAt } }
         override fun observeRecentNonTransfers(sinceMillis: Long): Flow<List<TransactionEntity>> = flow.map { list -> list.filter { it.occurredAt >= sinceMillis } }
         override fun observeByWallet(walletId: Long): Flow<List<TransactionEntity>> = flow
+        override suspend fun getBalanceEntries(walletId: Long): List<WalletBalanceEntry> =
+            flow.value.filter { it.walletId == walletId && it.deletedAtEpochMs == null }
+                .map { WalletBalanceEntry(it.amountCents, it.type) }
         override fun observeByWalletAndRange(walletId: Long, startMillis: Long, endMillis: Long): Flow<List<TransactionEntity>> =
             flow.map { entities -> entities.filter { it.walletId == walletId && it.occurredAt in startMillis..endMillis } }
         override fun observeWalletStats(

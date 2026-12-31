@@ -114,12 +114,8 @@ internal class TransactionFormPersistenceDelegate(
         hasValidCategory: Boolean,
         onRetrySave: () -> Unit,
     ) {
-        if (current.isSaving) {
-            TransactionSaveTrace.record(TransactionSaveTrace.Step.DELEGATE_SAVING_FENCE)
-            return
-        }
+        if (current.isSaving) return
         if (!hasValidCategory) {
-            TransactionSaveTrace.record(TransactionSaveTrace.Step.DELEGATE_CATEGORY_REJECTED)
             scope.launch {
                 emitFeedback(UiFeedback(context.getString(R.string.transaction_validation_category), type = FeedbackType.Error))
             }
@@ -127,7 +123,6 @@ internal class TransactionFormPersistenceDelegate(
         }
         val errors = TransactionFormValidator.validate(current.amount, current.walletId, current.note)
         if (errors.isNotEmpty()) {
-            TransactionSaveTrace.record(TransactionSaveTrace.Step.VALIDATION_REJECTED)
             state.update { it.copy(errors = errors) }
             val amountMissing = current.amount == null || current.amount.amountInCents <= 0L
             val messageRes = when {
@@ -144,7 +139,6 @@ internal class TransactionFormPersistenceDelegate(
 
         state.update { it.copy(isSaving = true, errors = emptySet()) }
         scope.launch(ioDispatcher) {
-            TransactionSaveTrace.record(TransactionSaveTrace.Step.PERSISTENCE_START)
             val transaction = Transaction(
                 amount = amount,
                 type = current.type,
@@ -157,7 +151,6 @@ internal class TransactionFormPersistenceDelegate(
             val savedId = result.getOrNull()
             val targetWallet = current.availableWallets.firstOrNull { it.id == walletId }
             if (savedId != null) {
-                TransactionSaveTrace.record(TransactionSaveTrace.Step.PERSISTENCE_SUCCESS)
                 publishSaved(
                     transactionId = savedId,
                     transaction = transaction,
@@ -166,7 +159,6 @@ internal class TransactionFormPersistenceDelegate(
                     successMessage = R.string.feedback_transaction_created,
                 )
             } else {
-                TransactionSaveTrace.record(TransactionSaveTrace.Step.PERSISTENCE_FAILURE)
                 state.update { it.copy(isSaving = false) }
                 val isPermissionError = result.exceptionOrNull() is SharedWalletPermissionDeniedException
                 val errMsgRes = if (isPermissionError) {
@@ -281,7 +273,6 @@ internal class TransactionFormPersistenceDelegate(
                 followUpWarning = followUpWarning,
             ),
         )
-        TransactionSaveTrace.record(TransactionSaveTrace.Step.RESULT_PUBLISHED)
     }
 
     private fun mergeDateWithOriginalTime(originalInstant: Instant, chosenInstant: Instant): Instant {
