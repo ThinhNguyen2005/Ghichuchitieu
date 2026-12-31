@@ -45,8 +45,6 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -55,10 +53,8 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -111,12 +107,13 @@ class StatsViewModel internal constructor(
     private val today: LocalDate
         get() = clock.now().toLocalDateTime(zone).date
     private var lastKnownToday: LocalDate = today
-    private val refreshTrigger = MutableStateFlow(0)
 
     private val initialPeriod = periodFor(LocalDate(lastKnownToday.year, lastKnownToday.month.number, 1), StatsRange.MONTH)
-    private val _periodSelection = MutableStateFlow(PeriodSelection(period = initialPeriod))
+    private val _periodSelection = MutableStateFlow(
+        PeriodSelection(initialStatsSelection(initialPeriod, lastKnownToday, zone)),
+    )
     val currentPeriod: StateFlow<StatsPeriod> = _periodSelection
-        .map { it.period }
+        .map { it.key.period }
         .stateIn(viewModelScope, SharingStarted.Eagerly, initialPeriod)
     val selectedCategory: StateFlow<Category?> = _periodSelection
         .map { it.selectedCategory }
@@ -134,23 +131,14 @@ class StatsViewModel internal constructor(
     )
 
     private val filterState = combine(
-        _periodSelection.map { it.period }.distinctUntilChanged(),
+        _periodSelection.map { it.key }.distinctUntilChanged(),
         _trendWindow,
         _vndRates,
-        refreshTrigger,
-    ) { period, window, vndRates, _ ->
-        FilterState(period, window, vndRates, today)
+    ) { selection, window, vndRates ->
+        FilterState(selection, window, vndRates)
     }.distinctUntilChanged()
 
-    @OptIn(ExperimentalCoroutinesApi::class)
-    private val observedTransactions: Flow<StatsQuerySnapshot> = filterState
-        .map { computeStatsQueryRange(it.period, it.today, zone) }
-        .distinctUntilChanged()
-        .flatMapLatest { range ->
-            val rows = if (range == null) transactionRepo.observeAll() else transactionRepo.observeByRange(range.first, range.second)
-            rows.map { StatsQuerySnapshot(range, it) }
-                .onStart { emit(StatsQuerySnapshot(range, transactions = null)) }
-        }
+    private val observedTransactions = observeStatsQuerySnapshots(_periodSelection.map { it.key.query }, transactionRepo)
 
     private val _localAdvisor = MutableStateFlow(LocalAdvisorUiState())
     private val longTermTrendAnalyzer = LongTermTrendAnalyzer()
@@ -170,15 +158,15 @@ class StatsViewModel internal constructor(
         val previousToday = lastKnownToday
         val updatedToday = today
         if (updatedToday != previousToday) {
-            updateAdvisorRequest(null)
             lastKnownToday = updatedToday
-            val current = _periodSelection.value.period
+            val current = _periodSelection.value.key.period
             val wasViewingPreviousMonth = current.range == StatsRange.MONTH && current.contains(previousToday)
             if (wasViewingPreviousMonth && !current.contains(updatedToday)) {
                 setPeriodSelection(periodFor(LocalDate(updatedToday.year, updatedToday.month.number, 1), StatsRange.MONTH))
+            } else {
+                setPeriodSelection(current, clearCategory = false)
             }
         }
-        refreshTrigger.update { it + 1 }
     }
 
     fun sendAdviceFeedback(adviceId: String, score: Int) {
@@ -187,22 +175,24 @@ class StatsViewModel internal constructor(
         }
     }
 
-    private val baseState: StateFlow<StatsUiState> = combine(
+    private val baseState: StateFlow<CalculatedStatsState> = combine(
         observedTransactions,
         walletRepo.observeAll(),
         subscriptionRepo.observeAll(),
         advisorFeedbackStore.feedbacks,
         filterState,
     ) { querySnapshot, wallets, subscriptions, feedbacks, filters ->
-        val period = filters.period
-        val currentToday = filters.today
-        // A period and its query result must belong to the same range. Until a
-        // wider query emits, never report old partial totals under the new label.
-        if (querySnapshot.range != computeStatsQueryRange(period, currentToday, zone) ||
-            querySnapshot.transactions == null
-        ) {
-            updateAdvisorRequest(null)
-            return@combine StatsUiState(currentPeriod = period, trendWindow = filters.trendWindow)
+        val selection = filters.selection
+        val period = selection.period
+        val currentToday = selection.anchorToday
+        // A repeated range after leaving it belongs to a new query generation.
+        // Even an identical numeric range may not adopt rows from its predecessor.
+        if (querySnapshot.key != selection.query || querySnapshot.transactions == null) {
+            updateAdvisorRequest(null, selection.generation)
+            return@combine CalculatedStatsState(
+                selection.generation,
+                StatsUiState(currentPeriod = period, trendWindow = filters.trendWindow),
+            )
         }
         val allTransactions = querySnapshot.transactions
         val activeWallet = wallets.find { it.isActive } ?: wallets.firstOrNull()
@@ -340,6 +330,7 @@ class StatsViewModel internal constructor(
                 AdvisorRequest(
                     period = period,
                     anchorToday = currentToday,
+                    selectionGeneration = selection.generation,
                     prediction = value,
                     budgetLimitInCents = limitInCents,
                     incomeInCents = income.amountInCents,
@@ -352,6 +343,7 @@ class StatsViewModel internal constructor(
                     },
                 )
             },
+            selection.generation,
         )
 
         // 8. Biểu đồ xu hướng dùng cùng bộ lọc ví với phần còn lại của màn hình.
@@ -392,7 +384,7 @@ class StatsViewModel internal constructor(
             vndRates = vndRates,
         )
 
-        StatsUiState(
+        val calculated = StatsUiState(
             totalIncome = income,
             totalExpense = expense,
             balance = income - expense,
@@ -423,23 +415,25 @@ class StatsViewModel internal constructor(
             detectedSubscriptions = detectedSubscriptions,
             longTermTrend = longTermTrend,
         )
+        CalculatedStatsState(selection.generation, calculated)
     }
         .flowOn(Dispatchers.Default)
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5_000),
-            initialValue = StatsUiState(),
+            initialValue = CalculatedStatsState(-1L, StatsUiState()),
         )
 
     val state: StateFlow<StatsUiState> = combine(
         baseState,
         _localAdvisor,
         _periodSelection,
-    ) { base, advisor, selection ->
-        // Selection is also observed on Main; don't expose a completed snapshot
-        // for the previous period while the background calculation catches up.
-        if (base.currentPeriod != selection.period) {
-            return@combine loadingStatsState(selection.period, base.trendWindow, advisor.availability)
+    ) { calculated, advisor, selection ->
+        val base = calculated.state
+        // Equality of the visible period alone is insufficient for MONTH → ALL → MONTH.
+        // Require the calculation to carry the current selection generation.
+        if (calculated.generation != selection.key.generation || base.currentPeriod != selection.key.period) {
+            return@combine loadingStatsState(selection.key.period, base.trendWindow, advisor.availability)
         }
         if (base.isLoading) {
             return@combine base.copy(localAdvisor = LocalAdvisorUiState(availability = advisor.availability))
@@ -474,7 +468,7 @@ class StatsViewModel internal constructor(
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
-        initialValue = baseState.value.copy(
+        initialValue = baseState.value.state.copy(
             localAdvisor = _localAdvisor.value,
             selectedCategory = _periodSelection.value.selectedCategory,
         ),
@@ -516,7 +510,8 @@ class StatsViewModel internal constructor(
 
     private fun isCurrentAdvisorRequest(request: AdvisorRequest): Boolean =
         latestAdvisorRequest === request &&
-            request.period == _periodSelection.value.period &&
+            request.period == _periodSelection.value.key.period &&
+            request.selectionGeneration == _periodSelection.value.key.generation &&
             request.anchorToday == today
 
     private fun resetLocalAdviceAfterFailure(request: AdvisorRequest): Boolean = synchronized(advisorLock) {
@@ -539,9 +534,10 @@ class StatsViewModel internal constructor(
         }
     }
 
-    private fun updateAdvisorRequest(request: AdvisorRequest?) = synchronized(advisorLock) {
+    private fun updateAdvisorRequest(request: AdvisorRequest?, selectionGeneration: Long) = synchronized(advisorLock) {
+        if (selectionGeneration != _periodSelection.value.key.generation) return@synchronized
         if (request != null &&
-            (request.period != _periodSelection.value.period || request.anchorToday != today)
+            (request.period != _periodSelection.value.key.period || request.anchorToday != today)
         ) return@synchronized
         if (latestAdvisorRequest == request) return@synchronized
         latestAdvisorRequest = request
@@ -553,19 +549,21 @@ class StatsViewModel internal constructor(
         _periodSelection.update { it.copy(selectedCategory = category) }
     }
 
-    private fun setPeriodSelection(period: StatsPeriod): Unit = synchronized(advisorLock) {
-        val changed = period != _periodSelection.value.period
-        _periodSelection.value = PeriodSelection(period = period, selectedCategory = null)
-        if (changed) updateAdvisorRequest(null)
+    private fun setPeriodSelection(period: StatsPeriod, clearCategory: Boolean = true): Unit = synchronized(advisorLock) {
+        val old = _periodSelection.value
+        val anchorToday = today
+        val next = old.key.advance(period, anchorToday, computeStatsQueryRange(period, anchorToday, zone))
+        _periodSelection.value = old.copy(key = next, selectedCategory = old.selectedCategory.takeUnless { clearCategory })
+        if (next != old.key) updateAdvisorRequest(null, next.generation)
     }
 
     fun previousPeriod() {
-        val current = _periodSelection.value.period
+        val current = _periodSelection.value.key.period
         setPeriodSelection(current.shift(-1) ?: current)
     }
 
     fun nextPeriod() {
-        val current = _periodSelection.value.period
+        val current = _periodSelection.value.key.period
         val next = current.shift(1) ?: return
         if (next.start != null && next.start > today) return
         setPeriodSelection(next)
@@ -649,25 +647,25 @@ class StatsViewModel internal constructor(
 private const val STATS_LOOKBACK_MONTHS = 25
 
 private data class PeriodSelection(
-    val period: StatsPeriod,
+    val key: StatsSelectionKey,
     val selectedCategory: Category? = null,
 )
 
 private data class FilterState(
-    val period: StatsPeriod,
+    val selection: StatsSelectionKey,
     val trendWindow: TrendWindow,
     val vndRates: Map<String, BigDecimal>?,
-    val today: LocalDate,
 )
 
-private data class StatsQuerySnapshot(
-    val range: Pair<Long, Long>?,
-    val transactions: List<Transaction>?,
+private data class CalculatedStatsState(
+    val generation: Long,
+    val state: StatsUiState,
 )
 
 private data class AdvisorRequest(
     val period: StatsPeriod,
     val anchorToday: LocalDate,
+    val selectionGeneration: Long,
     val prediction: SpendingPrediction,
     val budgetLimitInCents: Long?,
     val incomeInCents: Long,
@@ -713,6 +711,9 @@ private fun AdvisorRequest.toAdvisorInput(context: Context): BudgetAdvisorInput 
         )
     },
 )
+
+private fun initialStatsSelection(period: StatsPeriod, today: LocalDate, zone: TimeZone): StatsSelectionKey =
+    StatsSelectionKey(period, today, StatsQueryKey(computeStatsQueryRange(period, today, zone)))
 
 private fun computeStatsQueryRange(
     period: StatsPeriod,
