@@ -116,6 +116,33 @@ val other: com.notepay.feature.home2.Main? = null
             ("CrossFeatureReference", 5, "com.notepay.feature.home2.Main"),
         ])
 
+    def test_compose_file_with_separate_dao_helper_reports_file_dependency_only(self):
+        source = """package com.notepay.feature.home
+import androidx.compose.runtime.Composable
+import com.notepay.data.local.dao.TransactionDao
+class Helper(val dao: TransactionDao)
+@Composable fun Home() = Unit
+"""
+        self.assertEqual(list(findings_for(source)), [
+            ("ComposeDaoReference", 3, "com.notepay.data.local.dao.TransactionDao"),
+        ])
+
+    def test_reject_wildcard_exception_and_invalid_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp) / "exceptions.json"
+            entry = {"rule": "CrossFeatureReference", "path": "app/src/full/kotlin/Home.kt",
+                     "references": ["com.notepay.feature.auth.Main"], "reason": "Route",
+                     "review_on": "2099-01-01"}
+            for changes in ({"references": ["com.notepay.feature.auth.*"]},
+                            {"references": []},
+                            {"path": "app/src/full/kotlin/*.kt"},
+                            {"path": "app/src/full/kotlin/../Home.kt"},
+                            {"path": "app/src/test/kotlin/Home.kt"}):
+                with self.subTest(changes=changes):
+                    config.write_text(json.dumps([{**entry, **changes}]))
+                    with self.assertRaises(ValueError):
+                        read_exceptions(config, date(2080, 1, 1))
+
     def test_exact_exception_expiry_and_cli_never_blocks_on_findings(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -142,6 +169,7 @@ val other: com.notepay.feature.home2.Main? = null
             e = read_exceptions(config, date(2080, 1, 1))
             report = scan(root, e)
             self.assertEqual(report["source_files"], 1)
+            self.assertEqual(report["source_files_by_set"], {"main": 0, "full": 1, "play": 0})
             self.assertEqual([item["status"] for item in report["findings"]], ["exception", "candidate"])
             self.assertEqual([item["reference"] for item in report["unused_exceptions"]],
                              ["com.notepay.feature.auth.Unused"])
@@ -151,11 +179,12 @@ val other: com.notepay.feature.home2.Main? = null
             report_file = root / "report.json"
             result = subprocess.run(
                 [sys.executable, str(Path(__file__).with_name("report_architecture.py")),
-                 "--root", str(root), "--json-out", str(report_file)],
+                 "--root", str(root), "--json-out", str(report_file), "--source-revision", "0" * 40],
                 text=True, capture_output=True, check=True,
             )
             self.assertIn("Home.kt:3: CrossFeatureReference [candidate]", result.stdout)
             self.assertEqual(json.loads(report_file.read_text())["mode"], "report-only")
+            self.assertEqual(json.loads(report_file.read_text())["source_revision"], "0" * 40)
 
 
 if __name__ == "__main__":

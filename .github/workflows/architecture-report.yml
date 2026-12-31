@@ -38,9 +38,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          git rev-parse HEAD
+          revision=$(git rev-parse HEAD)
+          echo "$revision"
           TIMEFORMAT='Report wall time: %3R s'
-          time python3 scripts/report_architecture.py --json-out architecture-report.json | tee architecture-report.txt
+          time python3 scripts/report_architecture.py --source-revision "$revision" --json-out architecture-report.json | tee architecture-report.txt
           {
             echo '### Kotlin boundary inventory (advisory)'
             echo

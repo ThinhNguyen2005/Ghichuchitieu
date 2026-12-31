@@ -5,7 +5,7 @@ import argparse
 from collections import Counter
 from datetime import date
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import time
 
@@ -150,10 +150,21 @@ def read_exceptions(path, today):
     records = {}
     for entry in json.loads(path.read_text(encoding="utf-8")):
         rule, file, reason = (entry[key] for key in ("rule", "path", "reason"))
-        if rule not in RULES or not reason.strip():
+        parts = PurePosixPath(file).parts
+        if (rule not in RULES or not reason.strip()
+                or len(parts) < 5 or parts[:2] != ("app", "src")
+                or parts[2] not in SOURCE_SETS or parts[3] not in ("java", "kotlin")
+                or not file.endswith(".kt") or file != PurePosixPath(file).as_posix()
+                or ".." in parts or re.search(r"[*?\[\]\\]", file)):
             raise ValueError(f"Invalid exception for {file}")
         review = date.fromisoformat(entry["review_on"])
-        for symbol in entry["references"]:
+        symbols = entry["references"]
+        if not isinstance(symbols, list) or not symbols:
+            raise ValueError(f"Missing exception references for {file}")
+        for symbol in symbols:
+            if not isinstance(symbol, str) or not re.fullmatch(rf"(?:{IDENTIFIER})(?:\.(?:{IDENTIFIER}))+", symbol) \
+                    or re.search(r"[*?\[\]\\]", symbol):
+                raise ValueError(f"Exception must use an exact reference: {symbol}")
             key = (rule, file, symbol)
             if key in records:
                 raise ValueError(f"Duplicate architecture exception: {key}")
@@ -193,6 +204,8 @@ def scan(root, exceptions):
     return {
         "mode": "report-only",
         "source_files": len(paths),
+        "source_files_by_set": {source_set: sum(path.relative_to(root).parts[2] == source_set for path in paths)
+                                for source_set in SOURCE_SETS},
         "findings": sorted(results, key=lambda item: (item["path"], item["line"], item["rule"])),
         "unused_exceptions": [
             {"rule": rule, "path": path, "reference": symbol}
@@ -205,11 +218,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path.cwd())
     parser.add_argument("--json-out", type=Path)
+    parser.add_argument("--source-revision", help="Exact checkout SHA for an externally verified source tree")
     args = parser.parse_args()
     root = args.root.resolve()
     start = time.perf_counter()
     report = scan(root, read_exceptions(root / "config/architecture/exceptions.json", date.today()))
     report["scan_ms"] = round((time.perf_counter() - start) * 1000, 1)
+    if args.source_revision:
+        if not re.fullmatch(r"[0-9a-f]{40}", args.source_revision):
+            parser.error("--source-revision must be a 40-character Git SHA")
+        report["source_revision"] = args.source_revision
     counts = Counter((finding["rule"], finding["status"]) for finding in report["findings"])
     print(f'Architecture pilot (report-only): {report["source_files"]} Kotlin files; {report["scan_ms"]} ms')
     for rule in RULES:
