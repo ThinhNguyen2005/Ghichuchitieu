@@ -37,6 +37,8 @@ Trong checkout riêng sạch, JBR/JDK 21 theo cấu hình repo, SDK API 37 và t
 ./gradlew -Pnotepay.benchmark=true :app:assemblePlayBenchmark :macrobenchmark:assemblePlayBenchmark --max-workers=1
 ```
 
+Lần CI đầu [job 163785653165](https://github.com/ThinhNguyen2005/Ghichuchitieu/actions/runs/52904103426/job/163785653165) fail trước compile: test plugin cùng AGP đã trên classpath nhưng không được khai báo version ở root. Root dùng alias apply false đồng phiên bản giống app plugin; cần chứng minh job sau pass.
+
 Job riêng `Macrobenchmark lab pilot` trên PR chỉ compile Full, kiểm manifest APK và ký lab, cũng kiểm bốn merged manifest Full/Play Debug/Release không có fixture/profileable (không build/ký APK release). Khi dùng workflow_dispatch sau khi workflow được tích hợp, chọn Full/Play, `smoke=true` chỉ để chạy API34 x86_64: actual caller-denial/seed và cold startup **một iteration**. Chỉ smoke emulator mới có `androidx.benchmark.suppressErrors=EMULATOR`; smoke fail nếu không có đủ 2 testcase thực thi, không coi timing emulator là baseline. Không chạy matrix đo 30 iterations tự động trên PR; chi phí runner hạn chế.
 
 Đo vật lý (không suppress benchmark errors; thiết bị lab trống, cố định model/API, ABI, refresh, nhiệt, pin, font scale/settings, seed date/timezone; chỉ cài package lab):
