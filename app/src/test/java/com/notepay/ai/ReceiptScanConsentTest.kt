@@ -9,6 +9,8 @@ import com.notepay.BuildConfig
 import com.notepay.R
 import com.notepay.data.datastore.AiSettingsDataStore
 import com.notepay.data.security.JvmAesGcmSecretCipher
+import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
@@ -40,6 +42,50 @@ import org.robolectric.annotation.GraphicsMode
 class ReceiptScanConsentTest {
     @get:Rule
     val files = TemporaryFolder()
+
+    @Test
+    fun `OCR keeps extracted amount but drops the full receipt note fallback`() = runBlocking {
+        val advisor = mockk<CloudGeminiAdvisor>()
+        coEvery { advisor.captureReceiptConsentRevision() } returns null
+        val scanner = LocalTransactionImageScanner(RuntimeEnvironment.getApplication(), advisor, Dispatchers.Default)
+        val uri = receiptImageUri()
+        val accountLine = "Số tài khoản 123456789"
+
+        val withoutNote = scanner.scan(uri) { listOf(accountLine, "mua 500") }
+        assertThat(withoutNote.source).isEqualTo(LocalImageScanResult.Source.OCR)
+        assertThat(withoutNote.amountInput).isEqualTo("500")
+        assertThat(withoutNote.note).isNull()
+
+        val withNote = scanner.scan(uri) { listOf(accountLine, "mua 500 Cà phê") }
+        assertThat(withNote.source).isEqualTo(LocalImageScanResult.Source.OCR)
+        assertThat(withNote.amountInput).isEqualTo("500")
+        assertThat(withNote.note).isEqualTo("Cà phê")
+        coVerify(exactly = 0) { advisor.extractReceiptInfo(any(), any()) }
+    }
+
+    @Test
+    fun `cloud receipt note drops raw and redacted echoes but keeps legitimate fields`() = runBlocking {
+        val advisor = mockk<CloudGeminiAdvisor>()
+        coEvery { advisor.captureReceiptConsentRevision() } returns 1L
+        val scanner = LocalTransactionImageScanner(RuntimeEnvironment.getApplication(), advisor, Dispatchers.Default)
+        val uri = receiptImageUri()
+        val source = listOf("Số tài khoản 123456789", "Biên lai mẫu")
+        val rawText = source.joinToString("\n")
+        val redactedEcho = ReceiptOcrPiiRedactor.redact(rawText).replace("\n", "   ")
+
+        val expectedNote = "Cửa hàng mẫu"
+        for ((merchant, note) in listOf(expectedNote to rawText, redactedEcho to expectedNote)) {
+            coEvery { advisor.extractReceiptInfo(rawText, 1L) } returns SmartReceiptExtractionResult(
+                amountInCents = 50_000L,
+                merchant = merchant,
+                note = note,
+            )
+            val result = scanner.scan(uri) { source }
+            assertThat(result.source).isEqualTo(LocalImageScanResult.Source.CLOUD_AI)
+            assertThat(result.amountInput).isEqualTo("500")
+            assertThat(result.note).isEqualTo(expectedNote)
+        }
+    }
 
     @Test
     fun `revoking and regranting during OCR cannot revive a scan`() = runBlocking {
@@ -150,17 +196,7 @@ class ReceiptScanConsentTest {
                 restClient = transport,
             )
             val scanner = LocalTransactionImageScanner(context, advisor, Dispatchers.Default)
-            val image = files.newFile("receipt.png")
-            Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888).let { bitmap ->
-                try {
-                    image.outputStream().use { stream ->
-                        check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream))
-                    }
-                } finally {
-                    bitmap.recycle()
-                }
-            }
-            val uri = Uri.fromFile(image)
+            val uri = receiptImageUri()
             val ocrStarted = CompletableDeferred<Unit>()
             val releaseOcr = CompletableDeferred<Unit>()
             val oldScan = async {
@@ -216,5 +252,18 @@ class ReceiptScanConsentTest {
         } finally {
             storeJob.cancelAndJoin()
         }
+    }
+
+    private fun receiptImageUri(): Uri {
+        val image = files.newFile("receipt.png")
+        val bitmap = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888)
+        try {
+            image.outputStream().use { stream ->
+                check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream))
+            }
+        } finally {
+            bitmap.recycle()
+        }
+        return Uri.fromFile(image)
     }
 }

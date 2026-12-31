@@ -72,6 +72,7 @@ class LocalTransactionImageScanner @Inject constructor(
 
             val reconstructedLines = recognize(bitmap)
             val fullRawText = reconstructedLines.joinToString("\n")
+            val normalizedOcrText = fullRawText.normalizedReceiptText()
             val payload = com.notepay.domain.ingestion.RawTransactionPayload(
                 rawText = fullRawText,
                 source = com.notepay.domain.ingestion.TransactionInputSource.OCR_SCREENSHOT
@@ -81,7 +82,7 @@ class LocalTransactionImageScanner @Inject constructor(
                     val majorUnits = result.amount.amountInCents / 100L
                     LocalImageScanResult(
                         amountInput = majorUnits.toString(),
-                        note = result.note.takeIf { it.isNotBlank() },
+                        note = result.note.takeUnlessOcrEcho(normalizedOcrText),
                         message = context.getString(R.string.image_scan_ocr_success),
                         source = LocalImageScanResult.Source.OCR,
                     )
@@ -92,8 +93,9 @@ class LocalTransactionImageScanner @Inject constructor(
 
                     if (aiExtraction?.amountInCents != null) {
                         val majorUnits = aiExtraction.amountInCents / 100L
+                        val redactedOcrText = ReceiptOcrPiiRedactor.redact(fullRawText).normalizedReceiptText()
                         val noteText = listOfNotNull(aiExtraction.merchant, aiExtraction.note)
-                            .filter { it.isNotBlank() }
+                            .mapNotNull { it.takeUnlessOcrEcho(normalizedOcrText, redactedOcrText) }
                             .joinToString(" - ")
                             .takeIf { it.isNotBlank() }
                         LocalImageScanResult(
@@ -129,6 +131,14 @@ class LocalTransactionImageScanner @Inject constructor(
             if (!bitmap.isRecycled) bitmap.recycle()
         }
     }
+
+    private fun String.takeUnlessOcrEcho(vararg ocrTexts: String): String? {
+        val normalized = normalizedReceiptText()
+        if (normalized.isEmpty()) return null
+        return takeUnless { ocrTexts.any { normalized.equals(it, ignoreCase = true) } }
+    }
+
+    private fun String.normalizedReceiptText(): String = trim().replace(RECEIPT_WHITESPACE, " ")
 
     private suspend fun recognizeLines(bitmap: Bitmap): List<String> {
         val recognizer: TextRecognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
@@ -271,6 +281,7 @@ class LocalTransactionImageScanner @Inject constructor(
     private data class AmountCandidate(val value: Long, val score: Int)
 
     internal companion object {
+        private val RECEIPT_WHITESPACE = Regex("""\s+""")
         const val MAX_IMAGE_SIDE = 2048
         private val EMV_AMOUNT_REGEX = Regex("^\\d+(\\.\\d+)?$")
 
