@@ -59,6 +59,7 @@ import androidx.compose.ui.unit.dp
 import com.notepay.R
 import com.notepay.core.designsystem.component.effect.NotePayModalBottomSheet
 import com.notepay.domain.model.Transaction
+import com.notepay.domain.model.SyncStatus
 import com.notepay.domain.model.TransactionType
 import com.notepay.domain.model.Wallet
 import com.notepay.domain.money.Money
@@ -66,6 +67,12 @@ import com.notepay.core.designsystem.formatter.PresentationDateFormatter
 import com.notepay.core.designsystem.theme.AppTheme
 import com.notepay.core.designsystem.formatter.MoneyFormatter
 import com.notepay.core.designsystem.util.localizedName
+
+internal fun Transaction.isLocalForReconciliation(wallet: Wallet?): Boolean {
+    val localWallet = wallet != null && !wallet.isShared && wallet.remoteId.isNullOrBlank()
+    val localTx = remoteId.isNullOrBlank() && syncStatus == SyncStatus.LOCAL_ONLY && deletedAtEpochMs == null
+    return localWallet && wallet?.syncStatus == SyncStatus.LOCAL_ONLY && localTx
+}
 
 private enum class ReconciliationMethod {
     CASH, TRANSFER
@@ -79,6 +86,7 @@ fun PaymentReconciliationSheet(
     recentTransactions: List<Transaction>,
     wallets: List<Wallet>,
     onDismiss: () -> Unit,
+    allowTransferReconciliation: Boolean = true,
     onConfirm: (incomeTxId: Long?) -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
@@ -86,9 +94,13 @@ fun PaymentReconciliationSheet(
     var selectedIncomeTxId by remember { mutableStateOf<Long?>(null) }
 
     // 1. Tối ưu: remember thuần túy thay vì bọc derivedStateOf thừa
-    val incomeTransactions = remember(recentTransactions) {
+    val incomeTransactions = remember(recentTransactions, wallets, allowTransferReconciliation) {
         recentTransactions
-            .filter { it.type == TransactionType.INCOME }
+            .filter { tx ->
+                val wallet = wallets.find { it.id == tx.walletId }
+                val eligibleIncome = tx.type == TransactionType.INCOME && !tx.isInternalTransfer
+                allowTransferReconciliation && eligibleIncome && tx.isLocalForReconciliation(wallet)
+            }
             .sortedByDescending { it.occurredAt }
     }
 
@@ -186,6 +198,11 @@ fun PaymentReconciliationSheet(
                     modifier = Modifier.padding(start = 4.dp, top = 4.dp),
                 )
 
+                Text(
+                    text = stringResource(R.string.feedback_bill_split_reconcile_shared_unsupported),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 if (incomeTransactions.isEmpty()) {
                     Card(
                         modifier = Modifier.fillMaxWidth(),
@@ -320,9 +337,10 @@ fun PaymentReconciliationSheet(
             Spacer(Modifier.height(4.dp))
 
             // Nút bấm xác nhận
-            val isEnabled = method == ReconciliationMethod.CASH || selectedIncomeTxId != null
+            val eligibleIncomeId = selectedIncomeTxId?.takeIf { id -> incomeTransactions.any { it.id == id } }
+            val isEnabled = method == ReconciliationMethod.CASH || eligibleIncomeId != null
             Button(
-                onClick = { onConfirm(selectedIncomeTxId) },
+                onClick = { onConfirm(if (method == ReconciliationMethod.CASH) null else eligibleIncomeId) },
                 enabled = isEnabled,
                 modifier = Modifier
                     .fillMaxWidth()

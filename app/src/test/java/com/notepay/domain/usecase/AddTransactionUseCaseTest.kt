@@ -11,9 +11,11 @@ import io.mockk.coVerify
 import io.mockk.mockk
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.Test
+import kotlin.coroutines.ContinuationInterceptor
 import kotlin.test.assertFailsWith
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -74,12 +76,23 @@ class AddTransactionUseCaseTest {
     @Test
     fun `invoke runs on injected dispatcher`() = runTest(dispatcher) {
         val wallet = TestData.wallet()
-        coEvery { walletRepo.getById(1L) } returns wallet
-        coEvery { transactionRepo.upsert(any()) } returns 1L
+        val io = StandardTestDispatcher(testScheduler, name = "transaction-io")
+        assertThat(currentCoroutineContext()[ContinuationInterceptor]).isNotSameInstanceAs(io)
+        val isolatedUseCase = AddTransactionUseCase(transactionRepo, walletRepo, io)
+        val transaction = TestTransactionFactory.expense()
+        coEvery { walletRepo.getById(1L) } coAnswers {
+            assertThat(currentCoroutineContext()[ContinuationInterceptor]).isSameInstanceAs(io)
+            wallet
+        }
+        coEvery { transactionRepo.upsert(any()) } coAnswers {
+            assertThat(currentCoroutineContext()[ContinuationInterceptor]).isSameInstanceAs(io)
+            1L
+        }
 
-        useCase(TestTransactionFactory.expense())
+        val result = isolatedUseCase(transaction)
 
-        coVerify(exactly = 1) { transactionRepo.upsert(any()) }
+        assertThat(result.getOrThrow()).isEqualTo(1L)
+        coVerify(exactly = 1) { transactionRepo.upsert(transaction) }
     }
 
     @Test

@@ -12,6 +12,8 @@ import com.notepay.data.remote.supabase.dto.RemoteSharedTransactionDto
 import com.notepay.domain.model.Category
 import com.notepay.domain.model.SyncStatus
 import com.notepay.domain.model.TransactionType
+import com.notepay.domain.shared.SharedWalletPermissionDeniedException
+import com.notepay.domain.shared.SharedWalletSessionRequiredException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -58,6 +60,8 @@ class SyncOutboxProcessor internal constructor(
         database: NotePayDatabase,
     ) : this(outboxDao, transactionDao, remoteGateway, json, { System.currentTimeMillis() }, database)
 
+    internal fun currentEpochMs(): Long = nowEpochMs()
+
     suspend fun enqueueTransactionUpsert(
         walletRemoteId: String,
         transaction: TransactionEntity,
@@ -66,6 +70,7 @@ class SyncOutboxProcessor internal constructor(
             ?: UUID.randomUUID().toString()
         val now = nowEpochMs()
         val effectiveUpdatedAt = transaction.updatedAtEpochMs.takeIf { it > 0L } ?: now
+        alignLegacyLocalSyncMetadata(transaction, opId, effectiveUpdatedAt)
         val payload = OutboxTransactionPayload(
             operationId = opId,
             remoteId = transaction.remoteId,
@@ -96,6 +101,25 @@ class SyncOutboxProcessor internal constructor(
             ),
         )
         return opId
+    }
+
+    private suspend fun alignLegacyLocalSyncMetadata(
+        transaction: TransactionEntity,
+        effectiveOpId: String,
+        effectiveUpdatedAt: Long,
+    ) {
+        if (transaction.id <= 0L) return
+        if (transaction.updatedAtEpochMs > 0L && !transaction.operationId.isNullOrBlank()) return
+        val currentLocal = transactionDao.getById(transaction.id) ?: return
+        val needsOpId = currentLocal.operationId.isNullOrBlank()
+        val needsTimestamp = currentLocal.updatedAtEpochMs <= 0L
+        if (!needsOpId && !needsTimestamp) return
+        transactionDao.upsert(
+            currentLocal.copy(
+                operationId = if (needsOpId) effectiveOpId else currentLocal.operationId,
+                updatedAtEpochMs = if (needsTimestamp) effectiveUpdatedAt else currentLocal.updatedAtEpochMs,
+            ),
+        )
     }
 
     suspend fun enqueueTransactionSoftDelete(
@@ -196,7 +220,10 @@ class SyncOutboxProcessor internal constructor(
                 synced++
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (error: Throwable) {
+            } catch (error: Exception) {
+                val syncError = normalizeSharedWalletSyncError(error)
+                // Authentication can recover; do not burn a row's retry budget or alter its payload.
+                if (syncError is SharedWalletSessionRequiredException) throw syncError
                 failed++
                 val markedFailed = outboxDao.updateStatus(
                     operationId = item.operationId,
@@ -205,7 +232,12 @@ class SyncOutboxProcessor internal constructor(
                     expectedStatus = item.status,
                     status = SyncOutboxEntity.STATUS_FAILED,
                     retryCount = item.retryCount + 1,
-                    lastError = error.message?.take(MAX_ERROR_LENGTH) ?: error::class.simpleName,
+                    // Persist only fixed codes, never raw request errors (which can include headers).
+                    lastError = if (syncError is SharedWalletPermissionDeniedException) {
+                        SyncOutboxEntity.ERROR_PERMISSION_DENIED
+                    } else {
+                        SyncOutboxEntity.ERROR_PUSH_FAILED
+                    },
                     updatedAt = now,
                 )
                 if (markedFailed > 0) {
@@ -288,7 +320,7 @@ class SyncOutboxProcessor internal constructor(
         if (existing == null) return false
         val hasPendingDifferentOp =
             existing.syncStatus == SyncStatus.PENDING.name && existing.operationId != remoteOperationId
-        val localIsNewer = existing.updatedAtEpochMs > remoteUpdatedMs && remoteUpdatedMs > 0L
+        val localIsNewer = existing.updatedAtEpochMs > remoteUpdatedMs
         return hasPendingDifferentOp || localIsNewer
     }
 
@@ -306,7 +338,6 @@ class SyncOutboxProcessor internal constructor(
 
     companion object {
         const val DEFAULT_MAX_RETRIES = 5
-        private const val MAX_ERROR_LENGTH = 240
         private const val MAX_NOTE_LENGTH = 200
     }
 }
