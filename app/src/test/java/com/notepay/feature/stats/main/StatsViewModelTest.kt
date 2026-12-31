@@ -42,6 +42,7 @@ import kotlinx.datetime.toLocalDateTime
 import org.junit.After
 import org.junit.Rule
 import org.junit.Test
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.Clock
 import kotlin.time.Instant
 
@@ -434,11 +435,20 @@ class StatsViewModelTest {
             walletId = 1L,
         )
         val older = tx.copy(id = 2L, amount = Money(25_000_00L), occurredAt = Instant.parse("2022-05-15T10:00:00Z"))
+        val updatedMonth = tx.copy(amount = Money(80_000_00L))
+        val monthlyQueryCount = AtomicInteger()
+        val secondMonthStarted = CompletableDeferred<Unit>()
         val allStarted = CompletableDeferred<Unit>()
         val cancelled = CompletableDeferred<Unit>()
         val allRows = CompletableDeferred<List<Transaction>>()
         val repo = mockk<TransactionRepository> {
-            every { observeByRange(any(), any()) } returns flowOf(listOf(tx))
+            every { observeByRange(any(), Long.MAX_VALUE) } answers {
+                val query = monthlyQueryCount.incrementAndGet()
+                flow {
+                    if (query == 2) secondMonthStarted.complete(Unit)
+                    emit(listOf(if (query == 1) tx else updatedMonth))
+                }
+            }
             every { observeAll() } returns flow {
                 try {
                     allStarted.complete(Unit)
@@ -463,17 +473,26 @@ class StatsViewModelTest {
 
             vm.selectRange(StatsRange.MONTH)
             cancelled.await()
-            allRows.complete(listOf(tx, older))
+            // Cancellation can complete before flatMapLatest starts its next query.
+            // Wait for the actual second Flow and distinct fresh data, not a cached
+            // monthly replay that happens to have the same period label.
+            secondMonthStarted.await()
             monthly = awaitItem()
-            while (monthly.isLoading || monthly.currentPeriod?.range != StatsRange.MONTH) monthly = awaitItem()
-            assertThat(monthly.totalExpense).isEqualTo(Money(75_000_00L))
+            while (monthly.isLoading || monthly.currentPeriod?.range != StatsRange.MONTH ||
+                monthly.totalExpense != updatedMonth.amount
+            ) monthly = awaitItem()
+            assertThat(monthly.totalExpense).isEqualTo(Money(80_000_00L))
             assertThat(monthly.transactions.map { it.id }).containsExactly(1L)
-            verify(atLeast = 2) { repo.observeByRange(any(), Long.MAX_VALUE) }
+            verify(exactly = 2) { repo.observeByRange(any(), Long.MAX_VALUE) }
+            allRows.complete(listOf(updatedMonth, older))
+            assertThat(vm.state.value.currentPeriod?.range).isEqualTo(StatsRange.MONTH)
+            assertThat(vm.state.value.transactions.map { it.id }).containsExactly(1L)
+            assertThat(vm.state.value.totalExpense).isEqualTo(Money(80_000_00L))
 
             vm.selectRange(StatsRange.ALL)
             var loaded = awaitItem()
             while (loaded.isLoading || loaded.currentPeriod?.range != StatsRange.ALL) loaded = awaitItem()
-            assertThat(loaded.totalExpense).isEqualTo(Money(100_000_00L))
+            assertThat(loaded.totalExpense).isEqualTo(Money(105_000_00L))
             assertThat(loaded.transactions.map { it.id }).containsExactly(1L, 2L)
             verify(exactly = 2) { repo.observeAll() }
             cancelAndIgnoreRemainingEvents()

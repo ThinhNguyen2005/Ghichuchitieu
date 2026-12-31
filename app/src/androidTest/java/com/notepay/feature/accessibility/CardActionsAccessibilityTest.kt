@@ -3,6 +3,7 @@ package com.notepay.feature.accessibility
 import android.content.Context
 import android.content.res.Configuration
 import android.view.KeyEvent
+import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -26,7 +27,7 @@ import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDisplayed
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
@@ -59,7 +60,7 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class CardActionsAccessibilityTest {
     @get:Rule
-    val composeRule = createComposeRule()
+    val composeRule = createAndroidComposeRule<ComponentActivity>()
 
     private val button = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button)
 
@@ -199,7 +200,7 @@ class CardActionsAccessibilityTest {
         val delete = composeRule.onNode(button and hasContentDescription(label))
         assertTouchTarget(delete)
         composeRule.onAllNodes(hasClickAction(), useUnmergedTree = true).assertCountEquals(1)
-        keyboardActivate(delete)
+        val activation = keyboardActivate(delete)
         val title = hasText(context.getString(R.string.confirm_delete_bill_title))
         try {
             composeRule.waitUntil(timeoutMillis = 3_000) {
@@ -208,7 +209,10 @@ class CardActionsAccessibilityTest {
                     composeRule.onNode(title).isDisplayed()
             }
         } catch (failure: ComposeTimeoutException) {
-            throw AssertionError("One real Enter: requestCount=${requestCount.get()}, dialog not ready", failure)
+            throw AssertionError(
+                "One real Enter: $activation, requestCount=${requestCount.get()}, dialog not ready",
+                failure,
+            )
         }
         assertEquals(1, requestCount.get())
         composeRule.onNode(title).assertIsDisplayed()
@@ -230,9 +234,15 @@ class CardActionsAccessibilityTest {
         assertEquals(1, deleteCount.get())
     }
 
-    private fun keyboardActivate(node: SemanticsNodeInteraction) {
+    private fun keyboardActivate(node: SemanticsNodeInteraction): String {
         tabUntilFocused(node)
+        val windowFocused = composeRule.runOnIdle { composeRule.activity.window.decorView.hasWindowFocus() }
+        val nodeFocused = node.fetchSemanticsNode().config.getOrNull(SemanticsProperties.Focused) == true
+        assertTrue("Actual Android window focus before Enter", windowFocused)
+        assertTrue("Actual semantics target focused before Enter", nodeFocused)
+        node.assertIsFocused()
         keyboardPress(KeyEvent.KEYCODE_ENTER)
+        return "windowFocused=$windowFocused, nodeFocused=$nodeFocused"
     }
 
     private fun keyboardPress(keyCode: Int) {
@@ -242,6 +252,15 @@ class CardActionsAccessibilityTest {
     }
 
     private fun tabUntilFocused(node: SemanticsNodeInteraction) {
+        // Compose semantics focus alone need not mean this Activity owns actual
+        // Android key delivery (e.g. the preceding window is still focused).
+        try {
+            composeRule.waitUntil(timeoutMillis = 3_000) {
+                composeRule.runOnIdle { composeRule.activity.window.decorView.hasWindowFocus() }
+            }
+        } catch (failure: ComposeTimeoutException) {
+            throw AssertionError("Actual Android Activity window not focused before Tab", failure)
+        }
         repeat(8) {
             if (node.fetchSemanticsNode().config.getOrNull(SemanticsProperties.Focused) == true) {
                 node.assertIsFocused()

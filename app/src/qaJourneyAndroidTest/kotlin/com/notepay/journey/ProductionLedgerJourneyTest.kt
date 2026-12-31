@@ -10,8 +10,10 @@ import android.os.Build
 import android.provider.Settings
 import android.view.KeyEvent
 import androidx.annotation.StringRes
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
@@ -36,6 +38,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipe
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
 import androidx.compose.ui.unit.width
@@ -52,12 +55,14 @@ import com.google.firebase.FirebaseApp
 import com.notepay.BuildConfig
 import com.notepay.MainActivity
 import com.notepay.R
+import com.notepay.core.designsystem.formatter.MoneyFormatter
 import com.notepay.core.designsystem.util.localizedName
 import com.notepay.core.platform.LocaleHelper
 import com.notepay.data.datastore.AppSettingsDataStore
 import com.notepay.data.local.NotePayDatabase
 import com.notepay.domain.model.Category
 import com.notepay.domain.model.Wallet
+import com.notepay.domain.money.Money
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -708,6 +713,108 @@ class ProductionLedgerJourneyTest {
         }
     }
 
+    private fun assertLocalReconciliationFixture(incomeId: Long) {
+        val parentId = transactionId("QA Link", 11_000, "EXPENSE")
+        val split = historyRows().single()
+        assertEquals("QA Link", split.note)
+        assertEquals(1_100_000L, split.cents)
+        assertFalse(split.paid)
+        assertTrue("Synthetic split is not already reconciled", split.reconciliationId == null)
+        val walletIds = readLedger { database ->
+            listOf(parentId to "EXPENSE", incomeId to "INCOME").map { (id, type) ->
+                database.rawQuery(
+                    """SELECT t.wallet_id, t.occurred_at FROM transactions t
+                        JOIN wallets w ON w.id = t.wallet_id
+                        WHERE t.id = ? AND t.type = ? AND t.amount_cents = 1100000
+                        AND t.is_internal_transfer = 0 AND t.deleted_at_epoch_ms IS NULL
+                        AND t.sync_status = 'LOCAL_ONLY' AND COALESCE(TRIM(t.remote_id), '') = ''
+                        AND w.is_shared = 0 AND w.sync_status = 'LOCAL_ONLY'
+                        AND COALESCE(TRIM(w.remote_id), '') = '' AND w.name = ?""".trimIndent(),
+                    arrayOf(id.toString(), type, Wallet.default().name),
+                ).use { cursor ->
+                    assertTrue("Exact eligible synthetic $type row in default local wallet", cursor.moveToFirst())
+                    val walletId = cursor.getLong(0)
+                    assertTrue("Synthetic $type occurredAt is persisted", cursor.getLong(1) > 0L)
+                    assertFalse(cursor.moveToNext())
+                    walletId
+                }
+            }
+        }
+        assertEquals("Both eligible synthetic rows use the same local wallet", 1, walletIds.distinct().size)
+    }
+
+    private fun reconciliationUiEvidence(candidate: SemanticsMatcher): String {
+        val known = linkedMapOf(
+            "transferRadio" to clickText(R.string.billsplit_receive_by_transfer),
+            "chooseTitle" to hasText(label(R.string.billsplit_choose_matching_transaction)),
+            "noIncome" to hasText(label(R.string.billsplit_no_recent_income)),
+            "candidate" to candidate,
+            "confirm" to clickText(R.string.billsplit_confirm_reconcile),
+            "expandHandle" to SemanticsMatcher.keyIsDefined(SemanticsActions.Expand),
+            "collapseHandle" to SemanticsMatcher.keyIsDefined(SemanticsActions.Collapse),
+            "scrollContainers" to hasScrollAction(),
+        )
+        return known.map { (key, matcher) ->
+            val nodes = compose.onAllNodes(matcher)
+            val evidence = nodes.fetchSemanticsNodes().mapIndexed { index, node ->
+                "visible=${nodes[index].isDisplayed()},bounds=${node.boundsInRoot}"
+            }
+            "$key=$evidence"
+        }.joinToString(", ")
+    }
+
+    private fun chooseActualReconciliationCandidate(incomeId: Long) {
+        assertLocalReconciliationFixture(incomeId)
+        val transfer = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.RadioButton) and
+            clickText(R.string.billsplit_receive_by_transfer)
+        val signedReceiptAmount = "+${MoneyFormatter.format(Money(1_100_000L))}"
+        val candidate = hasText("QA Receipt") and hasText(signedReceiptAmount) and hasClickAction()
+        val expand = SemanticsMatcher.keyIsDefined(SemanticsActions.Expand)
+        val collapse = SemanticsMatcher.keyIsDefined(SemanticsActions.Collapse)
+        var beforeExpand = "<not captured>"
+        var afterExpand = "<not captured>"
+        try {
+            scrollAndClick(transfer)
+            compose.onNode(transfer).assertIsSelected()
+            beforeExpand = reconciliationUiEvidence(candidate)
+            val visibleExpand = displayedIndices(expand)
+            if (visibleExpand.isNotEmpty()) {
+                assertEquals("One actual visible partially expanded sheet handle", 1, visibleExpand.size)
+                val handle = awaitDisplayed(expand)
+                val bounds = handle.getUnclippedBoundsInRoot()
+                // Normal user upward drag only when Material exposes the actual
+                // Expand action and the handle has room above it in this viewport.
+                assertTrue("Partial sheet must leave room for an upward drag: $bounds", bounds.top >= 180.dp)
+                val dragPx = with(compose.density) { 180.dp.toPx() }
+                handle.performTouchInput {
+                    swipe(
+                        start = center,
+                        end = Offset(center.x, center.y - dragPx),
+                        durationMillis = 300,
+                    )
+                }
+                compose.waitUntil(TIMEOUT) {
+                    displayedIndices(expand).isEmpty() && displayedIndices(collapse).size == 1
+                }
+                val expandedBounds = awaitDisplayed(collapse).getUnclippedBoundsInRoot()
+                assertTrue("Actual sheet handle moved up: $bounds to $expandedBounds", expandedBounds.top < bounds.top)
+                compose.onNode(transfer).assertIsSelected()
+            }
+            afterExpand = reconciliationUiEvidence(candidate)
+            scrollAndClick(candidate)
+            val selected = hasContentDescription(label(R.string.billsplit_selected))
+            scrollTo(candidate and (selected or hasAnyDescendant(selected))).assertIsDisplayed()
+            val confirm = clickText(R.string.billsplit_confirm_reconcile)
+            scrollTo(confirm).assertIsEnabled().performTouchInput { click() }
+        } catch (failure: Throwable) {
+            throw AssertionError(
+                "Eligible synthetic receipt ID=$incomeId; beforeExpand=$beforeExpand; afterExpand=$afterExpand; " +
+                    "current=${runCatching { reconciliationUiEvidence(candidate) }.getOrDefault("<unavailable>")}",
+                failure,
+            )
+        }
+    }
+
     private fun splitOne(note: String) {
         openBillSplit()
         scrollAndClick(clickText(R.string.billsplit_create_cta))
@@ -827,9 +934,7 @@ class ProductionLedgerJourneyTest {
             openBillSplit()
             openHistoryRoute()
             click(clickText(R.string.action_confirm_payment))
-            scrollAndClick(clickText(R.string.billsplit_receive_by_transfer))
-            scrollAndClick(hasText("QA Receipt") and hasClickAction())
-            scrollAndClick(clickText(R.string.billsplit_confirm_reconcile))
+            chooseActualReconciliationCandidate(incomeId)
             awaitDisplayed(hasText(label(R.string.feedback_bill_split_reconciled)))
             compose.waitUntil(TIMEOUT) {
                 historyRows().singleOrNull()?.let { it.paid && it.reconciliationId == incomeId } == true
