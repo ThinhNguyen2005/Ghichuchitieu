@@ -9,6 +9,8 @@ import com.notepay.data.local.entity.WalletEntity
 import com.notepay.data.remote.supabase.SharedTransactionRemoteGateway
 import com.notepay.data.remote.supabase.dto.RemoteSharedTransactionDto
 import com.notepay.domain.model.SyncStatus
+import com.notepay.domain.shared.SharedWalletPermissionDeniedException
+import com.notepay.domain.shared.SharedWalletSessionRequiredException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
@@ -24,6 +26,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import java.io.IOException
 import java.util.UUID
+import kotlin.test.assertFailsWith
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], manifest = Config.NONE)
@@ -146,7 +149,7 @@ class SyncOutboxProcessorTest {
         val failedRow = database.syncOutboxDao().getByOperationId(opId)!!
         assertThat(failedRow.status).isEqualTo(SyncOutboxEntity.STATUS_FAILED)
         assertThat(failedRow.retryCount).isEqualTo(1)
-        assertThat(failedRow.lastError).contains("timeout")
+        assertThat(failedRow.lastError).isEqualTo(SyncOutboxEntity.ERROR_PUSH_FAILED)
         assertThat(database.transactionDao().getById(txId)?.syncStatus).isEqualTo(SyncStatus.FAILED.name)
 
         // Attempt 2: online recovery -> status = SYNCED (purged), local tx gets remoteId + SYNCED
@@ -159,6 +162,79 @@ class SyncOutboxProcessorTest {
         val syncedLocal = database.transactionDao().getById(txId)!!
         assertThat(syncedLocal.remoteId).isEqualTo("remote-$opId")
         assertThat(syncedLocal.syncStatus).isEqualTo(SyncStatus.SYNCED.name)
+    }
+
+    @Test
+    fun `expired session retains pending operation and retry budget`() = runTest {
+        val tx = queueFixtureTransaction()
+        val gateway = BlockingGateway(SharedWalletSessionRequiredException())
+        val processor = newProcessor(gateway)
+        processor.enqueueTransactionUpsert("wallet-uuid-1", tx)
+        val initial = database.syncOutboxDao().getByOperationId(tx.operationId.orEmpty())
+
+        assertFailsWith<SharedWalletSessionRequiredException> { processor.processPending() }
+        assertThat(gateway.calls).isEqualTo(1)
+        assertThat(database.syncOutboxDao().getByOperationId(tx.operationId.orEmpty())).isEqualTo(initial)
+        assertThat(database.transactionDao().getById(tx.id)?.syncStatus).isEqualTo(SyncStatus.PENDING.name)
+    }
+
+    @Test
+    fun `revoked permission blocks automatic retries but explicit retry preserves operation identity`() = runTest {
+        val tx = queueFixtureTransaction()
+        val gateway = BlockingGateway(SharedWalletPermissionDeniedException("Synthetic denial"))
+        val processor = newProcessor(gateway)
+        val opId = processor.enqueueTransactionUpsert("wallet-uuid-1", tx)
+
+        assertThat(processor.processPending().failedCount).isEqualTo(1)
+        assertThat(processor.processPending().failedCount).isEqualTo(0)
+        assertThat(gateway.calls).isEqualTo(1)
+        val blocked = requireNotNull(database.syncOutboxDao().getByOperationId(opId))
+        assertThat(blocked.retryCount).isEqualTo(1)
+        assertThat(blocked.lastError).isEqualTo(SyncOutboxEntity.ERROR_PERMISSION_DENIED)
+        assertThat(database.transactionDao().getById(tx.id)?.syncStatus).isEqualTo(SyncStatus.FAILED.name)
+        assertThat(database.syncOutboxDao().getBacklog(5).retryableCount).isEqualTo(0)
+
+        gateway.error = null
+        val current = requireNotNull(database.transactionDao().getById(tx.id))
+        assertThat(processor.enqueueTransactionUpsert("wallet-uuid-1", current)).isEqualTo(opId)
+        assertThat(processor.processPending().syncedCount).isEqualTo(1)
+        assertThat(processor.processPending().syncedCount).isEqualTo(0)
+        assertThat(gateway.calls).isEqualTo(2)
+        assertThat(database.syncOutboxDao().getBacklog(5).pendingCount).isEqualTo(0)
+        assertThat(database.transactionDao().getById(tx.id)?.remoteId).isEqualTo("remote-$opId")
+    }
+
+    private suspend fun queueFixtureTransaction(): TransactionEntity {
+        val walletId = insertSharedWallet()
+        val id = database.transactionDao().upsert(
+            TransactionEntity(
+                amountCents = 10_000L,
+                type = "EXPENSE",
+                category = "FOOD",
+                note = "",
+                occurredAt = fixedTimeMs,
+                walletId = walletId,
+                createdAt = fixedTimeMs,
+                operationId = UUID.randomUUID().toString(),
+                syncStatus = SyncStatus.PENDING.name,
+                updatedAtEpochMs = fixedTimeMs,
+            ),
+        )
+        return requireNotNull(database.transactionDao().getById(id))
+    }
+
+    private class BlockingGateway(var error: Exception?) : SharedTransactionRemoteGateway {
+        override val isAvailable = true
+        var calls = 0
+            private set
+
+        override suspend fun upsertTransaction(payload: RemoteSharedTransactionDto): RemoteSharedTransactionDto {
+            calls++
+            error?.let { throw it }
+            return payload.copy(id = "remote-${payload.operationId}")
+        }
+
+        override suspend fun fetchTransactions(walletRemoteId: String): List<RemoteSharedTransactionDto> = emptyList()
     }
 
     @Test

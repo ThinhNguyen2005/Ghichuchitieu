@@ -1532,6 +1532,10 @@ Bạn có muốn thêm vào danh sách hóa đơn định kỳ để NotePay t�
     <string name="shared_wallet_create_success">Đã tạo ví chung \"%1$s\"</string>
     <string name="shared_wallet_join_success">Đã tham gia ví chung \"%1$s\"</string>
     <string name="shared_wallet_action_failed">Không thể đồng bộ ví chung: %1$s</string>
+    <string name="shared_wallet_sync_incomplete">Một số thay đổi chưa được đồng bộ. Dữ liệu vẫn được lưu trên thiết bị.</string>
+    <string name="shared_wallet_sync_sign_in_required">Phiên đăng nhập ví chung đã hết. Hãy đăng nhập lại để đồng bộ.</string>
+    <string name="shared_wallet_sync_permission_denied">Bạn không còn quyền đồng bộ ví chung này. Dữ liệu vẫn được lưu trên thiết bị.</string>
+    <string name="shared_wallet_sync_try_again">Chưa đồng bộ được ví chung. Hãy kiểm tra kết nối rồi thử lại.</string>
     <string name="shared_wallet_members_action">Thành viên</string>
     <string name="shared_wallet_members_title">Thành viên ví chung</string>
     <string name="shared_wallet_role_owner">Chủ ví</string>
@@ -1757,6 +1761,12 @@ Bạn có muốn thêm vào danh sách hóa đơn định kỳ để NotePay t�
     <string name="vietqr_card_memo_label">Nội dung: %1$s</string>
     <string name="ai_open_browser_unavailable">Không tìm thấy trình duyệt để mở liên kết này</string>
     <string name="category_color_option_cd">Chọn màu %1$s</string>
+    <string name="storage_checking">Đang kiểm tra dữ liệu…</string>
+    <string name="storage_unavailable_title">Chưa thể mở dữ liệu</string>
+    <string name="storage_unavailable_message">NotePay chưa thể mở dữ liệu an toàn. Dữ liệu chưa bị đặt lại. Không gỡ ứng dụng hoặc xóa dữ liệu. Liên hệ hỗ trợ nếu thử lại vẫn thất bại.</string>
+    <string name="storage_retry">Thử lại</string>
+    <string name="storage_widget_open">Mở NotePay để kiểm tra</string>
+    <string name="storage_capture_paused">Chưa thể mở dữ liệu. Giao dịch tự động chưa được ghi. Mở NotePay để kiểm tra.</string>
     <string name="feedback_reconciliation_locked">Không thể thay đổi hoặc xóa dữ liệu đã liên kết đối soát.</string>
     <string name="feedback_bill_split_reconcile_shared_unsupported">Đối soát giao dịch chỉ hỗ trợ ví cá nhân chưa đồng bộ. Với ví chung, hãy ghi nhận thanh toán thủ công.</string>
 </resources>
