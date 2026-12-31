@@ -1,6 +1,10 @@
 package com.notepay.feature.debt
 
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
@@ -9,6 +13,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.notepay.feature.debt.management.DebtUiEvent
 import com.notepay.feature.debt.management.ObserveDebtCreationOutcome
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.filterNotNull
 import org.junit.Assert.assertEquals
@@ -76,10 +81,56 @@ class DebtCreationOutcomeLifecycleTest {
     }
 
     @Test
+    fun restorationDuringDismissalKeepsOutcomeUntilMatchingDraftIsHidden() {
+        val restoration = StateRestorationTester(composeRule)
+        lateinit var active: MutableState<String?>
+        val pending = MutableStateFlow<DebtUiEvent.DebtCreated?>(null)
+        val outcomes = pending.filterNotNull()
+        val hide = CompletableDeferred<Unit>()
+        val attempts = AtomicInteger()
+        val feedbacks = AtomicInteger()
+        restoration.setContent {
+            active = rememberSaveable { mutableStateOf<String?>(null) }
+            ObserveDebtCreationOutcome(
+                outcomes = outcomes,
+                activeDraftId = active.value,
+                onDismissDraft = { draftId ->
+                    assertEquals("A", draftId)
+                    attempts.incrementAndGet()
+                    hide.await()
+                    active.value = null
+                },
+                onAcknowledge = { id ->
+                    assertNull(active.value)
+                    pending.compareAndSet(DebtUiEvent.DebtCreated(id, "A"), null)
+                },
+                onViewDebt = {},
+                onFeedback = {
+                    feedbacks.incrementAndGet()
+                    true
+                },
+            )
+        }
+        composeRule.runOnIdle { active.value = "A" }
+        composeRule.runOnIdle { pending.value = DebtUiEvent.DebtCreated(321L, "A") }
+        composeRule.waitUntil(timeoutMillis = 5_000) { attempts.get() == 1 }
+        restoration.emulateSavedInstanceStateRestore()
+        composeRule.waitUntil(timeoutMillis = 5_000) { attempts.get() == 2 }
+        composeRule.runOnIdle {
+            assertEquals("A", active.value)
+            assertNotNull(pending.value)
+            assertEquals(0, feedbacks.get())
+            hide.complete(Unit)
+        }
+        composeRule.waitUntil(timeoutMillis = 5_000) { feedbacks.get() == 1 }
+        assertNull(pending.value)
+    }
+
+    @Test
     fun lateSuccessAcknowledgesAWithoutClosingNewDraftB() {
         val pending = MutableStateFlow<DebtUiEvent.DebtCreated?>(null)
         val outcomes = pending.filterNotNull()
-        val active = androidx.compose.runtime.mutableStateOf("A")
+        val active = mutableStateOf("A")
         val dismissals = AtomicInteger()
         val feedbacks = AtomicInteger()
         composeRule.setContent {

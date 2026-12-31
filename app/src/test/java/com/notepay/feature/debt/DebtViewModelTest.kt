@@ -29,6 +29,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -123,7 +124,7 @@ class DebtViewModelTest {
         val sheetFeedbacks = mutableListOf<UiFeedback>()
         val events = mutableListOf<DebtUiEvent>()
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
-            viewModel.createSheetFeedback.collect { sheetFeedbacks += it }
+            viewModel.createSheetFeedback(null).collect { sheetFeedbacks += it }
         }
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
             viewModel.events.collect { events += it }
@@ -293,7 +294,7 @@ class DebtViewModelTest {
             viewModel.uiState.collect {}
         }
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
-            viewModel.createSheetFeedback.collect { sheetFeedbacks += it }
+            viewModel.createSheetFeedback("A").collect { sheetFeedbacks += it }
         }
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
             viewModel.events.collect { events += it }
@@ -309,6 +310,7 @@ class DebtViewModelTest {
             dueDate = null,
             note = "",
             syncWithWallet = false,
+            draftId = "A",
         )
         assertThat(viewModel.uiState.value.isSubmitting).isTrue()
 
@@ -319,11 +321,56 @@ class DebtViewModelTest {
         assertThat(sheetFeedbacks).hasSize(1)
 
         coEvery { createDebtUseCase(any(), any(), any()) } returns Result.success(102L)
-        sheetFeedbacks.single().onAction?.invoke()
+        val restored = viewModel.createSheetFeedback("A").first()
+        restored.onAction?.invoke()
         advanceUntilIdle()
 
         assertThat(viewModel.uiState.value.isSubmitting).isFalse()
-        assertThat(events).containsExactly(DebtUiEvent.DebtCreated(102L))
+        assertThat(events).containsExactly(DebtUiEvent.DebtCreated(102L, "A"))
+        assertThat(viewModel.acknowledgeDebtCreated(102L)).isTrue()
+        restored.onAction?.invoke()
+        advanceUntilIdle()
+        coVerify(exactly = 2) { createDebtUseCase(any(), any(), any()) }
+    }
+
+    @Test
+    fun `dismissed creation cannot offer a late failure or retry an old save in another draft`() = runTest {
+        val viewModel = createViewModel()
+        val failure = CompletableDeferred<Result<Long>>()
+        coEvery { createDebtUseCase(any(), any(), any()) } coAnswers { failure.await() }
+        val errors = mutableListOf<UiFeedback>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.createSheetFeedback("B").collect { errors += it }
+        }
+        fun submit(id: String) = viewModel.createDebt(
+            personName = id,
+            phoneNumber = null,
+            type = DebtType.LEND,
+            amount = Money(100L),
+            walletId = null,
+            dueDate = null,
+            note = "",
+            syncWithWallet = false,
+            draftId = id,
+        )
+        submit("A")
+        viewModel.dismissCreationDraft("A")
+        failure.complete(Result.failure(IllegalStateException("db error")))
+        advanceUntilIdle()
+        assertThat(errors).isEmpty()
+
+        submit("B")
+        advanceUntilIdle()
+        val oldRetry = checkNotNull(errors.single().onAction)
+        viewModel.dismissCreationDraft("B")
+        oldRetry()
+        advanceUntilIdle()
+        coVerify(exactly = 2) { createDebtUseCase(any(), any(), any()) }
+
+        coEvery { createDebtUseCase(any(), any(), any()) } returns Result.success(103L)
+        submit("C")
+        advanceUntilIdle()
+        assertThat(viewModel.events.first()).isEqualTo(DebtUiEvent.DebtCreated(103L, "C"))
     }
 
     @Test

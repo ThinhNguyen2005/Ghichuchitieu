@@ -30,6 +30,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -71,8 +72,20 @@ class DebtViewModel @Inject constructor(
     private val _feedback = MutableSharedFlow<UiFeedback>(extraBufferCapacity = 1)
     val feedback = _feedback.asSharedFlow()
 
-    private val _createSheetFeedback = MutableSharedFlow<UiFeedback>(extraBufferCapacity = 1)
-    val createSheetFeedback = _createSheetFeedback.asSharedFlow()
+    // A new attempt supersedes even an earlier retry from the same draft.
+    private class CreationAttempt(val draftId: String?)
+    private var creationAttempt: CreationAttempt? = null
+    private val creationError = MutableStateFlow<UiFeedback?>(null)
+
+    fun createSheetFeedback(draftId: String?) =
+        creationError.filterNotNull().filter { creationAttempt?.draftId == draftId }
+
+    fun dismissCreationDraft(draftId: String) {
+        if (creationAttempt?.draftId == draftId) {
+            creationAttempt = null
+            creationError.value = null
+        }
+    }
 
     private val debtsFlow = combine(
         _selectedTab,
@@ -140,6 +153,9 @@ class DebtViewModel @Inject constructor(
         draftId: String? = null,
     ) {
         if (pendingCreated.value != null || !_isSubmitting.compareAndSet(false, true)) return
+        val attempt = CreationAttempt(draftId)
+        creationAttempt = attempt
+        creationError.value = null
         viewModelScope.launch {
             try {
                 val trimmedName = personName.trim()
@@ -162,29 +178,29 @@ class DebtViewModel @Inject constructor(
 
                 val result = createDebtUseCase(debt, syncWithWallet, transactionNote)
                 result.onSuccess { debtId ->
+                    creationAttempt = null
                     pendingCreated.value = DebtUiEvent.DebtCreated(debtId, draftId)
                 }.onFailure {
-                    _isSubmitting.value = false
-                    _createSheetFeedback.emit(
-                        UiFeedback(
-                            message = context.getString(R.string.debt_create_failed),
-                            actionLabel = context.getString(R.string.action_retry),
-                            type = FeedbackType.Error,
-                            duration = FeedbackDuration.Long,
-                            onAction = {
-                                createDebt(
-                                    personName = personName,
-                                    phoneNumber = phoneNumber,
-                                    type = type,
-                                    amount = amount,
-                                    walletId = walletId,
-                                    dueDate = dueDate,
-                                    note = note,
-                                    syncWithWallet = syncWithWallet,
-                                    draftId = draftId,
-                                )
-                            },
-                        ),
+                    if (creationAttempt !== attempt) return@onFailure
+                    creationError.value = UiFeedback(
+                        message = context.getString(R.string.debt_create_failed),
+                        actionLabel = context.getString(R.string.action_retry),
+                        type = FeedbackType.Error,
+                        duration = FeedbackDuration.Long,
+                        onAction = retry@{
+                            if (creationAttempt !== attempt) return@retry
+                            createDebt(
+                                personName = personName,
+                                phoneNumber = phoneNumber,
+                                type = type,
+                                amount = amount,
+                                walletId = walletId,
+                                dueDate = dueDate,
+                                note = note,
+                                syncWithWallet = syncWithWallet,
+                                draftId = draftId,
+                            )
+                        },
                     )
                 }
             } finally {

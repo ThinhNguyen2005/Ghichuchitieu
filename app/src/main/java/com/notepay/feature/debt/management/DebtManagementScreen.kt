@@ -42,14 +42,17 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -81,8 +84,10 @@ import com.notepay.core.designsystem.theme.AppTheme
 import com.notepay.core.designsystem.theme.NotePayTheme
 import com.notepay.core.navigation.NotePayAnimatedContent
 import kotlin.time.Instant
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DebtManagementScreen(
     onBack: () -> Unit,
@@ -124,11 +129,21 @@ fun DebtManagementScreen(
         selectedDebtId = null
     }
 
+    val creationSheetState = key(creationDraftId) {
+        rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    }
     ObserveDebtCreationOutcome(
         outcomes = viewModel.events,
         activeDraftId = creationDraftId,
         onAcknowledge = viewModel::acknowledgeDebtCreated,
-        onDismissDraft = { creationDraftId = null },
+        onDismissDraft = { draftId ->
+            // A gesture can interrupt hide. Keep the outcome pending across lifecycle cancellation.
+            while (creationDraftId == draftId && creationSheetState.isVisible) {
+                coroutineScope { launch { creationSheetState.hide() }.join() }
+                if (creationSheetState.isVisible) withFrameNanos { }
+            }
+            if (creationDraftId == draftId) creationDraftId = null
+        },
         onViewDebt = { id -> if (isTwoPane) selectedDebtId = id else onDebtClick(id) },
         onFeedback = onFeedback,
     )
@@ -160,8 +175,12 @@ fun DebtManagementScreen(
 
     creationDraftId?.let { draftId ->
         CreateDebtBottomSheet(
+            sheetState = creationSheetState,
             wallets = uiState.wallets,
-            onDismiss = { creationDraftId = null },
+            onDismiss = {
+                viewModel.dismissCreationDraft(draftId)
+                if (creationDraftId == draftId) creationDraftId = null
+            },
             onConfirm = { name, phone, type, amount, walletId, dueDate, note, sync ->
                 viewModel.createDebt(
                     personName = name,
@@ -176,7 +195,7 @@ fun DebtManagementScreen(
                 )
             },
             isSubmitting = uiState.isSubmitting,
-            feedbackFlow = viewModel.createSheetFeedback,
+            feedbackFlow = remember(viewModel, draftId) { viewModel.createSheetFeedback(draftId) },
         )
     }
 }

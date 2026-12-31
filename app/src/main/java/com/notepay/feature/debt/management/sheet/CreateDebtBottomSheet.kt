@@ -38,6 +38,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SheetState
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -75,6 +76,7 @@ import kotlin.time.Instant
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CreateDebtBottomSheet(
+    sheetState: SheetState,
     wallets: List<Wallet>,
     onDismiss: () -> Unit,
     onConfirm: (
@@ -127,7 +129,8 @@ fun CreateDebtBottomSheet(
     BottomSheetGlass(
         visible = true,
         onDismissRequest = onDismiss,
-        modifier = modifier
+        modifier = modifier,
+        sheetState = sheetState,
     ) {
         Box(modifier = Modifier.fillMaxWidth()) {
             Column(

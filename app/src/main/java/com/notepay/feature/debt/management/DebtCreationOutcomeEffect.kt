@@ -21,13 +21,12 @@ import kotlinx.coroutines.launch
 internal fun ObserveDebtCreationOutcome(
     outcomes: Flow<DebtUiEvent.DebtCreated>,
     onAcknowledge: (Long) -> Boolean,
-    onDismissDraft: () -> Unit,
+    onDismissDraft: suspend (String?) -> Unit,
     onViewDebt: (Long) -> Unit,
     onFeedback: suspend (UiFeedback) -> Boolean,
     activeDraftId: String? = null,
 ) {
     val lifecycleOwner = LocalLifecycleOwner.current
-    val currentDraftId by rememberUpdatedState(activeDraftId)
     val currentAcknowledge by rememberUpdatedState(onAcknowledge)
     val currentDismissDraft by rememberUpdatedState(onDismissDraft)
     val currentViewDebt by rememberUpdatedState(onViewDebt)
@@ -36,12 +35,12 @@ internal fun ObserveDebtCreationOutcome(
     val viewDebtLabel = stringResource(R.string.action_view_debt)
     val scope = rememberCoroutineScope()
 
-    LaunchedEffect(outcomes, lifecycleOwner) {
+    LaunchedEffect(outcomes, lifecycleOwner, activeDraftId) {
         // Rotation can detach or pause the prior Activity before the DB commits.
         // A resumed collector dismisses the draft, then acknowledges its outcome.
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             outcomes.collect { outcome ->
-                if (outcome.draftId == currentDraftId) currentDismissDraft()
+                if (outcome.draftId == activeDraftId) currentDismissDraft(outcome.draftId)
                 if (currentAcknowledge(outcome.debtId)) {
                     scope.launch {
                         currentFeedback(
