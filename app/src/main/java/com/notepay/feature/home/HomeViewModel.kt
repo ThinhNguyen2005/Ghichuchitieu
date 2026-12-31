@@ -29,6 +29,7 @@ import com.notepay.domain.usecase.GetMonthlySummaryUseCase
 import com.notepay.domain.util.StreakTrackerHelper
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -306,7 +307,7 @@ class HomeViewModel @Inject constructor(
         }
         snapshot.baseState.copy(
             isSmartInsightsDismissed = prefs.isSmartTipsDismissed,
-            smartTips = snapshot.smartTipPool,
+            smartTips = snapshot.smartTipPool.toImmutableList(),
             activeSmartTipIndex = selectedTipIndex,
             backgroundPreset = resolvedPreset,
             customBackgroundPath = prefs.customBackgroundPath,
@@ -370,12 +371,12 @@ class HomeViewModel @Inject constructor(
         val baseState = HomeUiState(
             selectedWalletId = validPrimaryId,
             activeWallet = primaryWallet,
-            wallets = wallets,
-            walletsSummary = walletsSummary,
+            wallets = wallets.toImmutableList(),
+            walletsSummary = walletsSummary.toImmutableList(),
             currentBalance = activeSummary?.balance ?: Money.ZERO,
             monthlyIncome = activeSummary?.monthlyIncome ?: Money.ZERO,
             monthlyExpense = activeSummary?.monthlyExpense ?: Money.ZERO,
-            recentTransactions = summary.transactions.take(MaxRecentTransactions),
+            recentTransactions = summary.transactions.take(MaxRecentTransactions).toImmutableList(),
             monthLabel = context.getString(
                 R.string.home_month_label_format,
                 summary.month,

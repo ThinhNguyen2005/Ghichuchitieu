@@ -13,18 +13,24 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import com.notepay.core.designsystem.adaptive.ProvideWindowLayout
+import com.notepay.core.designsystem.component.button.SeasonalAccent
 import com.notepay.core.designsystem.component.effect.LocalAppAtmosphericBackground
+import com.notepay.core.designsystem.component.effect.ProvideAmbientMotionState
 import com.notepay.core.designsystem.theme.NotePayTheme
+import com.notepay.core.designsystem.theme.SeasonalEvent
+import com.notepay.core.designsystem.theme.resolveAccent
 import com.notepay.core.navigation.DatabaseRecoveryScreen
 import com.notepay.core.navigation.MainViewModel
 import com.notepay.core.navigation.NotePayNavHost
 import com.notepay.core.navigation.Route
 import com.notepay.core.navigation.rememberNotePayReducedMotion
+import com.notepay.core.platform.observeSeasonalDates
 import com.notepay.core.platform.widget.WidgetConstants
 import com.notepay.core.platform.widget.WidgetUpdateHelper
 import com.notepay.data.local.DatabaseReadiness
@@ -32,6 +38,8 @@ import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 @AndroidEntryPoint
@@ -87,6 +95,17 @@ class MainActivity : ComponentActivity() {
                     else -> systemDark
                 }
                 val reduceMotion = rememberNotePayReducedMotion()
+                val seasonalEnabled = settings.seasonalThemesEnabled
+                val seasonalFlow = remember(seasonalEnabled) {
+                    if (seasonalEnabled) {
+                        observeSeasonalDates(applicationContext).map { SeasonalEvent.on(it).resolveAccent(true) }
+                    } else {
+                        flowOf(SeasonalAccent.None)
+                    }
+                }
+                val seasonalAccent by seasonalFlow.collectAsStateWithLifecycle(
+                    initialValue = SeasonalAccent.None,
+                )
 
                 DisposableEffect(darkTheme) {
                     val barStyle = if (darkTheme) {
@@ -107,17 +126,20 @@ class MainActivity : ComponentActivity() {
                         themeColor = settings.themeColor,
                         appLanguage = settings.appLanguage,
                         reduceMotion = reduceMotion,
+                        seasonalAccent = if (seasonalEnabled) seasonalAccent else SeasonalAccent.None,
                     ) {
                         CompositionLocalProvider(LocalAppAtmosphericBackground provides backgroundConfig) {
-                            NotePayNavHost(
-                                authUser = authUser,
-                                startDestination = startDestination ?: Route.Home.path,
-                                liquidGlassEnabled = glassEnabled,
-                                hapticFeedbackEnabled = hapticEnabled,
-                                pendingRoute = targetRoute,
-                                onRouteHandled = viewModel::onRouteHandled,
-                                onCompleteWelcome = viewModel::completeWelcome,
-                            )
+                            ProvideAmbientMotionState {
+                                NotePayNavHost(
+                                    authUser = authUser,
+                                    startDestination = startDestination ?: Route.Home.path,
+                                    liquidGlassEnabled = glassEnabled,
+                                    hapticFeedbackEnabled = hapticEnabled,
+                                    pendingRoute = targetRoute,
+                                    onRouteHandled = viewModel::onRouteHandled,
+                                    onCompleteWelcome = viewModel::completeWelcome,
+                                )
+                            }
                         }
                     }
                 }

@@ -2,12 +2,8 @@ package com.notepay.feature.billsplit.main.detail
 
 import com.notepay.core.designsystem.theme.AppTheme
 
-import android.content.ClipData
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -19,13 +15,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.ClipEntry
-import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -35,6 +25,7 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.notepay.R
+import com.notepay.core.designsystem.component.button.PrimaryActionButton
 import com.notepay.core.designsystem.component.dialog.ConfirmDeleteDialog
 import com.notepay.core.designsystem.component.effect.AppAtmosphericBackground
 import com.notepay.core.designsystem.component.effect.iosCardShadow
@@ -42,25 +33,15 @@ import com.notepay.core.designsystem.component.qr.BrandedVietQrCard
 import com.notepay.core.designsystem.feedback.FeedbackType
 import com.notepay.core.designsystem.feedback.UiFeedback
 import com.notepay.core.designsystem.formatter.MoneyFormatter
-import com.notepay.core.designsystem.formatter.PresentationDateFormatter
-import com.notepay.core.designsystem.theme.HomeHeroCardDarkBottom
-import com.notepay.core.designsystem.theme.HomeHeroCardDarkRim
-import com.notepay.core.designsystem.theme.HomeHeroCardDarkTop
-import com.notepay.core.designsystem.theme.HomeHeroCardLightBottom
-import com.notepay.core.designsystem.theme.HomeHeroCardLightRim
-import com.notepay.core.designsystem.theme.HomeHeroCardLightTop
 import com.notepay.core.designsystem.util.VietQrCardData
 import com.notepay.core.designsystem.util.VietQrCardRenderer
 import com.notepay.core.designsystem.util.VietQrGenerator
-import com.notepay.domain.model.Category
 import com.notepay.domain.money.Money
 import com.notepay.feature.billsplit.main.BillSplitItemState
 import com.notepay.feature.billsplit.main.BillSplitViewModel
 import com.notepay.feature.billsplit.main.sheet.PaymentReconciliationSheet
 import com.notepay.feature.billsplit.main.sheet.isLocalForReconciliation
 import com.notepay.feature.billsplit.main.sheet.VietQrConfigFullScreenDialog
-import com.notepay.feature.category.mapper.CategoryAvatar
-import java.util.Locale
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
@@ -344,23 +325,14 @@ fun DebtorDetailScreen(
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth(),
             ) {
-                Button(
+                PrimaryActionButton(
+                    text = stringResource(R.string.action_confirm_payment),
+                    leadingIcon = Icons.Rounded.Payments,
                     onClick = { showReconciliationSheet = true },
-                    shape = AppTheme.shapes.capsule,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = AppTheme.colors.ink,
-                        contentColor = AppTheme.colors.onInk,
-                    ),
                     modifier = Modifier
-                        .fillMaxWidth()
                         .navigationBarsPadding()
-                        .padding(horizontal = 16.dp, vertical = 12.dp)
-                        .defaultMinSize(minHeight = 52.dp),
-                ) {
-                    Icon(Icons.Rounded.Payments, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(stringResource(R.string.action_confirm_payment), fontWeight = FontWeight.Bold)
-                }
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                )
             }
         }
     }
@@ -473,250 +445,6 @@ private fun DebtorDetailHeader(
                     )
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun DebtorHistoryItemCard(
-    item: BillSplitItemState,
-    onLongClick: () -> Unit,
-) {
-    val parentTx = item.parentTransaction
-    val note = parentTx?.note ?: stringResource(R.string.debt_transaction_fallback)
-    val isPaid = item.split.isPaid
-    val shape = AppTheme.shapes.corner16
-
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .iosCardShadow(shape = shape, elevated = false)
-            .clip(shape)
-            .combinedClickable(onClick = {}, onLongClick = onLongClick),
-        color = AppTheme.colors.surface,
-        border = BorderStroke(0.5.dp, AppTheme.colors.hairline),
-        shape = shape,
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            val category = parentTx?.category ?: Category.OTHER
-            CategoryAvatar(category = category)
-
-            Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = note,
-                        style = MaterialTheme.typography.bodyLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        color = AppTheme.colors.textPrimary,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    val badgeBg = if (isPaid) AppTheme.colors.success.copy(alpha = 0.14f) else AppTheme.colors.warning.copy(alpha = 0.14f)
-                    val badgeFg = if (isPaid) AppTheme.colors.success else AppTheme.colors.warning
-                    Surface(shape = AppTheme.shapes.corner12, color = badgeBg) {
-                        Text(
-                            text = stringResource(if (isPaid) R.string.debt_paid else R.string.debt_pending_collection),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = badgeFg,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                        )
-                    }
-                }
-                val muonDate = PresentationDateFormatter.formatDate(item.split.createdAt)
-                val dateSubtext = if (isPaid) {
-                    val tradate = PresentationDateFormatter.formatDate(item.split.paidAt)
-                    stringResource(R.string.debt_dates_paid_format, muonDate, tradate)
-                } else {
-                    stringResource(R.string.debt_dates_pending_format, muonDate)
-                }
-                Text(text = dateSubtext, style = MaterialTheme.typography.bodySmall, color = AppTheme.colors.textSecondary)
-            }
-
-            Text(
-                text = MoneyFormatter.format(item.split.amount),
-                style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
-                fontWeight = FontWeight.Bold,
-                color = if (isPaid) AppTheme.colors.success else AppTheme.colors.warning,
-            )
-        }
-    }
-}
-
-@Composable
-private fun DebtorSplitSummaryCard(
-    debtorName: String,
-    outstandingAmount: Money,
-    unpaidCount: Int,
-    modifier: Modifier = Modifier,
-) {
-    val isSettled = outstandingAmount.amountInCents <= 0L
-    val accent = if (isSettled) AppTheme.colors.success else AppTheme.colors.warning
-    val isLight = AppTheme.colors.isLight
-    val shape = AppTheme.shapes.corner24
-    val heroGradient = remember(isLight) {
-        val top = if (isLight) HomeHeroCardLightTop else HomeHeroCardDarkTop
-        val bottom = if (isLight) HomeHeroCardLightBottom else HomeHeroCardDarkBottom
-        Brush.verticalGradient(listOf(top, bottom))
-    }
-    val rimColor = if (isLight) HomeHeroCardLightRim else HomeHeroCardDarkRim
-
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .iosCardShadow(shape = shape, elevated = true),
-        shape = shape,
-        color = Color.Transparent,
-        border = BorderStroke(1.dp, rimColor),
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(heroGradient)
-                .padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(AppTheme.shapes.corner12)
-                        .background(accent.copy(alpha = 0.14f)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = if (isSettled) Icons.Rounded.CheckCircle else Icons.Rounded.Payments,
-                        contentDescription = null,
-                        tint = accent,
-                    )
-                }
-                Spacer(Modifier.width(10.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = if (isSettled) stringResource(R.string.debt_settled_with_format, debtorName) else stringResource(R.string.debt_collect_from_format, debtorName),
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = AppTheme.colors.textPrimary,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = if (isSettled) {
-                            stringResource(R.string.debt_no_pending)
-                        } else {
-                            pluralStringResource(R.plurals.debt_pending_count, unpaidCount, unpaidCount)
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = AppTheme.colors.textSecondary,
-                    )
-                }
-                Surface(
-                    shape = AppTheme.shapes.capsule,
-                    color = accent.copy(alpha = 0.14f),
-                ) {
-                    Text(
-                        text = if (isSettled) stringResource(R.string.debt_complete) else stringResource(R.string.debt_collect),
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = accent,
-                        fontWeight = FontWeight.Bold,
-                    )
-                }
-            }
-
-            Text(
-                text = MoneyFormatter.format(outstandingAmount),
-                style = AppTheme.typography.amountHero.copy(fontFeatureSettings = "tnum"),
-                color = accent,
-            )
-        }
-    }
-}
-
-@Composable
-private fun TransferDetailsCopyCard(
-    bankName: String,
-    accountNumber: String,
-    accountName: String,
-    amountStr: String,
-    amountRaw: String,
-    memoCode: String,
-    onFeedback: (UiFeedback) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val clipboard = LocalClipboard.current
-    val coroutineScope = rememberCoroutineScope()
-    val copyBankMessage = stringResource(R.string.feedback_copy_bank)
-    val copyAccountNumberMessage = stringResource(R.string.feedback_copy_account_number)
-    val copyAccountNameMessage = stringResource(R.string.feedback_copy_account_name)
-    val copyAmountMessage = stringResource(R.string.feedback_copy_amount_format, amountRaw)
-    val copyMemoMessage = stringResource(R.string.feedback_copy_memo)
-
-    fun copyToClipboard(text: String, feedbackMessage: String) {
-        coroutineScope.launch {
-            clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("NotePay", text)))
-            onFeedback(UiFeedback(feedbackMessage, type = FeedbackType.Success))
-        }
-    }
-
-    Card(
-        modifier = modifier.fillMaxWidth(),
-        shape = AppTheme.shapes.corner20,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-    ) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(text = stringResource(R.string.transfer_details_title), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-
-            CopyableDetailRow(label = stringResource(R.string.transfer_bank), value = bankName.uppercase(Locale.ROOT), onCopy = {
-                copyToClipboard(bankName, copyBankMessage)
-            })
-
-            CopyableDetailRow(label = stringResource(R.string.transfer_account_number), value = accountNumber, onCopy = {
-                copyToClipboard(accountNumber, copyAccountNumberMessage)
-            })
-
-            CopyableDetailRow(label = stringResource(R.string.transfer_account_name), value = accountName.uppercase(Locale.ROOT), onCopy = {
-                copyToClipboard(accountName, copyAccountNameMessage)
-            })
-
-            CopyableDetailRow(label = stringResource(R.string.transfer_amount), value = amountStr, valueColor = MaterialTheme.colorScheme.error, onCopy = {
-                copyToClipboard(amountRaw, copyAmountMessage)
-            })
-
-            CopyableDetailRow(label = stringResource(R.string.transfer_memo), value = memoCode, valueColor = MaterialTheme.colorScheme.primary, onCopy = {
-                copyToClipboard(memoCode, copyMemoMessage)
-            })
-        }
-    }
-}
-
-@Composable
-private fun CopyableDetailRow(
-    label: String,
-    value: String,
-    valueColor: Color = MaterialTheme.colorScheme.onSurface,
-    onCopy: () -> Unit
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onCopy).padding(vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(text = label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Spacer(Modifier.height(2.dp))
-            Text(text = value, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold, color = valueColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        IconButton(onClick = onCopy, modifier = Modifier.size(36.dp)) {
-            Icon(imageVector = Icons.Rounded.ContentCopy, contentDescription = stringResource(R.string.content_description_copy), tint = MaterialTheme.colorScheme.outline, modifier = Modifier.size(18.dp))
         }
     }
 }
