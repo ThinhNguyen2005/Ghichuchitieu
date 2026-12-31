@@ -182,6 +182,79 @@ class AmbientMotionLifecycleTest {
     }
 
     @Test
+    fun nestedOwnerHasIndependentGateAndDisposesOnlyItsObserver() {
+        val parent = createLifecycleOwner(
+            Lifecycle.Event.ON_CREATE,
+            Lifecycle.Event.ON_START,
+            Lifecycle.Event.ON_RESUME,
+        )
+        val child = createLifecycleOwner(Lifecycle.Event.ON_CREATE)
+        var mounted by mutableStateOf(true)
+        var reducedMotionSetting = false
+        var readCalls = 0
+        var parentActive: Boolean? = null
+        var childActive: Boolean? = null
+
+        composeRule.setContent {
+            CompositionLocalProvider(LocalLifecycleOwner provides parent) {
+                ProvideAmbientMotionState(
+                    readReducedMotion = {
+                        readCalls++
+                        reducedMotionSetting
+                    },
+                ) {
+                    Column {
+                        parentActive = rememberAmbientAnimationActive()
+                        Text(text = "parent=$parentActive")
+                        if (mounted) {
+                            CompositionLocalProvider(LocalLifecycleOwner provides child) {
+                                childActive = rememberAmbientAnimationActive()
+                                Text(text = "child=$childActive")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        composeRule.runOnIdle {
+            assertEquals(true, parentActive)
+            assertEquals(false, childActive)
+            assertEquals(1, parent.countingLifecycle.activeObservers)
+            assertEquals(1, child.countingLifecycle.activeObservers)
+            assertEquals(2, readCalls)
+        }
+        dispatchAndWait(child, Lifecycle.Event.ON_START)
+        composeRule.runOnIdle {
+            assertEquals(true, childActive)
+            assertEquals(true, parentActive)
+        }
+        dispatchAndWait(child, Lifecycle.Event.ON_RESUME)
+        reducedMotionSetting = true
+        dispatchAndWait(child, Lifecycle.Event.ON_PAUSE)
+        dispatchAndWait(child, Lifecycle.Event.ON_RESUME)
+        composeRule.runOnIdle { assertEquals(false, childActive) }
+        reducedMotionSetting = false
+        dispatchAndWait(child, Lifecycle.Event.ON_PAUSE)
+        dispatchAndWait(child, Lifecycle.Event.ON_RESUME)
+        composeRule.runOnIdle { assertEquals(true, childActive) }
+        dispatchAndWait(child, Lifecycle.Event.ON_STOP)
+        composeRule.runOnIdle {
+            assertEquals(false, childActive)
+            assertEquals(true, parentActive)
+            assertEquals(1, parent.countingLifecycle.addCalls)
+            assertEquals(1, child.countingLifecycle.addCalls)
+        }
+        composeRule.runOnUiThread { mounted = false }
+        composeRule.runOnIdle {
+            assertEquals(0, child.countingLifecycle.activeObservers)
+            assertEquals(1, child.countingLifecycle.removeCalls)
+            assertEquals(1, parent.countingLifecycle.activeObservers)
+            assertEquals(0, parent.countingLifecycle.removeCalls)
+        }
+    }
+
+    @Test
     fun motionGateFlipsFalseBelowStartedAndRestoresOnStartAndResume() {
         val owner = createLifecycleOwner(Lifecycle.Event.ON_CREATE)
         var mounted by mutableStateOf(true)
