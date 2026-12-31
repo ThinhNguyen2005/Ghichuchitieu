@@ -12,6 +12,7 @@ import com.notepay.domain.model.Wallet
 import com.notepay.domain.model.WalletType
 import com.notepay.domain.money.Money
 import com.notepay.domain.model.ReconciledTransactionException
+import com.notepay.domain.repository.WalletReferencedByDebtException
 import com.notepay.domain.repository.WalletRepository
 import com.notepay.domain.shared.SharedWalletPermissionDeniedException
 import com.notepay.domain.shared.SharedWalletPermissionGuard
@@ -106,6 +107,7 @@ class WalletRepositoryImpl @Inject constructor(
             if (database.billSplitDao().hasReconciliationForWallet(id)) {
                 throw ReconciledTransactionException()
             }
+            if (dao.hasDebtReferences(id)) throw WalletReferencedByDebtException()
             dao.delete(id)
         }
     }
