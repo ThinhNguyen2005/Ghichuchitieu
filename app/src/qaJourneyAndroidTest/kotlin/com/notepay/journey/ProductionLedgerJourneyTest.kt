@@ -554,6 +554,7 @@ class ProductionLedgerJourneyTest {
             "categoryStep" to hasText(label(R.string.add_transaction_step_category_title)),
             "detailsStep" to hasText(label(R.string.add_transaction_step_details_title)),
             "saveAction" to clickText(R.string.action_add_transaction),
+            "numericKeypadVisible" to (hasContentDescription("1") and hasClickAction()),
             "viewAction" to clickText(R.string.action_view_transaction),
             "viewLabel" to hasText(label(R.string.action_view_transaction)),
             "createdFeedback" to hasText(label(R.string.feedback_transaction_created)),
@@ -605,6 +606,7 @@ class ProductionLedgerJourneyTest {
         click(clickText(type))
         click(hasContentDescription(category.localizedName(english)) and hasClickAction())
         awaitDisplayed(hasText(label(R.string.add_transaction_step_details_title)))
+        awaitDisplayed(hasContentDescription("${category.localizedName(english)}, ${label(type)}") and hasClickAction())
         for (digit in vnd.toString()) click(hasContentDescription(digit.toString()) and hasClickAction())
         scrollTo(hasText(label(R.string.transaction_field_note_placeholder)) and hasSetTextAction())
             .performTextInput(note)
@@ -614,8 +616,26 @@ class ProductionLedgerJourneyTest {
         assertEquals("Synthetic note must be new before save", 0L, before.expectedNoteRows)
         val observedFeedback = linkedSetOf<String>()
         var nextSampleNanos = 0L
+        var saveGeometry = "<save target not captured>"
+        var saveStage = "wait for IME closure"
         try {
-            click(clickText(R.string.action_add_transaction))
+            // Real note Done clears focus. The keypad is only composed when
+            // the IME is hidden; wait for it before targeting the moving Save CTA.
+            awaitDisplayed(hasContentDescription("1") and hasClickAction())
+            compose.waitForIdle()
+            saveStage = "actual pointer tap"
+            val saveButton = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button) and
+                clickText(R.string.action_add_transaction)
+            val saveNode = awaitDisplayed(saveButton).assertIsEnabled()
+            val bounds = saveNode.getUnclippedBoundsInRoot()
+            val semantic = saveNode.fetchSemanticsNode()
+            saveGeometry = "target=$bounds, visible=${semantic.boundsInRoot}, size=${semantic.size}"
+            assertTrue("Save target width: ${bounds.width}", bounds.width >= 48.dp)
+            assertTrue("Save target height: ${bounds.height}", bounds.height >= 48.dp)
+            assertTrue("Save target clipped horizontally", semantic.boundsInRoot.width >= semantic.size.width - 2f)
+            assertTrue("Save target clipped vertically", semantic.boundsInRoot.height >= semantic.size.height - 2f)
+            saveNode.performTouchInput { click() }
+            saveStage = "await feedback and persisted row"
             awaitDisplayed(hasText(label(R.string.action_view_transaction)) and hasClickAction()) {
                 // Sample bounded known feedback without changing the same 15s wait.
                 val now = System.nanoTime()
@@ -634,7 +654,8 @@ class ProductionLedgerJourneyTest {
             val ui = runCatching { saveUiEvidence(note) }.getOrDefault("<semantics unavailable>")
             throw AssertionError(
                 "Synthetic save failed: expected note=$note, type=$expectedType, cents=${vnd * 100}; " +
-                    "before=$before; after=$after; displayed=$ui; observedFeedback=$observedFeedback",
+                    "stage=$saveStage; saveGeometry=$saveGeometry; before=$before; after=$after; " +
+                    "displayed=$ui; observedFeedback=$observedFeedback",
                 failure,
             )
         }
