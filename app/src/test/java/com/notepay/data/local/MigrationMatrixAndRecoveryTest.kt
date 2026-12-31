@@ -126,15 +126,44 @@ class MigrationMatrixAndRecoveryTest {
     }
 
     @Test
-    fun migrationV10_ambiguousLinkedDuplicateAbortsWithoutDeletingEitherRow() {
+    fun migrationV10_ambiguousLinkedDuplicateAbortsWithoutDeletingEitherRow() =
+        assertV10MigrationRollback("linked") { db ->
+            db.execSQL("UPDATE transactions SET amount_cents = 23000 WHERE id = 20")
+        }
+
+    @Test
+    fun migrationV10_unlinkedCrossWalletDuplicateAbortsWithoutDeletingEitherRow() =
+        assertV10MigrationRollback("cross_wallet") { db ->
+            db.execSQL("DELETE FROM debt_payments WHERE transaction_id = 20")
+            db.execSQL("DELETE FROM sync_outbox WHERE entity_id = '20'")
+            db.execSQL("UPDATE transactions SET wallet_id = 1 WHERE id = 20")
+        }
+
+    @Test
+    fun migrationV10_blankIdentityDoesNotProveDuplicate() =
+        assertV10MigrationRollback("blank_identity") { db ->
+            db.execSQL("UPDATE transactions SET remote_id = '', operation_id = '' WHERE id IN (20, 21)")
+            db.execSQL("DELETE FROM debt_payments WHERE transaction_id = 20")
+            db.execSQL("DELETE FROM sync_outbox WHERE entity_id = '20'")
+        }
+
+    @Test
+    fun migrationV10_outboxAuthorMismatchAbortsWithoutDeletingEitherRow() =
+        assertV10MigrationRollback("outbox_author") { db ->
+            db.query("SELECT payload_json FROM sync_outbox WHERE entity_id = '20'").use { cursor ->
+                assertThat(cursor.moveToFirst()).isTrue()
+                val payload = org.json.JSONObject(cursor.getString(0)).put("createdByName", "Wrong author")
+                db.execSQL("UPDATE sync_outbox SET payload_json = ? WHERE entity_id = '20'", arrayOf(payload.toString()))
+            }
+        }
+
+    private fun assertV10MigrationRollback(suffix: String, corrupt: (SupportSQLiteDatabase) -> Unit) {
         val context = RuntimeEnvironment.getApplication()
-        val dbName = "migration_v10_ambiguous_link.db"
+        val dbName = "migration_v10_conflict_$suffix.db"
         try {
             helper.createDatabase(dbName, 10).use { db ->
                 seedV10DedupFixture(db)
-                // The remote-id pass first relinks bill split 5 to 11. Failure in the
-                // later operation-id pass must undo that earlier work as well.
-                db.execSQL("UPDATE transactions SET amount_cents = 23000 WHERE id = 20")
+                corrupt(db)
                 db.beginTransaction()
                 try {
                     assertFailsWith<IllegalStateException> {
@@ -150,7 +179,39 @@ class MigrationMatrixAndRecoveryTest {
                     assertThat(cursor.moveToFirst()).isTrue()
                     assertThat(cursor.getLong(0)).isEqualTo(10L)
                 }
-                assertSqliteIntegrityAndForeignKeys(db, "ambiguous duplicate rollback")
+                assertSqliteIntegrityAndForeignKeys(db, "conflicting duplicate rollback")
+            }
+        } finally {
+            context.deleteDatabase(dbName)
+        }
+    }
+
+    @Test
+    fun migrationV6ToV12_keepsOlderReleaseLinkedRowsAcrossNullSyncKeys() = runTest {
+        val context = RuntimeEnvironment.getApplication()
+        val dbName = "migration_v6_linked_rows.db"
+        try {
+            helper.createDatabase(dbName, 6).use { db ->
+                seedLegacyData(db, 6)
+            }
+            helper.runMigrationsAndValidate(
+                dbName,
+                TARGET_SCHEMA_VERSION,
+                true,
+                *ALL_MIGRATIONS.copyOfRange(5, ALL_MIGRATIONS.size),
+            ).use { db ->
+                assertSqliteIntegrityAndForeignKeys(db, "v6 linked -> v12")
+                db.query("SELECT COUNT(*) FROM transactions WHERE remote_id IS NOT NULL OR operation_id IS NOT NULL").use { cursor ->
+                    assertThat(cursor.moveToFirst()).isTrue()
+                    assertThat(cursor.getInt(0)).isEqualTo(0)
+                }
+            }
+            openRoomDatabase(dbName).let { db ->
+                try {
+                    assertMigratedSnapshot(db, 6)
+                } finally {
+                    db.close()
+                }
             }
         } finally {
             context.deleteDatabase(dbName)

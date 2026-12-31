@@ -5,8 +5,9 @@ import org.json.JSONObject
 
 /**
  * v10 allowed duplicate sync keys. Preserve dependent references when the rows
- * are indistinguishable except for the local primary key. An ambiguous linked
- * row cannot be migrated automatically: Room rolls back the migration.
+ * are indistinguishable except for the local primary key and have a nonblank
+ * shared sync identity. Conflicting rows cannot be resolved safely, even without
+ * dependents: Room rolls back the migration rather than deleting money records.
  */
 internal object MigrationSyncKeyDedup {
     fun run(db: SupportSQLiteDatabase) {
@@ -24,11 +25,9 @@ internal object MigrationSyncKeyDedup {
     private fun deduplicate(db: SupportSQLiteDatabase, key: String) {
         val duplicates = findDuplicates(db, key)
         duplicates.forEach { duplicate ->
+            check(duplicate.equivalent) { "Cannot safely deduplicate conflicting v10 transactions" }
             val refs = hasLinkedRows(db, duplicate.oldId)
             val outbox = findLinkedOutbox(db, duplicate)
-            check(duplicate.equivalent || !refs && outbox.isEmpty()) {
-                "Cannot safely deduplicate linked v10 transactions"
-            }
             if (refs) {
                 db.execSQL(
                     "UPDATE bill_splits SET transaction_id = ? WHERE transaction_id = ?",
@@ -61,7 +60,7 @@ internal object MigrationSyncKeyDedup {
         val equality = columns.joinToString(" AND ") { "old.$it IS keep.$it" }
         return db.query(
             """
-            SELECT old.id, keep.id, ($equality)
+            SELECT old.id, keep.id, ($equality), keep.remote_id, keep.operation_id
             FROM transactions old
             JOIN (
                 SELECT $key AS sync_key, MAX(id) AS keep_id FROM transactions
@@ -72,7 +71,8 @@ internal object MigrationSyncKeyDedup {
         ).use { cursor ->
             buildList {
                 while (cursor.moveToNext()) {
-                    add(Duplicate(cursor.getLong(0), cursor.getLong(1), cursor.getInt(2) != 0))
+                    val hasIdentity = !cursor.getString(3).isNullOrBlank() || !cursor.getString(4).isNullOrBlank()
+                    add(Duplicate(cursor.getLong(0), cursor.getLong(1), cursor.getInt(2) != 0 && hasIdentity))
                 }
             }
         }
@@ -103,8 +103,9 @@ internal object MigrationSyncKeyDedup {
                     val payloadMatches = payload?.optLong("localTransactionId") == duplicate.oldId
                     if (entityMatches || payloadMatches) {
                         check(entityMatches && payloadMatches && payload != null &&
-                            duplicate.equivalent && payload.getString("operationId") == operationId &&
-                            payload.getString("walletRemoteId") == cursor.getString(3) &&
+                            payload.requiredLong("localTransactionId") == duplicate.oldId &&
+                            operationId.isNotBlank() && payload.requiredText("operationId") == operationId &&
+                            cursor.getString(3).isNotBlank() && payload.requiredText("walletRemoteId") == cursor.getString(3) &&
                             payloadMatchesSurvivor(db, duplicate.keepId, payload, cursor.getString(4))
                         ) { "Cannot safely migrate linked v10 outbox item" }
                         add(LinkedOutbox(operationId, payload))
@@ -114,8 +115,8 @@ internal object MigrationSyncKeyDedup {
         }
 
     private fun payloadMatchesSurvivor(db: SupportSQLiteDatabase, keepId: Long, payload: JSONObject, action: String): Boolean {
-        val deletedAt = if (payload.isNull("deletedAtEpochMs")) null else payload.getLong("deletedAtEpochMs")
-        val remoteId = if (payload.isNull("remoteId")) null else payload.getString("remoteId")
+        val deletedAt = if (payload.isNull("deletedAtEpochMs")) null else payload.requiredLong("deletedAtEpochMs")
+        val remoteId = if (payload.isNull("remoteId")) null else payload.requiredText("remoteId")
         if (action != (if (deletedAt == null) "UPSERT" else "DELETE")) return false
         return db.query(
             """
@@ -123,14 +124,23 @@ internal object MigrationSyncKeyDedup {
             WHERE t.id = ? AND t.operation_id = ? AND t.remote_id IS ?
               AND w.remote_id = ? AND t.updated_at_epoch_ms = ? AND t.deleted_at_epoch_ms IS ?
               AND t.amount_cents = ? AND t.type = ? AND t.category = ?
-              AND t.note = ? AND t.occurred_at = ?
+              AND t.note = ? AND t.occurred_at = ? AND COALESCE(t.created_by_name, '') = ?
             """.trimIndent(),
             arrayOf(
-                keepId, payload.getString("operationId"), remoteId, payload.getString("walletRemoteId"),
-                payload.getLong("updatedAtEpochMs"), deletedAt, payload.getLong("amountMinor"),
-                payload.getString("type"), payload.getString("categoryId"), payload.getString("note"),
-                payload.getLong("occurredAtEpochMs"),
+                keepId, payload.requiredText("operationId"), remoteId, payload.requiredText("walletRemoteId"),
+                payload.requiredLong("updatedAtEpochMs"), deletedAt, payload.requiredLong("amountMinor"),
+                payload.requiredText("type"), payload.requiredText("categoryId"), payload.requiredText("note"),
+                payload.requiredLong("occurredAtEpochMs"), if (payload.has("createdByName")) payload.requiredText("createdByName") else "",
             ),
         ).use { it.moveToFirst() }
+    }
+
+    private fun JSONObject.requiredText(key: String): String =
+        get(key) as? String ?: error("Invalid v10 outbox text field")
+
+    private fun JSONObject.requiredLong(key: String): Long = when (val value = get(key)) {
+        is Long -> value
+        is Int -> value.toLong()
+        else -> error("Invalid v10 outbox integer field")
     }
 }
