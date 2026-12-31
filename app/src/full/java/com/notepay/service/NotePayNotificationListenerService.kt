@@ -1,18 +1,15 @@
 package com.notepay.service
 
-import android.os.Bundle
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.content.Context
 import com.notepay.BuildConfig
 import com.notepay.R
 import com.notepay.data.local.DatabaseReadiness
-import com.notepay.core.platform.notification.NotificationHelper
 import java.util.concurrent.atomic.AtomicBoolean
 import com.notepay.data.datastore.AutoCaptureSettingsStore
 import com.notepay.data.datastore.KnownBankApps
 import com.notepay.data.datastore.BudgetSettingsStore
-import com.notepay.data.datastore.LearnedCaptureDecision
 import com.notepay.data.datastore.NotificationCaptureStore
 import com.notepay.data.datastore.PendingBankNotification
 import com.notepay.core.common.AppLogger
@@ -23,9 +20,7 @@ import com.notepay.domain.model.Transaction
 import com.notepay.domain.model.TransactionNotePolicy
 import com.notepay.domain.model.TransactionType
 import com.notepay.domain.model.Wallet
-import com.notepay.domain.notification.BankNotificationClassifier
 import com.notepay.domain.notification.ClassifiedNotification
-import com.notepay.domain.notification.LearnedNotificationDecision
 import com.notepay.domain.notification.NotificationClassifier
 import com.notepay.domain.notification.NotificationDecision
 import com.notepay.domain.notification.ParsedNotification
@@ -58,7 +53,7 @@ class NotePayNotificationListenerService : NotificationListenerService() {
     @Inject
     lateinit var databaseReadiness: DatabaseReadiness
 
-    private val storageFailureReported = AtomicBoolean(false)
+    internal val storageFailureReported = AtomicBoolean(false)
 
     @Inject
     lateinit var addTransaction: AddTransactionUseCase
@@ -202,21 +197,14 @@ class NotePayNotificationListenerService : NotificationListenerService() {
             val textToParse = extractNotificationBody(extras)
             if (!isPotentiallyTransaction(textToParse)) return@launch
 
-            val classification = classifyNotification(packageName, title, textToParse)
+            val classification = classifyNotification(
+                packageName, title, textToParse,
+                if (::notificationCaptureStore.isInitialized) notificationCaptureStore else null,
+            )
             if (classification.decision == NotificationDecision.REJECTED) return@launch
 
             val parsedResult = classification.parsed ?: return@launch
-            if (!databaseReadiness.ensureReady()) {
-                if (storageFailureReported.compareAndSet(false, true) && NotificationHelper.hasNotificationPermission(this@NotePayNotificationListenerService)) {
-                    try {
-                        showErrorNotification(getString(R.string.storage_unavailable_title), getString(R.string.storage_capture_paused))
-                    } catch (_: SecurityException) {
-                        // Permission can be revoked during notification delivery.
-                    }
-                }
-                return@launch
-            }
-            storageFailureReported.set(false)
+            if (!ensureStorageReadyForCapture()) return@launch
             if (!reserveNotificationKey(classification.dedupeKey.orEmpty())) return@launch
             val parsed = parsedResult.copy(sourcePackage = packageName)
 
@@ -238,58 +226,6 @@ class NotePayNotificationListenerService : NotificationListenerService() {
             if (tryHandleDebtRepayment(parsed, textToParse, walletToUse, packageName, currentTime)) return@launch
 
             saveStandardAutoTransaction(parsed, walletToUse, packageName, currentTime)
-        }
-    }
-
-    private fun resolveSourcePackage(sbn: StatusBarNotification?): String? {
-        if (sbn == null) return null
-        val rawPackageName = sbn.packageName
-        val isTpBankDebugSimulation = BuildConfig.DEBUG &&
-            rawPackageName == applicationContext.packageName &&
-            sbn.notification.channelId == "tpbank_simulation_channel"
-        return when {
-            isTpBankDebugSimulation -> KnownBankApps.TPBANK_PACKAGE
-            rawPackageName == applicationContext.packageName -> null
-            else -> rawPackageName
-        }
-    }
-
-    private fun extractNotificationBody(extras: Bundle): String? {
-        val text = extras.getCharSequence("android.text")?.toString()
-        val bigText = extras.getCharSequence("android.bigText")?.toString()
-        // Trích xuất android.textLines (InboxStyle) thường dùng cho tin nhắn nhiều dòng của ngân hàng
-        val textLinesStr = extras.getCharSequenceArray("android.textLines")
-            ?.joinToString("\n") { it.toString() }
-        return listOfNotNull(text, bigText, textLinesStr).maxByOrNull { it.length }
-    }
-
-    private suspend fun classifyNotification(
-        packageName: String,
-        title: String?,
-        textToParse: String?,
-    ): ClassifiedNotification {
-        val preliminary = BankNotificationClassifier.classify(packageName, title, textToParse)
-        if (preliminary.decision == NotificationDecision.REJECTED) return preliminary
-
-        val learnedDecision = if (::notificationCaptureStore.isInitialized) {
-            when (notificationCaptureStore.learnedDecision(preliminary.fingerprint.orEmpty())) {
-                LearnedCaptureDecision.APPROVED -> LearnedNotificationDecision.APPROVED
-                LearnedCaptureDecision.REJECTED -> LearnedNotificationDecision.REJECTED
-                LearnedCaptureDecision.NONE -> LearnedNotificationDecision.NONE
-            }
-        } else {
-            LearnedNotificationDecision.NONE
-        }
-        return if (learnedDecision == LearnedNotificationDecision.NONE) {
-            preliminary
-        } else {
-            BankNotificationClassifier.classify(
-                packageName = packageName,
-                title = title,
-                body = textToParse,
-                learnedDecision = learnedDecision,
-                learnedFingerprint = preliminary.fingerprint,
-            )
         }
     }
 
