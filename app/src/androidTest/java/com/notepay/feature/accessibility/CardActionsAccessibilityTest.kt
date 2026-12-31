@@ -2,11 +2,11 @@ package com.notepay.feature.accessibility
 
 import android.content.Context
 import android.content.res.Configuration
+import android.view.KeyEvent
 import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -26,9 +26,7 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performSemanticsAction
-import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
 import androidx.compose.ui.unit.width
@@ -143,12 +141,10 @@ class CardActionsAccessibilityTest {
 
         nodes.first().performClick()
         composeRule.waitUntil(timeoutMillis = 5_000) { feedbackCount.get() == 1 }
-        nodes[0].performKeyInput { pressKey(Key.Tab) }
-        nodes[0].performSemanticsAction(SemanticsActions.RequestFocus)
-        nodes[0].assertIsFocused()
-        nodes[0].performKeyInput { pressKey(Key.Tab) }
+        tabUntilFocused(nodes[0])
+        keyboardPress(KeyEvent.KEYCODE_TAB)
         nodes[1].assertIsFocused()
-        nodes[1].performKeyInput { pressKey(Key.Enter) }
+        keyboardPress(KeyEvent.KEYCODE_ENTER)
         composeRule.waitUntil(timeoutMillis = 5_000) { feedbackCount.get() == 2 }
         nodes.drop(2).forEachIndexed { index, node ->
             node.performSemanticsAction(SemanticsActions.OnClick)
@@ -218,10 +214,25 @@ class CardActionsAccessibilityTest {
     }
 
     private fun keyboardActivate(node: SemanticsNodeInteraction) {
-        node.performKeyInput { pressKey(Key.Tab) }
-        node.performSemanticsAction(SemanticsActions.RequestFocus)
+        tabUntilFocused(node)
+        keyboardPress(KeyEvent.KEYCODE_ENTER)
+    }
+
+    private fun keyboardPress(keyCode: Int) {
+        // Deliver Android key events so the window can actually leave touch-input mode.
+        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(keyCode)
+        composeRule.waitForIdle()
+    }
+
+    private fun tabUntilFocused(node: SemanticsNodeInteraction) {
+        repeat(8) {
+            if (node.fetchSemanticsNode().config.getOrNull(SemanticsProperties.Focused) == true) {
+                node.assertIsFocused()
+                return
+            }
+            keyboardPress(KeyEvent.KEYCODE_TAB)
+        }
         node.assertIsFocused()
-        node.performKeyInput { pressKey(Key.Enter) }
     }
 
     private fun actionLabel(label: String) = SemanticsMatcher("Action label: $label") {

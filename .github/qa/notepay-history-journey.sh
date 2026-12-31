@@ -42,9 +42,14 @@ if [[ "$mode" == prepare ]]; then
     "$apksigner" version > "$evidence/apksigner-version.txt"
     cert_digest() {
         local result
-        result="$("$apksigner" verify --print-certs "$1")"
+        if ! result="$("$apksigner" verify --print-certs "$1")"; then
+            echo "APK signature verification failed" >&2
+            return 1
+        fi
         local -a digests
-        mapfile -t digests < <(printf '%s\n' "$result" | sed -nE 's/^Signer #[0-9]+ certificate SHA-256 digest: ([0-9a-fA-F]{64})$/\1/p')
+        # Build-tools 37 prints V3.0/V3.1 Signer: rather than the older Signer #1.
+        mapfile -t digests < <(printf '%s\n' "$result" | sed -nE \
+            's/^(Signer #[0-9]+|Signer:|V3\.[01] Signer(:| #[0-9]+:?)) certificate SHA-256 digest: ([0-9a-fA-F]{64})$/\3/p')
         [[ ${#digests[@]} -eq 1 ]] || { echo "Expected one verified APK certificate digest" >&2; return 1; }
         printf '%s\n' "${digests[0],,}"
     }
