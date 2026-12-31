@@ -427,7 +427,7 @@
     <string name="backup_export_description">Xuất tất cả ví, giao dịch, sổ nợ, chia tiền, định kỳ, danh mục, thói quen phân loại và cài đặt ra file JSON.</string>
     <string name="backup_import_title">Nhập toàn bộ dữ liệu</string>
     <string name="backup_import_description">Nhập toàn bộ dữ liệu và cài đặt từ file JSON đã xuất. Dữ liệu hiện tại sẽ bị thay thế.</string>
-    <string name="backup_restore_confirm_message">Toàn bộ ví, giao dịch, sổ nợ, chia tiền, đăng ký định kỳ, danh mục tùy chỉnh, thói quen phân loại và cài đặt hiện tại sẽ bị thay thế bởi file sao lưu. Tài khoản đăng nhập và khóa API AI không bị thay đổi.</string>
+    <string name="backup_restore_confirm_message">Toàn bộ ví, giao dịch, sổ nợ, chia tiền, đăng ký định kỳ, danh mục tùy chỉnh, thói quen phân loại và cài đặt hiện tại sẽ bị thay thế bởi file sao lưu. Tài khoản đăng nhập và khóa API AI không bị thay đổi.  Bản sao lưu là dữ liệu cục bộ, không chứa hàng đợi đồng bộ và không giữ kết nối ví chung. Khôi phục bị chặn nếu còn thay đổi đồng bộ chưa được xác nhận.</string>
     <string name="backup_export_report_title">Xuất báo cáo Excel / CSV</string>
     <string name="backup_export_report_description">Xuất bảng tổng hợp và danh sách giao dịch (tất cả thời gian hoặc theo kỳ) để xem trên Excel, Google Sheets.</string>
     <string name="backup_last_backup_format">Lần sao lưu cuối: %1$s</string>
@@ -1759,4 +1759,6 @@ Bạn có muốn thêm vào danh sách hóa đơn định kỳ để NotePay t�
     <string name="category_color_option_cd">Chọn màu %1$s</string>
     <string name="feedback_reconciliation_locked">Không thể thay đổi hoặc xóa dữ liệu đã liên kết đối soát.</string>
     <string name="feedback_bill_split_reconcile_shared_unsupported">Đối soát giao dịch chỉ hỗ trợ ví cá nhân chưa đồng bộ. Với ví chung, hãy ghi nhận thanh toán thủ công.</string>
+    <string name="backup_snapshot_link_missing">Không thể tạo bản sao lưu an toàn vì còn giao dịch đã ẩn có liên kết chia tiền hoặc trả nợ. Hãy giữ dữ liệu hiện tại và kiểm tra các liên kết trước khi thử lại.</string>
+    <string name="backup_restore_pending_sync_error">Không thể khôi phục khi còn giao dịch hoặc thay đổi đồng bộ chưa được xác nhận. Hãy xử lý đồng bộ trước khi thử lại. Dữ liệu hiện tại chưa bị thay thế.</string>
 </resources>

@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.core.content.edit
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.room.Room
+import androidx.room.RoomDatabase
 import androidx.room.withTransaction
 import com.google.common.truth.Truth.assertThat
 import com.notepay.data.datastore.AdvisorFeedbackStore
@@ -35,6 +36,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.async
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
@@ -49,6 +52,11 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executor
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.test.assertFailsWith
 
 @RunWith(RobolectricTestRunner::class)
@@ -388,7 +396,7 @@ class BackupExportImportTest {
     }
 
     @Test
-    fun `v2 round-trip preserves debts payments budgetSettings clears outbox habits and localizes shared rows`() = runTest {
+    fun `v2 round-trip blocks pending outbox then restores only after confirmed sync`() = runTest {
         appSettingsDataStore.setThemeColor("ocean")
         val wallet = WalletEntity(
             id = 1L, name = "Ví chung cũ", initialBalanceCents = 1_000_000_00L,
@@ -401,7 +409,7 @@ class BackupExportImportTest {
             remoteId = "tx-remote-10", operationId = "op-10", syncStatus = "SYNCED",
         )
         val debt = DebtEntity(
-            id = 30L, personName = "Minh", phoneNumber = "0901234567", type = "LEND",
+            id = 30L, personName = "Synthetic Debtor", phoneNumber = null, type = "LEND",
             originalAmountCents = 200_000_00L, walletId = 1L, createdAt = 2_000L,
             dueDate = 9_000L, note = "Tiền ăn", isSettled = false,
         )
@@ -419,9 +427,19 @@ class BackupExportImportTest {
         val json = exporter.exportToJson()
         appSettingsDataStore.setThemeColor("lavender")
         habitsPrefs.edit(commit = true) { putInt("old_stale_key", 99) }
-        database.syncOutboxDao().upsert(
-            SyncOutboxEntity("stale-op", "TRANSACTION", "10", "w-remote-1", "UPSERT", "{}", "PENDING", 0, null, 1L, 1L),
-        )
+        val pending = SyncOutboxEntity("stale-op", "TRANSACTION", "10", "w-remote-1", "UPSERT", "{}", "PENDING", 0, null, 1L, 1L)
+        database.syncOutboxDao().upsert(pending)
+        val blocked = assertFailsWith<IllegalStateException> { importer.importFromJson(json) }
+        assertThat(blocked.message).isEqualTo(context.getString(com.notepay.R.string.backup_restore_pending_sync_error))
+        assertThat(database.syncOutboxDao().getAll()).containsExactly(pending)
+        assertThat(database.walletDao().getById(1L)).isEqualTo(wallet)
+        assertThat(database.transactionDao().getById(10L)).isEqualTo(tx)
+        assertThat(database.debtDao().getAllPayments()).containsExactly(payment)
+        assertThat(appSettingsDataStore.themeColor.first()).isEqualTo("lavender")
+        assertThat(habitsPrefs.getInt("old_stale_key", -1)).isEqualTo(99)
+
+        // Simulate confirmed sync of the synthetic queue, not a user discard.
+        database.syncOutboxDao().upsert(pending.copy(status = SyncOutboxEntity.STATUS_SYNCED))
         importer.importFromJson(json)
 
         assertThat(database.debtDao().getAllDebts()).containsExactly(debt)
@@ -434,6 +452,207 @@ class BackupExportImportTest {
         coVerify { budgetSettingsStore.setMonthlyBudget(8_000_000_00L) }
         assertThat(appSettingsDataStore.themeColor.first()).isEqualTo("ocean")
     }
+
+    @Test
+    fun restoreRejectsEveryUnresolvedOutboxStatusAndOrphanedPendingTombstone() = runTest {
+        val wallet = syntheticWallet()
+        val tx = syntheticTransaction()
+        database.walletDao().upsert(wallet)
+        database.transactionDao().upsert(tx)
+        val json = exporter.exportToJson()
+
+        for (status in listOf("PENDING", "FAILED", "QUARANTINED", "UNKNOWN")) {
+            val queued = SyncOutboxEntity(
+                operationId = "synthetic-op", entityType = "TRANSACTION", entityId = "10",
+                walletRemoteId = "synthetic-wallet", action = "UPSERT", payloadJson = "{}",
+                status = status, retryCount = 99, createdAtEpochMs = 1L, updatedAtEpochMs = 1L,
+            )
+            database.syncOutboxDao().upsert(queued)
+            assertFailsWith<IllegalStateException> { importer.importFromJson(json) }
+            assertThat(database.syncOutboxDao().getAll()).containsExactly(queued)
+            assertThat(database.transactionDao().getById(tx.id)).isEqualTo(tx)
+        }
+        // Test fixture setup only: remove the queue to prove orphaned local
+        // pending/failed records also block, including a hidden tombstone.
+        database.syncOutboxDao().deleteAll()
+        for (status in listOf("PENDING", "FAILED", "QUARANTINED", "UNKNOWN")) {
+            val tombstone = tx.copy(syncStatus = status, deletedAtEpochMs = 99L)
+            database.transactionDao().upsert(tombstone)
+            assertFailsWith<IllegalStateException> { importer.importFromJson(json) }
+            assertThat(database.transactionDao().getById(tx.id)).isEqualTo(tombstone)
+            assertThat(database.walletDao().getById(wallet.id)).isEqualTo(wallet)
+        }
+    }
+
+    @Test
+    fun exportRejectsHiddenParentAndPaymentLinksRatherThanCreatingUnrestorableBackup() = runTest {
+        val wallet = syntheticWallet()
+        val tx = syntheticTransaction()
+        database.walletDao().upsert(wallet)
+        database.transactionDao().upsert(tx)
+        val split = BillSplitEntity(
+            id = 20L, transactionId = tx.id, debtorName = "Synthetic Split",
+            amountCents = 500L, isPaid = false, memoCode = "SYNTH-SPLIT", createdAt = 100L,
+        )
+        database.billSplitDao().upsert(split)
+        val baseline = exporter.exportToJson()
+        importer.importFromJson(baseline)
+        assertThat(database.billSplitDao().getAll()).containsExactly(split)
+
+        // Export still excludes tombstones; linked parent cannot be represented.
+        database.transactionDao().upsert(tx.copy(deletedAtEpochMs = 99L))
+        val missingParent = assertFailsWith<IllegalStateException> { exporter.exportToJson() }
+        assertThat(missingParent.message).isEqualTo(context.getString(com.notepay.R.string.backup_snapshot_link_missing))
+        assertThat(database.billSplitDao().getAll()).containsExactly(split)
+        assertThat(database.transactionDao().getById(tx.id)?.deletedAtEpochMs).isEqualTo(99L)
+
+        database.billSplitDao().deleteAll()
+        val debt = DebtEntity(
+            id = 30L, personName = "Synthetic Debtor", type = "BORROW", originalAmountCents = 1000L,
+            walletId = wallet.id, createdAt = 100L, isSettled = false,
+        )
+        val payment = DebtPaymentEntity(
+            id = 40L, debtId = debt.id, amountCents = 500L, walletId = wallet.id,
+            paidAt = 101L, transactionId = tx.id,
+        )
+        database.debtDao().insertDebt(debt)
+        database.debtDao().insertPayment(payment)
+        val missingPayment = assertFailsWith<IllegalStateException> { exporter.exportToJson() }
+        assertThat(missingPayment.message).isEqualTo(context.getString(com.notepay.R.string.backup_snapshot_link_missing))
+        assertThat(database.debtDao().getAllPayments()).containsExactly(payment)
+        // Restore the known synthetic parent, not a real user record.
+        database.transactionDao().upsert(tx)
+        importer.importFromJson(exporter.exportToJson())
+        assertThat(database.debtDao().getAllPayments()).containsExactly(payment)
+        assertThat(database.transactionDao().getById(tx.id)).isEqualTo(tx)
+    }
+
+    @Test
+    fun exportUsesOneActualRoomSnapshotWhileAnotherMutationIsQueued() = runTest {
+        val firstRead = CountDownLatch(1)
+        val writerAttempted = CountDownLatch(1)
+        val armed = AtomicBoolean(false)
+        val observed = ConcurrentLinkedQueue<String>()
+        lateinit var probed: NotePayDatabase
+        probed = Room.inMemoryDatabaseBuilder(context, NotePayDatabase::class.java)
+            .setQueryCallback(RoomDatabase.QueryCallback { sql, _ ->
+                val table = Regex("(?i)^SELECT +\\* +FROM +([a-z_]+)")
+                    .find(sql.trim().replace("`", ""))?.groupValues?.get(1)?.lowercase()
+                if (armed.get() && table in setOf("wallets", "transactions", "bill_splits", "subscriptions", "debts", "debt_payments")) {
+                    check(probed.inTransaction()) { "Relational export query escaped transaction: " + table }
+                    observed.add(checkNotNull(table))
+                    if (table == "wallets") {
+                        firstRead.countDown()
+                        check(writerAttempted.await(10, TimeUnit.SECONDS))
+                    }
+                }
+            }, Executor { it.run() })
+            .build()
+        try {
+            val wallet = syntheticWallet()
+            val tx = syntheticTransaction()
+            probed.walletDao().upsert(wallet)
+            probed.transactionDao().upsert(tx)
+            val writer = async(Dispatchers.IO) {
+                check(firstRead.await(10, TimeUnit.SECONDS))
+                writerAttempted.countDown()
+                probed.withTransaction {
+                    probed.walletDao().upsert(wallet.copy(name = "After"))
+                    probed.transactionDao().upsert(tx.copy(amountCents = 7000L))
+                }
+            }
+            armed.set(true)
+            val json = DataExporter(probed, categoryRepository, preferencesStore, context).exportToJson()
+            armed.set(false)
+            writer.await()
+            val data = JSONObject(json).getJSONObject("data")
+            assertThat(data.getJSONArray("wallets").getJSONObject(0).getString("name")).isEqualTo(wallet.name)
+            assertThat(data.getJSONArray("transactions").getJSONObject(0).getLong("amountCents")).isEqualTo(tx.amountCents)
+            assertThat(observed).containsAtLeast("wallets", "transactions", "bill_splits", "subscriptions", "debts", "debt_payments")
+            assertThat(probed.walletDao().getById(wallet.id)?.name).isEqualTo("After")
+            assertThat(probed.transactionDao().getById(tx.id)?.amountCents).isEqualTo(7000L)
+        } finally {
+            armed.set(false)
+            writerAttempted.countDown()
+            firstRead.countDown()
+            probed.close()
+        }
+    }
+
+    @Test
+    fun validRestoreRollsBackWhenSqlInsertFailsAfterDelete() = runTest {
+        val original = syntheticWallet()
+        val tx = syntheticTransaction()
+        database.walletDao().upsert(original)
+        database.transactionDao().upsert(tx)
+        val json = exporter.exportToJson()
+        val live = original.copy(name = "Do not replace")
+        database.walletDao().upsert(live)
+        database.openHelper.writableDatabase.execSQL(
+            "CREATE TRIGGER reject_restore BEFORE INSERT ON wallets BEGIN SELECT RAISE(ABORT, 'synthetic restore failure'); END",
+        )
+        assertFailsWith<Exception> { importer.importFromJson(json) }
+        assertThat(database.walletDao().getById(live.id)).isEqualTo(live)
+        assertThat(database.transactionDao().getById(tx.id)).isEqualTo(tx)
+        database.openHelper.writableDatabase.execSQL("DROP TRIGGER reject_restore")
+        importer.importFromJson(json)
+        assertThat(database.walletDao().getById(original.id)).isEqualTo(original)
+    }
+
+    @Test
+    fun cancelledRestoreRollsBackActualRoomReplacement() = runTest {
+        val waitingAtInsert = CountDownLatch(1)
+        val continueInsert = CountDownLatch(1)
+        val armed = AtomicBoolean(false)
+        val probed = Room.inMemoryDatabaseBuilder(context, NotePayDatabase::class.java)
+            .setQueryCallback(RoomDatabase.QueryCallback { sql, _ ->
+                if (armed.get() && sql.replace("`", "").contains("INTO wallets", ignoreCase = true)) {
+                    waitingAtInsert.countDown()
+                    check(continueInsert.await(10, TimeUnit.SECONDS))
+                }
+            }, Executor { it.run() })
+            .build()
+        try {
+            val original = syntheticWallet()
+            val tx = syntheticTransaction()
+            probed.walletDao().upsert(original)
+            probed.transactionDao().upsert(tx)
+            val json = DataExporter(probed, categoryRepository, preferencesStore, context).exportToJson()
+            val live = original.copy(name = "Live wallet")
+            probed.walletDao().upsert(live)
+            val liveTx = tx.copy(amountCents = 8000L)
+            probed.transactionDao().upsert(liveTx)
+            armed.set(true)
+            val restore = async(Dispatchers.IO) {
+                DataImporter(probed, categoryRepository, preferencesStore, context).importFromJson(json)
+            }
+            try {
+                withContext(Dispatchers.IO) { check(waitingAtInsert.await(10, TimeUnit.SECONDS)) }
+                restore.cancel()
+            } finally {
+                continueInsert.countDown()
+                restore.join()
+            }
+            armed.set(false)
+            assertThat(restore.isCancelled).isTrue()
+            assertThat(probed.walletDao().getById(live.id)).isEqualTo(live)
+            assertThat(probed.transactionDao().getById(liveTx.id)).isEqualTo(liveTx)
+        } finally {
+            armed.set(false)
+            continueInsert.countDown()
+            probed.close()
+        }
+    }
+
+    private fun syntheticWallet() = WalletEntity(
+        id = 1L, name = "Before", initialBalanceCents = 10000L, iconKey = "cash",
+        colorKey = "primary", isActive = true, createdAt = 100L,
+    )
+
+    private fun syntheticTransaction() = TransactionEntity(
+        id = 10L, amountCents = 1000L, type = "EXPENSE", category = "FOOD", note = "Synthetic",
+        occurredAt = 100L, walletId = 1L, createdAt = 100L,
+    )
 
     @Test
     fun `v3 full backup round-trips all app settings AI flags learning store feedback and auto-capture`() = runTest {

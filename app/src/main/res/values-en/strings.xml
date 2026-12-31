@@ -448,7 +448,7 @@
     <string name="backup_export_description">Export all wallets, transactions, debts, bill splits, subscriptions, categories, category habits, and settings to a JSON file.</string>
     <string name="backup_import_title">Import all data</string>
     <string name="backup_import_description">Import all data and settings from an exported JSON file. Current data will be replaced.</string>
-    <string name="backup_restore_confirm_message">All current wallets, transactions, debts, bill splits, subscriptions, custom categories, category habits, and app settings will be replaced by the backup file. Signed-in account and AI API keys will remain unchanged.</string>
+    <string name="backup_restore_confirm_message">All current wallets, transactions, debts, bill splits, subscriptions, custom categories, category habits, and app settings will be replaced by the backup file. Signed-in account and AI API keys will remain unchanged.  This portable backup excludes queued sync changes and restores shared wallets as local wallets. Restore is blocked while unconfirmed sync changes remain.</string>
     <string name="backup_export_report_title">Export Excel / CSV report</string>
     <string name="backup_export_report_description">Export summaries and transaction lists (all time or by period) for Excel or Google Sheets.</string>
     <string name="backup_last_backup_format">Last backup: %1$s</string>
@@ -1804,4 +1804,6 @@ Would you like to add it to recurring bills so NotePay can track it automaticall
     <string name="category_color_option_cd">Select color %1$s</string>
     <string name="feedback_reconciliation_locked">Cannot change or delete data linked to a reconciliation.</string>
     <string name="feedback_bill_split_reconcile_shared_unsupported">Transaction reconciliation supports only local personal wallets. For shared wallets, record payment manually.</string>
+    <string name="backup_snapshot_link_missing">A safe backup cannot be created because a hidden transaction is still linked to a bill split or debt payment. Keep your data and review these links before trying again.</string>
+    <string name="backup_restore_pending_sync_error">Restore is blocked because transactions or sync changes have not been confirmed. Resolve synchronization before trying again. Your current data has not been replaced.</string>
 </resources>
