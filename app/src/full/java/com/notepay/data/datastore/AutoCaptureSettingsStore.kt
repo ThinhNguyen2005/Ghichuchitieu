@@ -5,6 +5,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -183,14 +184,16 @@ private val Context.autoCaptureSettingsDataStore: DataStore<Preferences> by pref
 )
 
 @Singleton
-class AutoCaptureSettingsStore @Inject constructor(
-    @ApplicationContext context: Context,
+class AutoCaptureSettingsStore internal constructor(
+    private val dataStore: DataStore<Preferences>,
 ) {
-    private val dataStore = context.applicationContext.autoCaptureSettingsDataStore
+    @Inject
+    constructor(@ApplicationContext context: Context) : this(context.applicationContext.autoCaptureSettingsDataStore)
 
     val settings: Flow<AutoCaptureSettings> = dataStore.data.map { preferences ->
         AutoCaptureSettings(
-            autoCaptureEnabled = preferences[Keys.AUTO_CAPTURE_ENABLED] ?: false,
+            autoCaptureEnabled = preferences[Keys.AUTO_CAPTURE_ENABLED] == true &&
+                preferences[Keys.LOCAL_CONSENT_VERSION] == CURRENT_LOCAL_CONSENT_VERSION,
             enabledPackages = KnownBankApps.normalizeSupportedPackages(
                 preferences[Keys.ENABLED_PACKAGES] ?: KnownBankApps.supportedPackages,
             ),
@@ -200,6 +203,8 @@ class AutoCaptureSettingsStore @Inject constructor(
     suspend fun setAutoCaptureEnabled(enabled: Boolean) {
         dataStore.edit { preferences ->
             preferences[Keys.AUTO_CAPTURE_ENABLED] = enabled
+            if (enabled) preferences[Keys.LOCAL_CONSENT_VERSION] = CURRENT_LOCAL_CONSENT_VERSION
+            else preferences.remove(Keys.LOCAL_CONSENT_VERSION)
         }
     }
 
@@ -220,7 +225,12 @@ class AutoCaptureSettingsStore @Inject constructor(
         }
     }
 
+    private companion object {
+        const val CURRENT_LOCAL_CONSENT_VERSION = 1
+    }
+
     private object Keys {
+        val LOCAL_CONSENT_VERSION = intPreferencesKey("auto_capture_local_consent_version")
         val AUTO_CAPTURE_ENABLED = booleanPreferencesKey("auto_capture_enabled")
         val ENABLED_PACKAGES = stringSetPreferencesKey("enabled_auto_capture_packages")
     }

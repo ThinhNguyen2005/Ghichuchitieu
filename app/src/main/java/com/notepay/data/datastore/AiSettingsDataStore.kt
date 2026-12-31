@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -47,7 +48,11 @@ class AiSettingsDataStore internal constructor(
         val KEY_CLOUD_MODEL_NAME = stringPreferencesKey("cloud_model_name")
         val KEY_SMART_RECEIPT_AI_ENABLED = booleanPreferencesKey("smart_receipt_ai_enabled")
 
-        private val KEY_SMART_RECEIPT_CONSENT_REVISION = longPreferencesKey("smart_receipt_consent_revision")
+        // Legacy booleans could have arrived from JSON, not a local user decision.
+        private const val LOCAL_CONSENT_VERSION = 1
+        private val KEY_CLOUD_AI_CONSENT_VERSION = intPreferencesKey("cloud_ai_local_consent_version")
+        private val KEY_SMART_RECEIPT_CONSENT_VERSION = intPreferencesKey("smart_receipt_local_consent_version")
+        private val KEY_CLOUD_CONSENT_REVISION = longPreferencesKey("cloud_consent_revision")
 
         const val DEFAULT_MODEL = "gemini-3.6-flash"
         private const val ENCRYPTED_MARKER = "enc:"
@@ -93,7 +98,7 @@ class AiSettingsDataStore internal constructor(
     }
 
     val cloudAiEnabled: Flow<Boolean> = dataStore.data.map { preferences ->
-        preferences[KEY_CLOUD_AI_ENABLED] ?: false
+        preferences.hasCloudConsent()
     }
 
     val cloudModelName: Flow<String> = dataStore.data.map { preferences ->
@@ -106,15 +111,20 @@ class AiSettingsDataStore internal constructor(
     }
 
     val smartReceiptAiEnabled: Flow<Boolean> = dataStore.data.map { preferences ->
-        preferences[KEY_SMART_RECEIPT_AI_ENABLED] ?: false
+        preferences.hasReceiptConsent()
+    }
+
+    // All optional transport calls use a monotonic revision. Re-grant or key rotation never revives old input.
+    internal val cloudAiConsentRevision: Flow<Long?> = dataStore.data.map { preferences ->
+        if (preferences.hasCloudConsent()) preferences[KEY_CLOUD_CONSENT_REVISION] else null
+    }.catch { cause ->
+        if (cause is IOException) emit(null) else throw cause
     }
 
     // Read both permissions from one snapshot. A newer grant does not revive an old receipt request.
     internal val smartReceiptConsentRevision: Flow<Long?> = dataStore.data.map { preferences ->
-        val cloudEnabled = preferences[KEY_CLOUD_AI_ENABLED] == true
-        val receiptEnabled = preferences[KEY_SMART_RECEIPT_AI_ENABLED] == true
-        if (smartReceiptFallbackAllowed && cloudEnabled && receiptEnabled) {
-            preferences[KEY_SMART_RECEIPT_CONSENT_REVISION] ?: 0L
+        if (smartReceiptFallbackAllowed && preferences.hasCloudConsent() && preferences.hasReceiptConsent()) {
+            preferences[KEY_CLOUD_CONSENT_REVISION]
         } else {
             null
         }
@@ -128,7 +138,7 @@ class AiSettingsDataStore internal constructor(
             val encrypted = trimmed?.takeIf { it.isNotBlank() }?.let {
                 withContext(Dispatchers.IO) { secretCipher.encrypt(it) }
             }
-            preferences.advanceSmartReceiptConsentRevision()
+            preferences.advanceCloudConsentRevision()
             if (encrypted == null) {
                 preferences.remove(KEY_GEMINI_API_KEY)
             } else {
@@ -139,10 +149,10 @@ class AiSettingsDataStore internal constructor(
 
     suspend fun setCloudAiEnabled(enabled: Boolean) {
         dataStore.edit { preferences ->
-            if ((preferences[KEY_CLOUD_AI_ENABLED] ?: false) != enabled) {
-                preferences.advanceSmartReceiptConsentRevision()
-            }
+            if (preferences.hasCloudConsent() != enabled) preferences.advanceCloudConsentRevision()
             preferences[KEY_CLOUD_AI_ENABLED] = enabled
+            if (enabled) preferences[KEY_CLOUD_AI_CONSENT_VERSION] = LOCAL_CONSENT_VERSION
+            else preferences.remove(KEY_CLOUD_AI_CONSENT_VERSION)
         }
     }
 
@@ -159,14 +169,20 @@ class AiSettingsDataStore internal constructor(
 
     suspend fun setSmartReceiptAiEnabled(enabled: Boolean) {
         dataStore.edit { preferences ->
-            if ((preferences[KEY_SMART_RECEIPT_AI_ENABLED] ?: false) != enabled) {
-                preferences.advanceSmartReceiptConsentRevision()
-            }
+            if (preferences.hasReceiptConsent() != enabled) preferences.advanceCloudConsentRevision()
             preferences[KEY_SMART_RECEIPT_AI_ENABLED] = enabled
+            if (enabled) preferences[KEY_SMART_RECEIPT_CONSENT_VERSION] = LOCAL_CONSENT_VERSION
+            else preferences.remove(KEY_SMART_RECEIPT_CONSENT_VERSION)
         }
     }
 
-    private fun MutablePreferences.advanceSmartReceiptConsentRevision() {
-        this[KEY_SMART_RECEIPT_CONSENT_REVISION] = (this[KEY_SMART_RECEIPT_CONSENT_REVISION] ?: 0L) + 1L
+    private fun Preferences.hasCloudConsent(): Boolean =
+        this[KEY_CLOUD_AI_ENABLED] == true && this[KEY_CLOUD_AI_CONSENT_VERSION] == LOCAL_CONSENT_VERSION
+
+    private fun Preferences.hasReceiptConsent(): Boolean =
+        this[KEY_SMART_RECEIPT_AI_ENABLED] == true && this[KEY_SMART_RECEIPT_CONSENT_VERSION] == LOCAL_CONSENT_VERSION
+
+    private fun MutablePreferences.advanceCloudConsentRevision() {
+        this[KEY_CLOUD_CONSENT_REVISION] = (this[KEY_CLOUD_CONSENT_REVISION] ?: 0L) + 1L
     }
 }

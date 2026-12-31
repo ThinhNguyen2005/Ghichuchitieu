@@ -3,6 +3,7 @@ package com.notepay.ai
 import android.graphics.Bitmap
 import android.net.Uri
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.edit
 import com.google.common.truth.Truth.assertThat
 import com.notepay.R
 import com.notepay.data.datastore.AiSettingsDataStore
@@ -46,6 +47,63 @@ class ReceiptScanConsentTest {
     @Test
     fun `granting consent during OCR cannot authorize an existing scan`() = runBlocking {
         verifyScanConsent(initiallyGranted = false)
+    }
+
+    @Test
+    fun `legacy true flags cannot send receipt until both permissions are explicitly confirmed`() = runBlocking {
+        val job = SupervisorJob()
+        try {
+            val disk = PreferenceDataStoreFactory.create(
+                scope = CoroutineScope(job + Dispatchers.IO),
+                produceFile = { files.root.resolve("legacy-receipt.preferences_pb") },
+            )
+            val cipher = JvmAesGcmSecretCipher()
+            disk.edit {
+                it[AiSettingsDataStore.KEY_CLOUD_AI_ENABLED] = true
+                it[AiSettingsDataStore.KEY_SMART_RECEIPT_AI_ENABLED] = true
+                it[AiSettingsDataStore.KEY_GEMINI_API_KEY] = cipher.encrypt("synthetic-legacy-key")
+            }
+            val settings = AiSettingsDataStore(cipher, disk, smartReceiptFallbackAllowed = true)
+            val transport = mockk<GeminiRestClient>()
+            val advisor = CloudGeminiAdvisor(
+                context = RuntimeEnvironment.getApplication(),
+                aiSettings = settings,
+                geminiNanoAdvisor = mockk(),
+                ioDispatcher = Dispatchers.IO,
+                restClient = transport,
+            )
+            val receipt = "Synthetic receipt"
+            assertThat(advisor.captureReceiptConsentRevision()).isNull()
+            assertThat(advisor.extractReceiptInfo(receipt, advisor.captureReceiptConsentRevision())).isNull()
+            settings.setGeminiApiKey("synthetic-new-key")
+            assertThat(advisor.captureReceiptConsentRevision()).isNull()
+            settings.setCloudAiEnabled(true)
+            assertThat(advisor.captureReceiptConsentRevision()).isNull()
+            verify(exactly = 0) {
+                transport.generateContent(any(), any(), any(), any(), any(), any(), any(), any())
+            }
+
+            every {
+                transport.generateContent(
+                    modelName = AiSettingsDataStore.DEFAULT_MODEL,
+                    apiKey = "synthetic-new-key",
+                    prompt = any(),
+                    temperature = any(),
+                    maxOutputTokens = any(),
+                    responseMimeType = "application/json",
+                    responseSchema = any(),
+                    timeoutMillis = any(),
+                )
+            } returns """{"amount":12345}"""
+            settings.setSmartReceiptAiEnabled(true)
+            val fresh = checkNotNull(advisor.captureReceiptConsentRevision())
+            assertThat(advisor.extractReceiptInfo(receipt, fresh)?.amountInCents).isEqualTo(1_234_500L)
+            verify(exactly = 1) {
+                transport.generateContent(any(), any(), any(), any(), any(), any(), any(), any())
+            }
+        } finally {
+            job.cancelAndJoin()
+        }
     }
 
     private suspend fun verifyScanConsent(initiallyGranted: Boolean) = withTimeout(30_000L) {

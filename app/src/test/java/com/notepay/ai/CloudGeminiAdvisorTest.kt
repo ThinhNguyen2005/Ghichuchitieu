@@ -3,6 +3,10 @@ package com.notepay.ai
 import com.google.common.truth.Truth.assertThat
 import com.notepay.data.datastore.AiSettingsDataStore
 import com.notepay.R
+import com.notepay.domain.analytics.AdvisorProvider
+import com.notepay.domain.analytics.BudgetAdvisorInput
+import com.notepay.domain.analytics.BudgetAdvisorResult
+import io.mockk.coEvery
 import io.mockk.coJustRun
 import io.mockk.coVerify
 import io.mockk.every
@@ -69,6 +73,54 @@ class CloudGeminiAdvisorTest {
         val advisor = createAdvisor()
         assertThat(advisor.isConfigured()).isTrue()
     }
+
+    @Test
+    fun `direct budget advice cannot send when cloud permission is absent`() = runTest(testDispatcher) {
+        val input = mockk<BudgetAdvisorInput>()
+        val local = BudgetAdvisorResult("local", "local", AdvisorProvider.STATISTICAL_FALLBACK)
+        every { aiSettings.cloudAiConsentRevision } returns flowOf(null)
+        coEvery { nanoAdvisor.generate(input) } returns local
+        assertThat(createAdvisor().generate(input)).isEqualTo(local)
+        verify(exactly = 0) { aiSettings.geminiApiKey }
+        verify(exactly = 0) {
+            restClient.generateContent(any(), any(), any(), any(), any(), any(), any(), any())
+        }
+    }
+
+    @Test
+    fun `budget advice discards revoked responses and does not retry old consent after network failure`() =
+        runTest(testDispatcher) {
+            val input = mockk<BudgetAdvisorInput>()
+            val local = BudgetAdvisorResult("local", "local", AdvisorProvider.STATISTICAL_FALLBACK)
+            val revision = MutableStateFlow<Long?>(3L)
+            every { aiSettings.cloudAiConsentRevision } returns revision
+            every { aiSettings.geminiApiKey } returns flowOf("test-only-key")
+            every { aiSettings.cloudModelName } returns flowOf(AiSettingsDataStore.DEFAULT_MODEL)
+            every { nanoAdvisor.buildPrompt(input) } returns "synthetic budget prompt"
+            coEvery { nanoAdvisor.generate(input) } returns local
+            val raw = "TIÊU ĐỀ: Synthetic cloud\nNHẬN XÉT: Observation\nHÀNH ĐỘNG: Action"
+            every { restClient.generateContent(any(), any(), any(), any(), any(), any(), any(), any()) } returns raw
+            val fresh = createAdvisor().generate(input)
+            assertThat(fresh.provider).isEqualTo(AdvisorProvider.CLOUD_GEMINI)
+            assertThat(fresh.title).isEqualTo("Synthetic cloud")
+            assertThat(fresh.content).isEqualTo("Observation Action")
+
+            every { restClient.generateContent(any(), any(), any(), any(), any(), any(), any(), any()) } answers {
+                revision.value = null
+                revision.value = 5L
+                raw
+            }
+            assertThat(createAdvisor().generate(input)).isEqualTo(local)
+
+            every { restClient.generateContent(any(), any(), any(), any(), any(), any(), any(), any()) } answers {
+                revision.value = null
+                throw IOException("synthetic offline")
+            }
+            assertThat(createAdvisor().generate(input)).isEqualTo(local)
+            verify(exactly = 3) {
+                restClient.generateContent(any(), any(), any(), any(), any(), any(), any(), any())
+            }
+        }
 
     @Test
     fun `extractReceiptInfo returns null when not configured`() = runTest(testDispatcher) {
@@ -342,14 +394,14 @@ class CloudGeminiAdvisorTest {
     }
 
     @Test
-    fun `parseError extracts Google API status and message and handles non-JSON body`() {
+    fun `parseError keeps fixed diagnostics while preserving known provider classifications`() {
         val jsonError = GeminiRestClient.parseError(
             403,
             """{"error":{"code":403,"message":"API_KEY_INVALID","status":"PERMISSION_DENIED"}}""",
         )
         assertThat(jsonError.httpStatus).isEqualTo(403)
         assertThat(jsonError.apiStatus).isEqualTo("PERMISSION_DENIED")
-        assertThat(jsonError.message).isEqualTo("API_KEY_INVALID")
+        assertThat(jsonError.message).isEqualTo("Gemini API HTTP 403")
         assertThat(jsonError.isInvalidApiKey()).isTrue()
 
         val plainError = GeminiRestClient.parseError(502, "<html>Bad Gateway</html>")
@@ -357,4 +409,22 @@ class CloudGeminiAdvisorTest {
         assertThat(plainError.apiStatus).isNull()
         assertThat(plainError.message).isEqualTo("Gemini API HTTP 502")
     }
+    @Test
+    fun `provider payload text does not survive in diagnostic exceptions`() {
+        val marker = "SYNTHETIC_ACCOUNT_OCR_NOTE_EMAIL_TOKEN"
+        val response = """{"error":{"message":"API_KEY_INVALID $marker","status":"$marker"}}"""
+        val apiError = GeminiRestClient.parseError(400, response)
+        assertThat(apiError.isInvalidApiKey()).isTrue()
+        assertThat(apiError.apiStatus).isNull()
+        assertThat(apiError.cause).isNull()
+        assertThat(apiError.stackTraceToString()).doesNotContain(marker)
+
+        val parseError = runCatching { GeminiRestClient.extractTextFromResponse(marker) }.exceptionOrNull()
+        assertThat(parseError).isInstanceOf(java.io.IOException::class.java)
+        checkNotNull(parseError)
+        assertThat(parseError.message).isEqualTo("Gemini response could not be decoded")
+        assertThat(parseError.cause).isNull()
+        assertThat(parseError.stackTraceToString()).doesNotContain(marker)
+    }
+
 }

@@ -50,7 +50,6 @@ internal object AssetsPortfolioAggregator {
         nonTransferTxs: List<Transaction>,
         debtSummary: DebtSummary,
         allocationMode: AllocationMode,
-        adjustWallet: WalletAssetItem?,
         ratesSnapshot: CurrencyRateSnapshot?,
     ): AssetsUiState {
         val rates = ratesSnapshot?.rates
@@ -110,7 +109,6 @@ internal object AssetsPortfolioAggregator {
             debtSummary = debtSummary,
             hasForeignCurrency = wallets.any { !it.currencyCode.equals("VND", ignoreCase = true) },
             ratesLastUpdated = ratesSnapshot?.lastUpdatedUtc?.takeIf { it.isNotBlank() },
-            adjustBalanceWallet = adjustWallet,
             excludedWalletCount = activeItems.size - includedItems.size,
         )
     }

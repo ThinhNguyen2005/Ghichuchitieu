@@ -70,21 +70,12 @@ class CloudGeminiAdvisor internal constructor(
         return (listOf(configured, AiSettingsDataStore.DEFAULT_MODEL) + AiSettingsDataStore.AVAILABLE_MODELS).distinct()
     }
 
-    private fun sanitizeAiErrorMessage(e: Exception?): String {
-        if (e is GeminiApiException) {
-            if (e.isInvalidApiKey()) {
-                return context.getString(R.string.ai_error_invalid_api_key)
-            }
-            if (e.httpStatus == 404 || e.apiStatus == "NOT_FOUND") {
-                return context.getString(R.string.ai_error_model_deprecated_fallback, AiSettingsDataStore.DEFAULT_MODEL)
-            }
-        }
-        val raw = e?.message.orEmpty().lowercase()
+    private fun sanitizeAiErrorMessage(error: Exception?): String {
+        val apiError = error as? GeminiApiException
         return when {
-            raw.contains("grpcerror") || raw.contains("404") || raw.contains("no longer available") ->
+            apiError?.isInvalidApiKey() == true -> context.getString(R.string.ai_error_invalid_api_key)
+            apiError?.isModelUnavailable() == true ->
                 context.getString(R.string.ai_error_model_deprecated_fallback, AiSettingsDataStore.DEFAULT_MODEL)
-            raw.contains("api_key_invalid") || raw.contains("api key not valid") ->
-                context.getString(R.string.ai_error_invalid_api_key)
             else -> context.getString(R.string.ai_test_failure)
         }
     }
@@ -130,9 +121,9 @@ class CloudGeminiAdvisor internal constructor(
     }
 
     suspend fun generate(input: BudgetAdvisorInput): BudgetAdvisorResult = withContext(ioDispatcher) {
-        if (isOfflineFlavor) {
-            return@withContext geminiNanoAdvisor.generate(input)
-        }
+        if (isOfflineFlavor) return@withContext geminiNanoAdvisor.generate(input)
+        val consentRevision = aiSettings.cloudAiConsentRevision.first()
+            ?: return@withContext geminiNanoAdvisor.generate(input)
         val apiKey = aiSettings.geminiApiKey.first()
         if (apiKey.isNullOrBlank()) {
             error(context.getString(R.string.ai_cloud_api_key_missing))
@@ -142,8 +133,9 @@ class CloudGeminiAdvisor internal constructor(
 
         for (modelName in modelsToTry) {
             try {
-                return@withContext withTimeout(TIMEOUT_MILLIS.milliseconds) {
+                val result = withTimeout(TIMEOUT_MILLIS.milliseconds) {
                     val prompt = geminiNanoAdvisor.buildPrompt(input)
+                    if (aiSettings.cloudAiConsentRevision.first() != consentRevision) return@withTimeout null
                     val rawText = restClient.generateContent(
                         modelName = modelName,
                         apiKey = apiKey,
@@ -171,9 +163,16 @@ class CloudGeminiAdvisor internal constructor(
                         error(context.getString(R.string.ai_cloud_invalid_response))
                     }
                 }
+                if (aiSettings.cloudAiConsentRevision.first() != consentRevision || result == null) {
+                    return@withContext geminiNanoAdvisor.generate(input)
+                }
+                return@withContext result
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (e: Exception) {
+                if (aiSettings.cloudAiConsentRevision.first() != consentRevision) {
+                    return@withContext geminiNanoAdvisor.generate(input)
+                }
                 lastException = e
                 if (e is GeminiApiException && e.isInvalidApiKey()) {
                     break
@@ -201,7 +200,7 @@ class CloudGeminiAdvisor internal constructor(
         consentRevision: Long?,
     ): SmartReceiptExtractionResult? = withContext(ioDispatcher) {
         if (isOfflineFlavor || consentRevision == null) return@withContext null
-        if (aiSettings.smartReceiptConsentRevision.first() != consentRevision) return@withContext null
+        if (captureReceiptConsentRevision() != consentRevision) return@withContext null
         val apiKey = aiSettings.geminiApiKey.first()?.takeIf { it.isNotBlank() } ?: return@withContext null
         val redactedOcr = ReceiptOcrPiiRedactor.redact(ocrText)
             .let { RECEIPT_TAG_REGEX.replace(it, "") }
@@ -224,7 +223,7 @@ class CloudGeminiAdvisor internal constructor(
                         </receipt_ocr_data>
                     """.trimIndent()
 
-                    if (aiSettings.smartReceiptConsentRevision.first() != consentRevision) return@withTimeoutOrNull null
+                    if (captureReceiptConsentRevision() != consentRevision) return@withTimeoutOrNull null
                     val raw = restClient.generateContent(
                         modelName = modelName,
                         apiKey = apiKey,
@@ -252,14 +251,14 @@ class CloudGeminiAdvisor internal constructor(
                         )
                     }
                 }
-                if (aiSettings.smartReceiptConsentRevision.first() != consentRevision) return@withContext null
+                if (captureReceiptConsentRevision() != consentRevision) return@withContext null
                 if (result != null) {
                     return@withContext result
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (e: Exception) {
-                if (aiSettings.smartReceiptConsentRevision.first() != consentRevision) return@withContext null
+                if (captureReceiptConsentRevision() != consentRevision) return@withContext null
                 if (e is GeminiApiException && e.isQuotaOrAuthError()) {
                     sawQuotaOrAuthError = true
                     if (e.isInvalidApiKey()) {
@@ -269,7 +268,7 @@ class CloudGeminiAdvisor internal constructor(
                 // Continue to next candidate model
             }
         }
-        if (sawQuotaOrAuthError && aiSettings.smartReceiptConsentRevision.first() == consentRevision) {
+        if (sawQuotaOrAuthError && captureReceiptConsentRevision() == consentRevision) {
             SmartReceiptExtractionResult(isAiAuthOrQuotaError = true)
         } else {
             null

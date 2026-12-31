@@ -244,6 +244,16 @@ ksp {
     arg("room.schemaLocation", "$projectDir/schemas")
 }
 
+// Full and Play share the same Room database and checked-in schema directory.
+// Serialize production KSP writers without disabling parallel lint or test tasks.
+val roomSchemaWriters = tasks.matching {
+    it.name.startsWith("ksp") && it.name.endsWith("Kotlin") && !it.name.contains("Test")
+}
+roomSchemaWriters.configureEach {
+    val writerName = name
+    mustRunAfter(roomSchemaWriters.matching { it.name < writerName })
+}
+
 // Ensure KSP exports updated Room schema JSONs before debug/test assets are merged for MigrationTestHelper.
 tasks.matching {
     it.name.startsWith("merge") && (it.name.endsWith("DebugAssets") || it.name.endsWith("AndroidTestAssets"))
@@ -327,10 +337,17 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.coroutines.play.services)
     implementation(libs.kotlinx.datetime)
+    implementation(libs.kotlinx.collections.immutable)
     implementation(libs.zxing.core)
 
     // Gemini Nano qua Android AICore: inference local, không gửi dữ liệu tài chính lên cloud.
     implementation(libs.mlkit.genai.prompt)
+    constraints {
+        // ML Kit uses kotlinx-coroutines-guava, which currently requests Guava 32.0.0-jre.
+        implementation(libs.guava.android) {
+            because("Guava 33.8.0 includes fixes for CVE-2026-102554 and CVE-2026-118042")
+        }
+    }
     // Both flavors use the dynamic GMS Latin OCR module to avoid bundling ~40 MB of native OCR binaries.
     implementation(libs.mlkit.text.recognition.play)
 
