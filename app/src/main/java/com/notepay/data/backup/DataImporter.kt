@@ -264,9 +264,10 @@ class DataImporter @Inject constructor(
         }
     }
 
-    private fun validateDebtPaymentLinks(data: JSONObject) {
+    private fun validateDebtPayments(data: JSONObject) {
         val payments = data.getJSONArray("debtPayments")
         if (payments.length() == 0) return
+        require(data.has("debts")) { context.getString(R.string.backup_invalid_transaction) }
         val debts = data.getJSONArray("debts")
         val transactions = data.getJSONArray("transactions")
         val wallets = data.getJSONArray("wallets")
@@ -275,34 +276,49 @@ class DataImporter @Inject constructor(
         val currencies = (0 until wallets.length()).map(wallets::getJSONObject)
             .associate { it.strictLong("id") to it.optString("currencyCode", "VND") }
         val splits = data.optJSONArray("billSplits") ?: JSONArray()
-        val reserved = buildSet {
+        val reserved = mutableSetOf<Long>().apply {
             for (index in 0 until splits.length()) {
                 val split = splits.getJSONObject(index)
                 add(split.strictLong("transactionId"))
                 if (!split.isNull("reconciliationTxId")) add(split.strictLong("reconciliationTxId"))
             }
-        }.toMutableSet()
+        }
+        val remainingByDebt = mutableMapOf<Long, Long>()
         for (index in 0 until payments.length()) {
             val payment = payments.getJSONObject(index)
-            val debt = requireNotNull(debtById[payment.strictLong("debtId")])
-            val debtCurrency = if (debt.isNull("walletId")) "VND" else currencies[debt.strictLong("walletId")]
-            if (!payment.isNull("walletId")) require(currencies[payment.strictLong("walletId")] == debtCurrency)
+            val debtId = payment.strictLong("debtId")
+            val debt = requireNotNull(debtById[debtId]) { context.getString(R.string.backup_invalid_transaction) }
+            val amount = payment.strictLong("amountCents")
+            val remaining = remainingByDebt.getOrPut(debtId) { debt.strictLong("originalAmountCents") }
+            require(amount in 1L..remaining) { context.getString(R.string.backup_invalid_amount) }
+            remainingByDebt[debtId] = remaining - amount
+
+            val walletId = if (payment.isNull("walletId")) null else payment.strictLong("walletId")
+            if (walletId != null) {
+                val debtCurrency = if (debt.isNull("walletId")) "VND" else currencies[debt.strictLong("walletId")]
+                val paymentCurrency = currencies[walletId]
+                require(paymentCurrency != null && paymentCurrency.equals(debtCurrency, ignoreCase = true)) {
+                    context.getString(R.string.backup_invalid_wallet)
+                }
+            }
             if (!payment.isNull("transactionId")) {
                 val txId = payment.strictLong("transactionId")
                 require(reserved.add(txId)) { context.getString(R.string.backup_invalid_transaction) }
-                validateDebtPaymentTransaction(payment, debt, requireNotNull(txById[txId]))
+                val tx = requireNotNull(txById[txId]) { context.getString(R.string.backup_invalid_transaction) }
+                validateDebtPaymentTransaction(debt, tx, walletId, amount)
             }
         }
     }
 
-    private fun validateDebtPaymentTransaction(payment: JSONObject, debt: JSONObject, tx: JSONObject) {
+    private fun validateDebtPaymentTransaction(debt: JSONObject, tx: JSONObject, walletId: Long?, amount: Long) {
         val type = when (DebtType.valueOf(debt.getString("type"))) {
             DebtType.LEND -> TransactionType.INCOME
             DebtType.BORROW -> TransactionType.EXPENSE
         }
-        require(!payment.isNull("walletId") && payment.strictLong("walletId") == tx.strictLong("walletId"))
-        require(isNonTransferType(tx, type) && tx.isNull("transferGroupId"))
-        require(tx.strictLong("amountCents") == payment.strictLong("amountCents")) {
+        require(walletId == tx.strictLong("walletId") && isNonTransferType(tx, type)) {
+            context.getString(R.string.backup_invalid_transaction)
+        }
+        require(tx.strictLong("amountCents") == amount) {
             context.getString(R.string.backup_invalid_amount)
         }
     }
@@ -315,11 +331,8 @@ class DataImporter @Inject constructor(
             validateReconciliationLinks(data)
         }
         if (data.has("subscriptions")) data.getJSONArray("subscriptions")
-        val debtIds = if (data.has("debts")) validateDebts(data.getJSONArray("debts"), walletIds) else emptySet()
-        if (data.has("debtPayments")) {
-            validateDebtPayments(data.getJSONArray("debtPayments"), debtIds, transactionIds, walletIds)
-            validateDebtPaymentLinks(data)
-        }
+        if (data.has("debts")) validateDebts(data.getJSONArray("debts"), walletIds)
+        if (data.has("debtPayments")) validateDebtPayments(data)
         if (data.has("customCategories")) data.getJSONArray("customCategories")
         if (data.has("preferences")) data.getJSONObject("preferences")
     }
@@ -418,32 +431,13 @@ class DataImporter @Inject constructor(
         return transaction.getString("type") == type.name && !transaction.optBoolean("isInternalTransfer", false) && !hasGroup
     }
 
-    private fun validateDebts(debts: JSONArray, walletIds: Set<Long>): Set<Long> = buildSet {
+    private fun validateDebts(debts: JSONArray, walletIds: Set<Long>) {
         for (index in 0 until debts.length()) {
             val debt = debts.getJSONObject(index)
-            val id = debt.getLong("id")
             DebtType.valueOf(debt.getString("type"))
             require(debt.getString("personName").isNotBlank()) { context.getString(R.string.backup_invalid_transaction) }
-            require(debt.getLong("originalAmountCents") > 0L) { context.getString(R.string.backup_invalid_amount) }
+            require(debt.strictLong("originalAmountCents") > 0L) { context.getString(R.string.backup_invalid_amount) }
             val walletId = if (debt.isNull("walletId")) null else debt.getLong("walletId")
-            require(walletId == null || walletId in walletIds) { context.getString(R.string.backup_invalid_wallet) }
-            add(id)
-        }
-    }
-
-    private fun validateDebtPayments(
-        payments: JSONArray,
-        debtIds: Set<Long>,
-        transactionIds: Set<Long>,
-        walletIds: Set<Long>,
-    ) {
-        for (index in 0 until payments.length()) {
-            val payment = payments.getJSONObject(index)
-            require(payment.getLong("debtId") in debtIds) { context.getString(R.string.backup_invalid_transaction) }
-            require(payment.getLong("amountCents") > 0L) { context.getString(R.string.backup_invalid_amount) }
-            val txId = if (payment.isNull("transactionId")) null else payment.getLong("transactionId")
-            require(txId == null || txId in transactionIds) { context.getString(R.string.backup_invalid_transaction) }
-            val walletId = if (payment.isNull("walletId")) null else payment.getLong("walletId")
             require(walletId == null || walletId in walletIds) { context.getString(R.string.backup_invalid_wallet) }
         }
     }

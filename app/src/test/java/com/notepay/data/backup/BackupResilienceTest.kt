@@ -309,30 +309,102 @@ class BackupResilienceTest {
     fun invalidPaymentEconomicsCannotReplaceLiveLedger() = runTest {
         val before = seedLiveSnapshot()
         val original = exporter.exportToJson()
-        fun linked(data: JSONObject): JSONObject {
+        fun linkedTransaction(data: JSONObject): JSONObject {
             val rows = data.getJSONArray("transactions")
             return (0 until rows.length()).map(rows::getJSONObject).single { it.getLong("id") == 10L }
         }
-        val changes = listOf<(JSONObject) -> Unit>(
-            { linked(it).put("type", "EXPENSE") },
-            { linked(it).put("amountCents", 200_000_00L) },
-            { it.getJSONArray("debtPayments").getJSONObject(0).put("walletId", 2L) },
-            { it.getJSONArray("billSplits").getJSONObject(0).put("transactionId", 10L) },
-            { data ->
-                val rows = data.getJSONArray("debtPayments")
-                rows.put(JSONObject(rows.getJSONObject(0).toString()).put("id", 51L))
+        val changes = listOf<Pair<String, (JSONObject) -> Unit>>(
+            "wrong direction" to { linkedTransaction(it).put("type", "EXPENSE") },
+            "amount mismatch" to { linkedTransaction(it).put("amountCents", 500_001L) },
+            "currency mismatch" to { data ->
+                data.getJSONArray("debtPayments").getJSONObject(0).put("walletId", 2L)
+                linkedTransaction(data).put("walletId", 2L)
             },
-            { data ->
-                linked(data).put("type", "EXPENSE").put("amountCents", 200_000_00L)
-                data.getJSONArray("debtPayments").getJSONObject(0).put("amountCents", 50_000_00L)
+            "different wallet with matching currency" to { data ->
+                alternateWallet(data).put("currencyCode", "VND")
+                data.getJSONArray("debtPayments").getJSONObject(0).put("walletId", 2L)
+            },
+            "internal transfer marker" to { linkedTransaction(it).put("isInternalTransfer", true) },
+            "transfer group" to { linkedTransaction(it).put("transferGroupId", "other-transfer") },
+            "payment transaction used as bill parent" to { data ->
+                data.getJSONArray("debts").getJSONObject(0).put("type", "BORROW")
+                linkedTransaction(data).put("type", "EXPENSE")
+                data.getJSONArray("billSplits").getJSONObject(0).put("transactionId", 10L)
+            },
+            "payment transaction claimed by distinct debts" to { data ->
+                val debts = data.getJSONArray("debts")
+                debts.put(JSONObject(debts.getJSONObject(0).toString()).put("id", 41L))
+                val rows = data.getJSONArray("debtPayments")
+                rows.put(JSONObject(rows.getJSONObject(0).toString()).put("id", 51L).put("debtId", 41L))
             },
         )
-        for (change in changes) {
+        for ((case, change) in changes) {
             val root = JSONObject(original)
             change(root.getJSONObject("data"))
-            assertFailsWith<IllegalArgumentException> { importer.importFromJson(root.toString()) }
+            assertFailsWith<IllegalArgumentException>(case) { importer.importFromJson(root.toString()) }
             assertSnapshotMatches(before, expectOutboxPresent = true)
         }
+    }
+
+    @Test
+    fun restoresBorrowPaymentsAtExactPrincipalWithMatchingCurrencyIgnoringCase() = runTest {
+        seedLiveSnapshot()
+        val root = JSONObject(exporter.exportToJson())
+        val data = root.getJSONObject("data")
+        alternateWallet(data).put("currencyCode", "vnd")
+        data.getJSONArray("debts").getJSONObject(0).put("type", "BORROW").put("isSettled", true)
+        val transactions = data.getJSONArray("transactions")
+        val transaction = (0 until transactions.length()).map(transactions::getJSONObject)
+            .single { it.getLong("id") == 10L }
+        transaction.put("type", "EXPENSE").put("walletId", 2L)
+        val payments = data.getJSONArray("debtPayments")
+        payments.getJSONObject(0).put("walletId", 2L)
+        appendUnlinkedPayment(payments, 250_000L)
+
+        importer.importFromJson(root.toString())
+
+        val debt = database.debtDao().getAllDebts().single()
+        assertThat(debt.type).isEqualTo("BORROW")
+        assertThat(debt.isSettled).isTrue()
+        val restored = database.debtDao().getAllPayments()
+        assertThat(restored.sumOf { it.amountCents }).isEqualTo(debt.originalAmountCents)
+        assertThat(restored.single { it.id == 50L }.transactionId).isEqualTo(10L)
+        assertThat(restored.single { it.id == 51L }.transactionId).isNull()
+    }
+
+    @Test
+    fun paymentsAbovePrincipalOrWithNonIntegerAmountsPreserveLiveState() = runTest {
+        val before = seedLiveSnapshot()
+        val original = exporter.exportToJson()
+        val cases = listOf(
+            Triple("one over principal", 750_000L, 250_001L),
+            Triple("overflowing sum", Long.MAX_VALUE, Long.MAX_VALUE),
+            Triple("fractional payment", 750_000L, 1.5),
+            Triple("fractional principal", 750_000.5, 1L),
+        )
+        for ((case, principal, payment) in cases) {
+            val root = JSONObject(original)
+            val data = root.getJSONObject("data")
+            data.getJSONArray("debts").getJSONObject(0).put("originalAmountCents", principal)
+            appendUnlinkedPayment(data.getJSONArray("debtPayments"), payment)
+            assertFailsWith<IllegalArgumentException>(case) { importer.importFromJson(root.toString()) }
+            assertSnapshotMatches(before, expectOutboxPresent = true)
+            assertLivePreferencesAndCategories()
+        }
+    }
+
+    private fun alternateWallet(data: JSONObject): JSONObject {
+        val wallets = data.getJSONArray("wallets")
+        return (0 until wallets.length()).map(wallets::getJSONObject).single { it.getLong("id") == 2L }
+    }
+
+    private fun appendUnlinkedPayment(payments: JSONArray, amount: Number) {
+        val payment = JSONObject(payments.getJSONObject(0).toString())
+            .put("id", 51L)
+            .put("amountCents", amount)
+            .put("walletId", JSONObject.NULL)
+            .put("transactionId", JSONObject.NULL)
+        payments.put(payment)
     }
 
     private fun openDatabaseAndBindHandlers() {

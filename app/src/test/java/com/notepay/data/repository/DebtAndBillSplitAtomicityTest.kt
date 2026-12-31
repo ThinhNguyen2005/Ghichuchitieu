@@ -1,5 +1,6 @@
 package com.notepay.data.repository
 
+import android.database.sqlite.SQLiteConstraintException
 import androidx.room.Room
 import com.google.common.truth.Truth.assertThat
 import com.notepay.data.local.NotePayDatabase
@@ -151,17 +152,38 @@ class DebtAndBillSplitAtomicityTest {
     }
 
     @Test
+    fun syncedCreationAndPaymentRejectArchivedWalletWithoutWrites() = runTest {
+        seedWallet(id = 2L, isShared = true, remoteId = "remote-w-2", role = SharedWalletRole.OWNER)
+        database.walletDao().setArchived(2L, true)
+
+        val creation = createDebtUseCase(sampleDebt(walletId = 2L), syncWithWallet = true)
+
+        assertThat(creation.exceptionOrNull()).isInstanceOf(IllegalArgumentException::class.java)
+        assertThat(database.debtDao().getAllDebts()).isEmpty()
+        val independentDebt = sampleDebt(walletId = null)
+        val debt = independentDebt.copy(id = createDebtUseCase(independentDebt).getOrThrow())
+        val payment = recordDebtPaymentUseCase(debt, samplePayment(debt.id, 2L, 10L), syncWithWallet = true)
+
+        assertThat(payment.exceptionOrNull()).isInstanceOf(IllegalArgumentException::class.java)
+        assertThat(database.debtDao().getAllPayments()).isEmpty()
+        assertThat(database.transactionDao().getAll()).isEmpty()
+        assertThat(database.syncOutboxDao().getAll()).isEmpty()
+        assertThat(syncPort.scheduleSyncCalls.get()).isEqualTo(0)
+    }
+
+    @Test
     fun createDebtAtomically_rollsBackWalletTxAndOutboxWhenDebtInsertFails() = runTest {
         seedWallet(id = 2L, isShared = true, remoteId = "remote-w-2", role = SharedWalletRole.OWNER)
-        val invalidDebt = sampleDebt(walletId = 999L)
-        val tx = sampleTransaction(walletId = 2L, type = TransactionType.EXPENSE)
+        database.openHelper.writableDatabase.execSQL(
+            "CREATE TRIGGER fail_debt_insert BEFORE INSERT ON debts " +
+                "BEGIN SELECT RAISE(ABORT, 'synthetic debt insert failure'); END",
+        )
 
-        assertFailsWith<Exception> {
-            debtRepository.createDebtAtomically(invalidDebt) {
-                addTransactionUseCase.invokeInTransaction(tx)
-            }
+        val failure = assertFailsWith<SQLiteConstraintException> {
+            createDebtUseCase(sampleDebt(walletId = 2L), syncWithWallet = true).getOrThrow()
         }
 
+        assertThat(failure).hasMessageThat().contains("synthetic debt insert failure")
         assertThat(database.debtDao().getAllDebts()).isEmpty()
         assertThat(database.transactionDao().getAll()).isEmpty()
         assertThat(database.syncOutboxDao().getAll()).isEmpty()
@@ -219,19 +241,43 @@ class DebtAndBillSplitAtomicityTest {
     @Test
     fun recordPaymentAtomically_rollsBackTxAndOutboxWhenPaymentInsertFails() = runTest {
         seedWallet(id = 2L, isShared = true, remoteId = "remote-w-2", role = SharedWalletRole.OWNER)
-        val invalidPayment = samplePayment(debtId = 999L, walletId = 2L, amountCents = 100_000_00L)
-        val tx = sampleTransaction(walletId = 2L, type = TransactionType.INCOME)
+        val debtId = debtRepository.upsertDebt(sampleDebt(walletId = 2L))
+        val debt = sampleDebt(id = debtId, walletId = 2L)
+        val payment = samplePayment(debtId = debtId, walletId = 2L, amountCents = 100_000_00L)
+        database.openHelper.writableDatabase.execSQL(
+            "CREATE TRIGGER fail_payment_insert BEFORE INSERT ON debt_payments " +
+                "BEGIN SELECT RAISE(ABORT, 'synthetic payment insert failure'); END",
+        )
 
-        assertFailsWith<Exception> {
-            debtRepository.recordPaymentAtomically(invalidPayment) {
-                addTransactionUseCase.invokeInTransaction(tx)
-            }
+        val failure = assertFailsWith<SQLiteConstraintException> {
+            recordDebtPaymentUseCase(debt, payment, syncWithWallet = true).getOrThrow()
         }
 
+        assertThat(failure).hasMessageThat().contains("synthetic payment insert failure")
         assertThat(database.debtDao().getAllPayments()).isEmpty()
         assertThat(database.transactionDao().getAll()).isEmpty()
         assertThat(database.syncOutboxDao().getAll()).isEmpty()
         assertThat(syncPort.scheduleSyncCalls.get()).isEqualTo(0)
+    }
+
+    @Test
+    fun syncedPaymentRejectsStaleDebtDirectionAndCanRetryWithCurrentDebt() = runTest {
+        seedWallet(id = 2L, isShared = true, remoteId = "remote-w-2", role = SharedWalletRole.OWNER)
+        val debtId = debtRepository.upsertDebt(sampleDebt(walletId = 2L))
+        val staleDebt = sampleDebt(id = debtId, walletId = 2L)
+        val currentDebt = staleDebt.copy(type = DebtType.BORROW)
+        debtRepository.upsertDebt(currentDebt)
+        val payment = samplePayment(debtId, 2L, 10L)
+
+        val result = recordDebtPaymentUseCase(staleDebt, payment, syncWithWallet = true)
+
+        assertThat(result.exceptionOrNull()).isInstanceOf(IllegalArgumentException::class.java)
+        assertThat(database.debtDao().getAllPayments()).isEmpty()
+        assertThat(database.transactionDao().getAll()).isEmpty()
+        assertThat(database.syncOutboxDao().getAll()).isEmpty()
+        assertThat(syncPort.scheduleSyncCalls.get()).isEqualTo(0)
+        recordDebtPaymentUseCase(currentDebt, payment, syncWithWallet = true).getOrThrow()
+        assertThat(database.transactionDao().getAll().single().type).isEqualTo(TransactionType.EXPENSE.name)
     }
 
     @Test
@@ -627,9 +673,10 @@ class DebtAndBillSplitAtomicityTest {
             async(Dispatchers.IO) { recordDebtPaymentUseCase(debt, samplePayment(id, 1L, 60L), true) }
         }
         assertThat(attempts.map { it.await() }.count { it.isSuccess }).isEqualTo(1)
-        for (amount in listOf(0L, -1L, 41L)) {
-            assertThat(recordDebtPaymentUseCase(debt, samplePayment(id, 1L, amount), true).isFailure).isTrue()
+        for (amount in listOf(0L, -1L)) {
+            assertFailsWith<IllegalArgumentException> { samplePayment(id, 1L, amount) }
         }
+        assertThat(recordDebtPaymentUseCase(debt, samplePayment(id, 1L, 41L), true).isFailure).isTrue()
         assertThat(database.transactionDao().getAll()).hasSize(1)
         assertThat(database.debtDao().getAllPayments().single().amountCents).isEqualTo(60L)
         recordDebtPaymentUseCase(debt, samplePayment(id, 1L, 40L), true).getOrThrow()
@@ -649,6 +696,8 @@ class DebtAndBillSplitAtomicityTest {
         assertThat(database.debtDao().getAllDebts()).hasSize(1)
         assertThat(database.debtDao().getAllPayments()).isEmpty()
         assertThat(database.transactionDao().getAll()).isEmpty()
+        assertThat(database.syncOutboxDao().getAll()).isEmpty()
+        assertThat(syncPort.scheduleSyncCalls.get()).isEqualTo(0)
         recordDebtPaymentUseCase(debt, samplePayment(id, null, 10L), false).getOrThrow()
         assertThat(database.debtDao().getAllPayments()).hasSize(1)
     }
@@ -659,14 +708,21 @@ class DebtAndBillSplitAtomicityTest {
         seedWallet(2L, false)
         val wallet = requireNotNull(database.walletDao().getById(2L))
         database.walletDao().upsert(wallet.copy(currencyCode = "USD"))
-        val id = debtRepository.upsertDebt(sampleDebt(walletId = 1L))
-        val debt = sampleDebt(id, 1L)
-        assertThat(recordDebtPaymentUseCase(debt, samplePayment(id, 2L, 10L), true).isFailure).isTrue()
+        val debts = listOf(1L, null).map { walletId ->
+            val draft = sampleDebt(walletId = walletId)
+            draft.copy(id = debtRepository.upsertDebt(draft))
+        }
+        for (debt in debts) {
+            assertThat(recordDebtPaymentUseCase(debt, samplePayment(debt.id, 2L, 10L), true).isFailure).isTrue()
+        }
         assertThat(database.debtDao().getAllPayments()).isEmpty()
         assertThat(database.transactionDao().getAll()).isEmpty()
         database.walletDao().upsert(wallet)
-        recordDebtPaymentUseCase(debt, samplePayment(id, 2L, 10L), true).getOrThrow()
-        assertThat(database.transactionDao().getAll()).hasSize(1)
+        for (debt in debts) {
+            recordDebtPaymentUseCase(debt, samplePayment(debt.id, 2L, 10L), true).getOrThrow()
+        }
+        assertThat(database.debtDao().getAllPayments().map { it.debtId }).containsExactlyElementsIn(debts.map { it.id })
+        assertThat(database.transactionDao().getAll()).hasSize(2)
     }
 
     private suspend fun seedWallet(
