@@ -2,8 +2,12 @@ package com.notepay.core.platform.widget
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -42,13 +46,14 @@ internal class WidgetUpdateCoordinator {
     private val stateLock = Any()
     private var nextGeneration = 0L
     private val latestGenerations = mutableMapOf<WidgetKey, Long>()
+    // Retain demand across failed/timeout attempts until successful redaction or a current unhide.
+    private val pendingMasks = mutableMapOf<WidgetKey, Long>()
     private val commitMutexes = ConcurrentHashMap<WidgetKey, Mutex>()
 
     suspend fun <T : Any> runUpdate(
         kind: WidgetKind,
         widgetIds: IntArray,
         timeoutMs: Long = DEFAULT_TIMEOUT_MS,
-        privacyMask: Boolean = false,
         fetch: suspend () -> T,
         commit: suspend (widgetId: Int, data: T) -> Unit,
     ): UpdateResult {
@@ -59,7 +64,7 @@ internal class WidgetUpdateCoordinator {
         return try {
             withTimeoutOrNull(timeoutMs) {
                 val data = fetch()
-                val committedCount = commitIfCurrent(kind, tokens, data, privacyMask, commit)
+                val committedCount = commitIfCurrent(kind, tokens, data, commit)
                 if (committedCount > 0) UpdateResult.COMMITTED else UpdateResult.STALE_DROPPED
             } ?: UpdateResult.TIMED_OUT
         } catch (cancelled: CancellationException) {
@@ -71,16 +76,121 @@ internal class WidgetUpdateCoordinator {
     }
 
     /**
-     * Invalidates already-running fetches and publishes a prebuilt, non-sensitive placeholder
-     * under the same per-widget commit mutex. A newer ordinary refresh must not suppress this
-     * redaction; it can fail after claiming a new generation.
+     * The preference is persisted by DataStore. On process restart, every refresh checks it
+     * before domain reads. An explicit hide and hidden refreshes retain per-key redaction demand
+     * in memory across cooperative timeouts and errors, with a bounded retry budget.
      */
+    suspend fun <T : Any> runPrivacyAwareUpdate(
+        kind: WidgetKind,
+        widgetIds: IntArray,
+        timeoutMs: Long = DEFAULT_TIMEOUT_MS,
+        readHidden: suspend () -> Boolean,
+        maskedData: () -> T,
+        fetch: suspend (Boolean) -> T,
+        commit: suspend (Int, T) -> Unit,
+    ): UpdateResult {
+        if (widgetIds.isEmpty()) return UpdateResult.SKIPPED
+        val tokens = claimTokens(kind, widgetIds.distinct())
+        var privacyFailure: UpdateResult? = null
+        val hidden = try {
+            withTimeoutOrNull(minOf(timeoutMs, PRIVACY_READ_TIMEOUT_MS)) { readHidden() }
+                ?: true.also { privacyFailure = UpdateResult.TIMED_OUT }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            true.also { privacyFailure = UpdateResult.FAILED }
+        }
+        if (hidden) {
+            rememberMaskDemand(kind, tokens)
+            val masked = publishPendingMasks(kind, tokens.keys, maskedData, commit, timeoutMs)
+            if (masked != UpdateResult.COMMITTED) return masked
+        } else {
+            synchronized(stateLock) {
+                tokens.forEach { (id, generation) ->
+                    val key = WidgetKey(kind, id)
+                    if (latestGenerations[key] == generation) pendingMasks.remove(key)
+                }
+            }
+        }
+        privacyFailure?.let { return it }
+        return try {
+            withTimeoutOrNull(timeoutMs) {
+                val data = fetch(hidden)
+                if (commitIfCurrent(kind, tokens, data, commit) > 0) UpdateResult.COMMITTED else UpdateResult.STALE_DROPPED
+            } ?: UpdateResult.TIMED_OUT
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            UpdateResult.FAILED
+        }
+    }
+
     suspend fun <T : Any> publishPrivacyMask(
         kind: WidgetKind,
         widgetIds: IntArray,
-        maskedData: T,
-        commit: suspend (widgetId: Int, data: T) -> Unit,
-    ): UpdateResult = runUpdate(kind, widgetIds, privacyMask = true, fetch = { maskedData }, commit = commit)
+        maskedData: () -> T,
+        commit: suspend (Int, T) -> Unit,
+    ): UpdateResult {
+        if (widgetIds.isEmpty()) return UpdateResult.SKIPPED
+        val tokens = claimTokens(kind, widgetIds.distinct())
+        rememberMaskDemand(kind, tokens)
+        return publishPendingMasks(kind, tokens.keys, maskedData, commit, DEFAULT_TIMEOUT_MS)
+    }
+
+    private fun rememberMaskDemand(kind: WidgetKind, tokens: Map<Int, Long>) = synchronized(stateLock) {
+        tokens.forEach { (id, generation) ->
+            val key = WidgetKey(kind, id)
+            if (latestGenerations[key] == generation) pendingMasks[key] = generation
+        }
+    }
+
+    private suspend fun <T : Any> publishPendingMasks(
+        kind: WidgetKind,
+        ids: Set<Int>,
+        maskedData: () -> T,
+        commit: suspend (Int, T) -> Unit,
+        timeoutMs: Long,
+    ): UpdateResult = coroutineScope {
+        val results = ids.map { id ->
+            async { publishPendingMask(WidgetKey(kind, id), maskedData, commit, timeoutMs) }
+        }.awaitAll()
+        results.firstOrNull { it != UpdateResult.COMMITTED } ?: UpdateResult.COMMITTED
+    }
+
+    private suspend fun <T : Any> publishPendingMask(
+        key: WidgetKey,
+        maskedData: () -> T,
+        commit: suspend (Int, T) -> Unit,
+        timeoutMs: Long,
+    ): UpdateResult {
+        val mutex = commitMutexes.getOrPut(key) { Mutex() }
+        var failure = UpdateResult.FAILED
+        repeat(MASK_ATTEMPTS) { attempt ->
+            if (attempt > 0) delay(MASK_RETRY_DELAY_MS * attempt)
+            val result = try {
+                withTimeoutOrNull(minOf(timeoutMs, MASK_ATTEMPT_TIMEOUT_MS)) {
+                    mutex.withLock {
+                        currentCoroutineContext().ensureActive()
+                        val demand = synchronized(stateLock) { pendingMasks[key] }
+                        if (demand != null) {
+                            commit(key.widgetId, maskedData())
+                            synchronized(stateLock) {
+                                if (pendingMasks[key] == demand) pendingMasks.remove(key)
+                            }
+                        }
+                    }
+                    UpdateResult.COMMITTED
+                } ?: UpdateResult.TIMED_OUT
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                UpdateResult.FAILED
+            }
+            if (result != UpdateResult.COMMITTED) failure = result
+            if (synchronized(stateLock) { !pendingMasks.containsKey(key) }) return UpdateResult.COMMITTED
+        }
+        return failure
+    }
 
     private fun claimTokens(
         kind: WidgetKind,
@@ -98,7 +208,6 @@ internal class WidgetUpdateCoordinator {
         kind: WidgetKind,
         tokens: Map<Int, Long>,
         data: T,
-        privacyMask: Boolean,
         commit: suspend (widgetId: Int, data: T) -> Unit,
     ): Int {
         var committedCount = 0
@@ -109,9 +218,9 @@ internal class WidgetUpdateCoordinator {
             mutex.withLock {
                 currentCoroutineContext().ensureActive()
                 val isCurrent = synchronized(stateLock) {
-                    latestGenerations[key] == token
+                    latestGenerations[key] == token && !pendingMasks.containsKey(key)
                 }
-                if (isCurrent || privacyMask) {
+                if (isCurrent) {
                     commit(widgetId, data)
                     committedCount++
                 }
@@ -122,6 +231,10 @@ internal class WidgetUpdateCoordinator {
 
     companion object {
         const val DEFAULT_TIMEOUT_MS = 8_000L
+        private const val PRIVACY_READ_TIMEOUT_MS = 1_000L
+        private const val MASK_ATTEMPT_TIMEOUT_MS = 2_000L
+        private const val MASK_ATTEMPTS = 3
+        private const val MASK_RETRY_DELAY_MS = 150L
 
         val shared: WidgetUpdateCoordinator = WidgetUpdateCoordinator()
 

@@ -504,6 +504,7 @@ class WidgetUpdateCoordinatorTest {
                 appWidgetIds = intArrayOf(11),
                 coordinator = coordinator,
                 entryPointProvider = { entryPointA },
+                maskFactory = { mockk(relaxed = true) },
                 viewFactory = factory,
             )
         }
@@ -515,6 +516,7 @@ class WidgetUpdateCoordinatorTest {
             appWidgetIds = intArrayOf(11),
             coordinator = coordinator,
             entryPointProvider = { entryPointB },
+            maskFactory = { mockk(relaxed = true) },
             viewFactory = factory,
         )
         releaseA.complete(Unit)
@@ -568,6 +570,7 @@ class WidgetUpdateCoordinatorTest {
                 appWidgetIds = intArrayOf(12),
                 coordinator = coordinator,
                 entryPointProvider = { entryPointUnhidden },
+                maskFactory = { mockk(relaxed = true) },
                 viewFactory = factory,
             )
         }
@@ -579,6 +582,7 @@ class WidgetUpdateCoordinatorTest {
             appWidgetIds = intArrayOf(12),
             coordinator = coordinator,
             entryPointProvider = { entryPointHidden },
+            maskFactory = { mockk(relaxed = true) },
             viewFactory = factory,
         )
         releaseUnhidden.complete(Unit)
@@ -586,7 +590,8 @@ class WidgetUpdateCoordinatorTest {
 
         assertThat(hiddenResult).isEqualTo(UpdateResult.COMMITTED)
         assertThat(slowResult).isEqualTo(UpdateResult.STALE_DROPPED)
-        assertThat(committed).containsExactly(viewsByHidden.getValue(true))
+        assertThat(committed).hasSize(2)
+        assertThat(committed.last()).isSameInstanceAs(viewsByHidden.getValue(true))
     }
 
     @Test
@@ -628,6 +633,7 @@ class WidgetUpdateCoordinatorTest {
             coordinator = coordinator,
             timeoutMs = 1_000L,
             entryPointProvider = { timeoutEntryPoint },
+            maskFactory = { mockk(relaxed = true) },
             viewFactory = { _, _ -> mockk(relaxed = true) },
         )
         val errorResult = WidgetUpdateHelper.updateSpentGlanceWidgetsNow(
@@ -636,6 +642,7 @@ class WidgetUpdateCoordinatorTest {
             appWidgetIds = intArrayOf(15),
             coordinator = coordinator,
             entryPointProvider = { failingEntryPoint },
+            maskFactory = { mockk(relaxed = true) },
             viewFactory = { _, _ -> mockk(relaxed = true) },
         )
         val recoveryResult = WidgetUpdateHelper.updateSpentGlanceWidgetsNow(
@@ -644,13 +651,15 @@ class WidgetUpdateCoordinatorTest {
             appWidgetIds = intArrayOf(15),
             coordinator = coordinator,
             entryPointProvider = { okEntryPoint },
+            maskFactory = { mockk(relaxed = true) },
             viewFactory = { _, _ -> recoveredView },
         )
 
         assertThat(timeoutResult).isEqualTo(UpdateResult.TIMED_OUT)
         assertThat(errorResult).isEqualTo(UpdateResult.FAILED)
         assertThat(recoveryResult).isEqualTo(UpdateResult.COMMITTED)
-        assertThat(committed).containsExactly(recoveredView)
+        assertThat(committed).hasSize(2)
+        assertThat(committed.last()).isSameInstanceAs(recoveredView)
     }
 
     @Test
@@ -692,6 +701,7 @@ class WidgetUpdateCoordinatorTest {
                 ids = intArrayOf(21),
                 coordinator = coordinator,
                 entryPointProvider = { entryPointUnhidden },
+                maskFactory = { mockk(relaxed = true) },
                 viewFactory = factory,
             )
         }
@@ -703,6 +713,7 @@ class WidgetUpdateCoordinatorTest {
             ids = intArrayOf(21),
             coordinator = coordinator,
             entryPointProvider = { entryPointHidden },
+            maskFactory = { mockk(relaxed = true) },
             viewFactory = factory,
         )
         releaseUnhidden.complete(Unit)
@@ -710,7 +721,8 @@ class WidgetUpdateCoordinatorTest {
 
         assertThat(hiddenResult).isEqualTo(UpdateResult.COMMITTED)
         assertThat(slowResult).isEqualTo(UpdateResult.STALE_DROPPED)
-        assertThat(committed).containsExactly(viewsByHidden.getValue(true))
+        assertThat(committed).hasSize(2)
+        assertThat(committed.last()).isSameInstanceAs(viewsByHidden.getValue(true))
         assertThat(seenContexts).isNotEmpty()
         seenContexts.forEach { assertThat(it).isSameInstanceAs(appContext) }
     }
@@ -748,6 +760,7 @@ class WidgetUpdateCoordinatorTest {
             coordinator = coordinator,
             timeoutMs = 1_000L,
             entryPointProvider = { timeoutEntryPoint },
+            maskFactory = { mockk(relaxed = true) },
             viewFactory = { _, _, _ -> mockk(relaxed = true) },
         )
         val errorResult = DailyPulseWidgetUpdater.updateNow(
@@ -756,6 +769,7 @@ class WidgetUpdateCoordinatorTest {
             ids = intArrayOf(22),
             coordinator = coordinator,
             entryPointProvider = { failingEntryPoint },
+            maskFactory = { mockk(relaxed = true) },
             viewFactory = { _, _, _ -> mockk(relaxed = true) },
         )
         val cancelledThrown = runCatching {
@@ -765,6 +779,7 @@ class WidgetUpdateCoordinatorTest {
                 ids = intArrayOf(22),
                 coordinator = coordinator,
                 entryPointProvider = { cancelEntryPoint },
+                maskFactory = { mockk(relaxed = true) },
                 viewFactory = { _, _, _ -> mockk(relaxed = true) },
             )
         }.exceptionOrNull()
@@ -774,6 +789,7 @@ class WidgetUpdateCoordinatorTest {
             ids = intArrayOf(22),
             coordinator = coordinator,
             entryPointProvider = { okEntryPoint },
+            maskFactory = { mockk(relaxed = true) },
             viewFactory = { _, _, _ -> recoveredView },
         )
 
@@ -781,7 +797,8 @@ class WidgetUpdateCoordinatorTest {
         assertThat(errorResult).isEqualTo(UpdateResult.FAILED)
         assertThat(cancelledThrown).isInstanceOf(CancellationException::class.java)
         assertThat(recoveryResult).isEqualTo(UpdateResult.COMMITTED)
-        assertThat(committed).containsExactly(recoveredView)
+        assertThat(committed).hasSize(4)
+        assertThat(committed.last()).isSameInstanceAs(recoveredView)
     }
 
     @Test
@@ -853,6 +870,7 @@ class WidgetUpdateCoordinatorTest {
             entryPointProvider = {
                 createSpentGlanceEntryPoint(wallet, flowOf(createSummary(12, 100_00L)), flowOf())
             },
+            maskFactory = { mockk(relaxed = true) },
             viewFactory = { _, data ->
                 flags.add(data.hidden)
                 mockk(relaxed = true)
@@ -864,6 +882,7 @@ class WidgetUpdateCoordinatorTest {
             ids = intArrayOf(53),
             coordinator = WidgetUpdateCoordinator(),
             entryPointProvider = { createDailyPulseEntryPoint(flowOf()) },
+            maskFactory = { mockk(relaxed = true) },
             viewFactory = { _, _, hidden ->
                 flags.add(hidden)
                 mockk(relaxed = true)
@@ -896,7 +915,7 @@ class WidgetUpdateCoordinatorTest {
             )
         }
         started.await()
-        val hidden = coordinator.publishPrivacyMask(WidgetKind.SPENT_GLANCE, ids, "masked") { _, v -> commits.add(v) }
+        val hidden = coordinator.publishPrivacyMask(WidgetKind.SPENT_GLANCE, ids, { "masked" }) { _, v -> commits.add(v) }
         val failed = coordinator.runUpdate<String>(
             kind = WidgetKind.SPENT_GLANCE,
             widgetIds = ids,
@@ -931,7 +950,7 @@ class WidgetUpdateCoordinatorTest {
         }
         entered.await()
         val mask = async {
-            coordinator.publishPrivacyMask(WidgetKind.DAILY_PULSE, ids, "masked") { _, v -> commits.add(v) }
+            coordinator.publishPrivacyMask(WidgetKind.DAILY_PULSE, ids, { "masked" }) { _, v -> commits.add(v) }
         }
         runCurrent()
         val failed = coordinator.runUpdate<String>(
@@ -945,6 +964,102 @@ class WidgetUpdateCoordinatorTest {
         assertThat(mask.await()).isEqualTo(UpdateResult.COMMITTED)
         assertThat(failed).isEqualTo(UpdateResult.FAILED)
         assertThat(commits).containsExactly("visible", "masked").inOrder()
+    }
+
+    @Test
+    fun `mask timeout then commit error retries before domain query`() = runTest {
+        val coordinator = WidgetUpdateCoordinator()
+        val commits = mutableListOf("previous visible")
+        var attempts = 0
+        val result = coordinator.runPrivacyAwareUpdate(
+            kind = WidgetKind.SPENT_GLANCE,
+            widgetIds = intArrayOf(80),
+            readHidden = { true },
+            maskedData = { "mask" },
+            fetch = {
+                assertThat(commits.last()).isEqualTo("mask")
+                delay(9_000L)
+                "new hidden content"
+            },
+            commit = { _, value ->
+                attempts++
+                when (attempts) {
+                    1 -> delay(3_000L)
+                    2 -> throw IOException("temporary manager error")
+                    else -> commits.add(value)
+                }
+            },
+        )
+        assertThat(attempts).isEqualTo(3)
+        assertThat(result).isEqualTo(UpdateResult.TIMED_OUT)
+        assertThat(commits).containsExactly("previous visible", "mask").inOrder()
+    }
+
+    @Test
+    fun `exhausted mask retries preserve demand and next hidden refresh recovers before fetch`() = runTest {
+        val coordinator = WidgetUpdateCoordinator()
+        val commits = mutableListOf("previous visible")
+        var attempts = 0
+        var fetched = false
+        val failed = coordinator.runPrivacyAwareUpdate(
+            kind = WidgetKind.DAILY_PULSE,
+            widgetIds = intArrayOf(81),
+            readHidden = { true },
+            maskedData = { "mask" },
+            fetch = {
+                fetched = true
+                "unexpected"
+            },
+            commit = { _, _ ->
+                attempts++
+                throw IOException("manager unavailable")
+            },
+        )
+        assertThat(failed).isEqualTo(UpdateResult.FAILED)
+        assertThat(attempts).isEqualTo(3)
+        assertThat(fetched).isFalse()
+        assertThat(commits).containsExactly("previous visible")
+        // A generic old caller cannot publish while unresolved redaction demand is retained.
+        assertThat(
+            coordinator.runUpdate(
+                kind = WidgetKind.DAILY_PULSE,
+                widgetIds = intArrayOf(81),
+                fetch = { "unmasked" },
+                commit = { _, v -> commits.add(v) },
+            ),
+        ).isEqualTo(UpdateResult.STALE_DROPPED)
+        val recovered = coordinator.runPrivacyAwareUpdate(
+            kind = WidgetKind.DAILY_PULSE,
+            widgetIds = intArrayOf(81),
+            readHidden = { true },
+            maskedData = { "mask" },
+            fetch = {
+                assertThat(commits.last()).isEqualTo("mask")
+                throw IOException("data offline")
+            },
+            commit = { _, v -> commits.add(v) },
+        )
+        assertThat(recovered).isEqualTo(UpdateResult.FAILED)
+        assertThat(commits).containsExactly("previous visible", "mask").inOrder()
+    }
+
+    @Test
+    fun `fresh coordinator masks prior launcher view from persisted hidden preference`() = runTest {
+        val coordinator = WidgetUpdateCoordinator()
+        val commits = mutableListOf("previous process visible")
+        val result = coordinator.runPrivacyAwareUpdate(
+            kind = WidgetKind.SPENT_GLANCE,
+            widgetIds = intArrayOf(82),
+            readHidden = { true },
+            maskedData = { "mask" },
+            fetch = {
+                assertThat(commits.last()).isEqualTo("mask")
+                throw IOException("database not ready")
+            },
+            commit = { _, v -> commits.add(v) },
+        )
+        assertThat(result).isEqualTo(UpdateResult.FAILED)
+        assertThat(commits).containsExactly("previous process visible", "mask").inOrder()
     }
 
     private fun createWallet(id: Long, name: String): Wallet = Wallet(

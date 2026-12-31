@@ -16,8 +16,12 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.launch
 import kotlinx.datetime.TimeZone
@@ -82,18 +86,21 @@ object WidgetUpdateHelper {
             EntryPointAccessors.fromApplication(appContext, WidgetEntryPoint::class.java)
         },
         viewFactory: (Context, SpentGlanceViewData) -> RemoteViews = ::buildSpentGlanceViews,
+        maskFactory: (Context) -> RemoteViews = ::buildRedactedSpentGlanceViews,
     ): WidgetUpdateCoordinator.UpdateResult {
         if (appWidgetManager == null || appWidgetIds.isEmpty()) {
             return WidgetUpdateCoordinator.UpdateResult.SKIPPED
         }
         val appContext = context.applicationContext
-        return coordinator.runUpdate(
+        val entryPoint by lazy { entryPointProvider(appContext) }
+        return coordinator.runPrivacyAwareUpdate(
             kind = WidgetUpdateCoordinator.WidgetKind.SPENT_GLANCE,
             widgetIds = appWidgetIds,
             timeoutMs = timeoutMs,
-            fetch = {
-                val entryPoint = entryPointProvider(appContext)
-                val data = loadSpentGlanceViewData(entryPoint)
+            readHidden = { entryPoint.appSettingsDataStore().homeBalanceHidden.firstOrNull() ?: true },
+            maskedData = { maskFactory(appContext) },
+            fetch = { hidden ->
+                val data = loadSpentGlanceViewData(entryPoint, hidden)
                 viewFactory(appContext, data)
             },
             commit = { widgetId, views ->
@@ -102,7 +109,7 @@ object WidgetUpdateHelper {
         )
     }
 
-    private suspend fun loadSpentGlanceViewData(entryPoint: WidgetEntryPoint): SpentGlanceViewData {
+    private suspend fun loadSpentGlanceViewData(entryPoint: WidgetEntryPoint, hidden: Boolean): SpentGlanceViewData {
         val today = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault())
         val activeWallet = entryPoint.walletRepository().observeActive().firstOrNull()
             ?: entryPoint.walletRepository().observeAll().firstOrNull()?.firstOrNull()
@@ -127,7 +134,6 @@ object WidgetUpdateHelper {
             globalBudget
         }
 
-        val hidden = entryPoint.appSettingsDataStore().homeBalanceHidden.firstOrNull() ?: true
         return SpentGlanceViewData(
             month = today.month.number,
             walletName = activeWallet?.name,
@@ -282,6 +288,8 @@ object WidgetUpdateHelper {
         widgetScope.launch {
             try {
                 redactBalances(appContext)
+                // Even when the bounded explicit path fails, later refresh retries the retained
+                // demand before reading any domain data.
                 notifyWidgetsDataChanged(appContext)
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -292,26 +300,63 @@ object WidgetUpdateHelper {
     }
 
     private suspend fun redactBalances(context: Context): Unit = withContext(Dispatchers.IO) {
-        val appContext = context.applicationContext
-        val manager = AppWidgetManager.getInstance(appContext) ?: return@withContext
-        coroutineScope<Unit> {
-            launch {
-                WidgetUpdateCoordinator.shared.publishPrivacyMask(
-                    kind = WidgetUpdateCoordinator.WidgetKind.SPENT_GLANCE,
-                    widgetIds = manager.getAppWidgetIds(ComponentName(appContext, SpentGlanceWidgetReceiver::class.java)),
-                    maskedData = buildRedactedSpentGlanceViews(appContext),
-                    commit = { id, views -> manager.updateAppWidget(id, views) },
-                )
+        // Manager/ID lookup can fail before coordinator demand is recorded. Try again a bounded
+        // number of times; the persisted privacy preference drives future refreshes on restart.
+        repeat(3) { attempt ->
+            if (attempt > 0) delay(250L * attempt)
+            // An explicit unhide may have happened while this job was backing off.
+            val stillHidden = try {
+                withTimeoutOrNull(1_000L) {
+                    EntryPointAccessors.fromApplication(context, WidgetEntryPoint::class.java)
+                        .appSettingsDataStore().homeBalanceHidden.firstOrNull()
+                } ?: true
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                true
             }
-            launch {
-                WidgetUpdateCoordinator.shared.publishPrivacyMask(
-                    kind = WidgetUpdateCoordinator.WidgetKind.DAILY_PULSE,
-                    widgetIds = manager.getAppWidgetIds(ComponentName(appContext, DailyPulseWidgetReceiver::class.java)),
-                    maskedData = DailyPulseWidgetUpdater.buildRedactedViews(appContext),
-                    commit = { id, views -> manager.updateAppWidget(id, views) },
-                )
+            if (!stillHidden) return@withContext
+            val complete = try {
+                val manager = AppWidgetManager.getInstance(context) ?: return@repeat
+                coroutineScope {
+                    listOf(
+                        async {
+                            redactWidgetKind(context, manager, WidgetUpdateCoordinator.WidgetKind.SPENT_GLANCE,
+                                SpentGlanceWidgetReceiver::class.java, ::buildRedactedSpentGlanceViews)
+                        },
+                        async {
+                            redactWidgetKind(context, manager, WidgetUpdateCoordinator.WidgetKind.DAILY_PULSE,
+                                DailyPulseWidgetReceiver::class.java, DailyPulseWidgetUpdater::buildRedactedViews)
+                        },
+                    ).awaitAll().all { it == WidgetUpdateCoordinator.UpdateResult.COMMITTED ||
+                        it == WidgetUpdateCoordinator.UpdateResult.SKIPPED }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                false
             }
+            if (complete) return@withContext
         }
+    }
+
+    private suspend fun redactWidgetKind(
+        context: Context,
+        manager: AppWidgetManager,
+        kind: WidgetUpdateCoordinator.WidgetKind,
+        receiver: Class<*>,
+        maskFactory: (Context) -> RemoteViews,
+    ): WidgetUpdateCoordinator.UpdateResult = try {
+        WidgetUpdateCoordinator.shared.publishPrivacyMask(
+            kind = kind,
+            widgetIds = manager.getAppWidgetIds(ComponentName(context, receiver)),
+            maskedData = { maskFactory(context) },
+            commit = { id, views -> manager.updateAppWidget(id, views) },
+        )
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        WidgetUpdateCoordinator.UpdateResult.FAILED
     }
 
     internal fun buildRedactedSpentGlanceViews(context: Context): RemoteViews {

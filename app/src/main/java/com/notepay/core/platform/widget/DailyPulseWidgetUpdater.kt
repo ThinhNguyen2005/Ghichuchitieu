@@ -67,18 +67,21 @@ object DailyPulseWidgetUpdater {
             EntryPointAccessors.fromApplication(appContext, WidgetEntryPoint::class.java)
         },
         viewFactory: (Context, DailyPulse, Boolean) -> RemoteViews = ::buildViews,
+        maskFactory: (Context) -> RemoteViews = ::buildRedactedViews,
     ): WidgetUpdateCoordinator.UpdateResult {
         if (appWidgetManager == null || ids.isEmpty()) {
             return WidgetUpdateCoordinator.UpdateResult.SKIPPED
         }
         val appContext = context.applicationContext
-        return coordinator.runUpdate(
+        val entryPoint by lazy { entryPointProvider(appContext) }
+        return coordinator.runPrivacyAwareUpdate(
             kind = WidgetUpdateCoordinator.WidgetKind.DAILY_PULSE,
             widgetIds = ids,
             timeoutMs = timeoutMs,
-            fetch = {
-                val entryPoint = entryPointProvider(appContext)
-                val (pulse, hidden) = loadDailyPulseSnapshot(entryPoint)
+            readHidden = { entryPoint.appSettingsDataStore().homeBalanceHidden.firstOrNull() ?: true },
+            maskedData = { maskFactory(appContext) },
+            fetch = { hidden ->
+                val pulse = loadDailyPulseSnapshot(entryPoint)
                 viewFactory(appContext, pulse, hidden)
             },
             commit = { widgetId, views ->
@@ -87,7 +90,7 @@ object DailyPulseWidgetUpdater {
         )
     }
 
-    private suspend fun loadDailyPulseSnapshot(entryPoint: WidgetEntryPoint): Pair<DailyPulse, Boolean> {
+    private suspend fun loadDailyPulseSnapshot(entryPoint: WidgetEntryPoint): DailyPulse {
         val zone = TimeZone.currentSystemDefault()
         val today = Clock.System.now().toLocalDateTime(zone).date
         val startMs = today.atStartOfDayIn(zone).toEpochMilliseconds()
@@ -102,7 +105,6 @@ object DailyPulseWidgetUpdater {
             .associate { it.id to it.currencyCode }
         val rateRepo = entryPoint.currencyRateRepository()
         val rates = rateRepo.readCachedSnapshot()?.rates ?: rateRepo.offlineFallbackSnapshot().rates
-        val hidden = entryPoint.appSettingsDataStore().homeBalanceHidden.firstOrNull() ?: true
 
         val pulse = DailyPulseCalculator.calculate(
             occurredAt = occurred,
@@ -112,7 +114,7 @@ object DailyPulseWidgetUpdater {
             today = today,
             zone = zone,
         )
-        return pulse to hidden
+        return pulse
     }
 
     internal fun buildViews(
