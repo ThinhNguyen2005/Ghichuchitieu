@@ -1120,6 +1120,38 @@ class WidgetUpdateCoordinatorTest {
     }
 
     @Test
+    fun `new confirmed unhide prevents stale failed mask retry from replacing visible data`() = runTest {
+        val coordinator = WidgetUpdateCoordinator()
+        val ids = intArrayOf(85)
+        val commits = mutableListOf("old visible")
+        val firstMaskAttempt = CompletableDeferred<Unit>()
+        var attempts = 0
+        val oldHide = async {
+            coordinator.publishPrivacyMask(WidgetKind.SPENT_GLANCE, ids, { "mask" }) { _, data ->
+                attempts++
+                if (attempts == 1) {
+                    firstMaskAttempt.complete(Unit)
+                    throw IOException("temporary launcher failure")
+                }
+                commits.add(data)
+            }
+        }
+        firstMaskAttempt.await()
+        val unhidden = coordinator.runPrivacyAwareUpdate(
+            kind = WidgetKind.SPENT_GLANCE,
+            widgetIds = ids,
+            readHidden = { false },
+            maskedData = { "mask" },
+            fetch = { "new visible" },
+            commit = { _, data -> commits.add(data) },
+        )
+        assertThat(unhidden).isEqualTo(UpdateResult.COMMITTED)
+        oldHide.await()
+        assertThat(commits).containsExactly("old visible", "new visible").inOrder()
+        assertThat(attempts).isEqualTo(1)
+    }
+
+    @Test
     fun `fresh coordinator masks prior launcher view from persisted hidden preference`() = runTest {
         val coordinator = WidgetUpdateCoordinator()
         val commits = mutableListOf("previous process visible")
