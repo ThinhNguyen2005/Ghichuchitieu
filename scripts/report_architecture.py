@@ -4,9 +4,11 @@
 import argparse
 from collections import Counter
 from datetime import date
+import hashlib
 import json
 from pathlib import Path, PurePosixPath
 import re
+import subprocess
 import time
 
 APP = "com.notepay."
@@ -19,9 +21,9 @@ QUALIFIED = re.compile(rf"(?<![\w.`])(?:android|androidx|com|kotlinx)(?:\s*\.\s*
 
 UI_NAMESPACES = (
     "android", "androidx.activity", "androidx.compose", "androidx.fragment", "androidx.lifecycle",
-    APP + "core.designsystem", APP + "core.navigation", APP + "feature", APP + "ui",
+    APP + "core.designsystem", APP + "core.navigation", APP + "feature", APP + "ui", APP + "R",
 )
-DAO_NAMESPACES = (APP + "data.local.dao", APP + "data.local.NotePayDatabase", "androidx.room.RoomDatabase")
+DAO_NAMESPACES = (APP + "data.local.dao", APP + "data.local.NotePayDatabase", "androidx.room")
 COMPOSE = "androidx.compose.runtime.Composable"
 GLOBAL_SCOPE = "kotlinx.coroutines.GlobalScope"
 NON_CODE_START = re.compile(r'//|/\*|"""|["\']|`[^`\n]*`')
@@ -128,6 +130,11 @@ def findings_for(source):
     references = [(offset, target) for offset, target, _ in imports] + [
         (m.start(), normalize(m[0])) for m in QUALIFIED.finditer(body)
     ]
+    if annotation and any(target == APP + "data.local.*" for _, target, _ in imports):
+        references += [
+            (m.start(), APP + "data.local.NotePayDatabase")
+            for m in re.finditer(r"(?<![\w.`])NotePayDatabase\b", body)
+        ]
     if any(target == "kotlinx.coroutines.*" for _, target, _ in imports):
         references += [
             (m.start(), GLOBAL_SCOPE) for m in re.finditer(r"(?<![\w.`])GlobalScope\b", body)
@@ -176,7 +183,34 @@ def read_exceptions(path, today):
     return records
 
 
-def scan(root, exceptions):
+def tracked_kotlin_blobs(root, revision):
+    """Verify the runner is reporting the actual checked-out Git revision, not an arbitrary label."""
+    if not re.fullmatch(r"[0-9a-f]{40}", revision):
+        raise ValueError("Expected an exact 40-character Git revision.")
+
+    def git(*args):
+        return subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True).stdout
+
+    if git("rev-parse", "HEAD").decode("ascii").strip() != revision:
+        raise ValueError("Source revision does not match checkout HEAD.")
+    records = {}
+    for row in git("ls-tree", "-r", "-z", revision, "--", "app/src").split(b"\0"):
+        if not row:
+            continue
+        metadata, name = row.split(b"\t", 1)
+        path = name.decode("utf-8")
+        parts = PurePosixPath(path).parts
+        if (len(parts) < 5 or parts[2] not in SOURCE_SETS or parts[3] not in ("java", "kotlin")
+                or not path.endswith(".kt")):
+            continue
+        mode, kind, blob = metadata.split()
+        if mode not in (b"100644", b"100755") or kind != b"blob":
+            raise ValueError(f"Unexpected tracked Kotlin entry: {path}")
+        records[path] = blob.decode("ascii")
+    return records
+
+
+def scan(root, exceptions, verified_revision=None):
     paths = sorted(
         path
         for source_set in SOURCE_SETS
@@ -186,11 +220,21 @@ def scan(root, exceptions):
     )
     if not paths:
         raise ValueError("No production Kotlin files found; check the repository root.")
+    expected = tracked_kotlin_blobs(root, verified_revision) if verified_revision is not None else None
+    if expected is not None:
+        actual = {path.relative_to(root).as_posix() for path in paths}
+        if actual != set(expected):
+            raise ValueError("Production Kotlin inventory differs from the tracked Git tree.")
     results = []
     used = set()
     for path in paths:
         name = path.relative_to(root).as_posix()
-        for rule, line, target in sorted(set(findings_for(path.read_text(encoding="utf-8")))):
+        source_bytes = path.read_bytes()
+        if expected is not None:
+            header = f"blob {len(source_bytes)}\0".encode("ascii")
+            if hashlib.sha1(header + source_bytes).hexdigest() != expected[name]:
+                raise ValueError(f"Production Kotlin blob differs from checkout: {name}")
+        for rule, line, target in sorted(set(findings_for(source_bytes.decode("utf-8")))):
             key = (rule, name, target)
             if key in exceptions:
                 used.add(key)
@@ -203,6 +247,7 @@ def scan(root, exceptions):
             })
     return {
         "mode": "report-only",
+        "source_integrity": "git-blob-verified" if expected is not None else "working-tree-unverified",
         "source_files": len(paths),
         "source_files_by_set": {source_set: sum(path.relative_to(root).parts[2] == source_set for path in paths)
                                 for source_set in SOURCE_SETS},
@@ -218,18 +263,26 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path.cwd())
     parser.add_argument("--json-out", type=Path)
-    parser.add_argument("--source-revision", help="Exact checkout SHA for an externally verified source tree")
+    parser.add_argument("--source-revision", help="Exact checkout SHA for the report")
+    parser.add_argument("--verify-source-tree", action="store_true",
+                        help="Require HEAD, tracked Kotlin inventory and every Git blob to match")
     args = parser.parse_args()
+    if args.verify_source_tree and not args.source_revision:
+        parser.error("--verify-source-tree requires --source-revision")
+    if args.source_revision and not re.fullmatch(r"[0-9a-f]{40}", args.source_revision):
+        parser.error("--source-revision must be a 40-character Git SHA")
     root = args.root.resolve()
     start = time.perf_counter()
-    report = scan(root, read_exceptions(root / "config/architecture/exceptions.json", date.today()))
+    report = scan(
+        root, read_exceptions(root / "config/architecture/exceptions.json", date.today()),
+        verified_revision=args.source_revision if args.verify_source_tree else None,
+    )
     report["scan_ms"] = round((time.perf_counter() - start) * 1000, 1)
     if args.source_revision:
-        if not re.fullmatch(r"[0-9a-f]{40}", args.source_revision):
-            parser.error("--source-revision must be a 40-character Git SHA")
         report["source_revision"] = args.source_revision
     counts = Counter((finding["rule"], finding["status"]) for finding in report["findings"])
-    print(f'Architecture pilot (report-only): {report["source_files"]} Kotlin files; {report["scan_ms"]} ms')
+    print(f'Architecture pilot (report-only): {report["source_files"]} Kotlin files; '
+          f'{report["source_integrity"]}; {report["scan_ms"]} ms')
     for rule in RULES:
         print(f"{rule}: {counts[rule, 'candidate']} candidates, {counts[rule, 'exception']} exceptions, "
               f"{counts[rule, 'review-due']} due for review.")

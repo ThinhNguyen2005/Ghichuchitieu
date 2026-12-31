@@ -1,6 +1,7 @@
 package com.notepay.feature.billsplit.main.sheet
 
 import android.view.HapticFeedbackConstants
+import androidx.annotation.StringRes
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -39,6 +40,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -50,6 +52,8 @@ import com.notepay.R
 import com.notepay.core.designsystem.component.effect.AppAtmosphericBackground
 import com.notepay.core.designsystem.component.effect.iosCardShadow
 import com.notepay.core.designsystem.feedback.FeedbackSnackbarHost
+import com.notepay.core.designsystem.feedback.FeedbackType
+import com.notepay.core.designsystem.feedback.NotePayStatusBanner
 import com.notepay.core.designsystem.feedback.UiFeedback
 import com.notepay.core.designsystem.feedback.showFeedback
 import com.notepay.core.designsystem.theme.AppTheme
@@ -135,6 +139,8 @@ fun BillSplitCreateSheet(
         entries: List<Pair<String, Long>>,
     ) -> Unit,
     onDismiss: () -> Unit,
+    isSaving: Boolean = false,
+    @StringRes saveError: Int? = null,
 ) {
     val expenses = remember(recentTransactions) {
         recentTransactions.filter { it.type == TransactionType.EXPENSE }
@@ -185,6 +191,7 @@ fun BillSplitCreateSheet(
 
     val currencyTransformation = remember { VietnamCurrencyVisualTransformation() }
     val localView = LocalView.current
+    val focusManager = LocalFocusManager.current
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
 
@@ -199,10 +206,11 @@ fun BillSplitCreateSheet(
                 }
         }
     }
-    val canSave = selectedTx != null && allAmountsValid && !isOverLimit
+    val canSave = selectedTx != null && allAmountsValid && !isOverLimit && !isSaving
 
     fun requestDismiss() {
         when {
+            isSaving -> Unit
             showDiscardConfirm -> showDiscardConfirm = false
             step == BillSplitStep.MANAGE_DEBTORS && debtors.isEmpty() -> step = BillSplitStep.SELECT_TRANSACTION
             debtors.isNotEmpty() -> showDiscardConfirm = true
@@ -281,6 +289,7 @@ fun BillSplitCreateSheet(
                 BillSplitCreateHeader(
                     stepNumber = if (step == BillSplitStep.SELECT_TRANSACTION) 1 else 2,
                     isSecondStep = step == BillSplitStep.MANAGE_DEBTORS,
+                    enabled = !isSaving,
                     onLeadingClick = {
                         if (step == BillSplitStep.MANAGE_DEBTORS) {
                             step = BillSplitStep.SELECT_TRANSACTION
@@ -339,6 +348,7 @@ fun BillSplitCreateSheet(
                             },
                             onBackToStep1 = { step = BillSplitStep.SELECT_TRANSACTION },
                             currencyTransformation = currencyTransformation,
+                            enabled = !isSaving,
                         )
                     }
                 }
@@ -348,13 +358,26 @@ fun BillSplitCreateSheet(
                     modifier = Modifier.fillMaxWidth(),
                 )
 
+                saveError?.let { error ->
+                    NotePayStatusBanner(
+                        message = stringResource(error),
+                        type = FeedbackType.Error,
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                    )
+                }
+
                 BillSplitSummaryFooter(
                     step = step,
                     selectedTx = selectedTx,
                     debtors = debtors,
                     canSave = canSave,
+                    isSaving = isSaving,
                     onContinue = { step = BillSplitStep.MANAGE_DEBTORS },
-                    onSaveSplit = onConfirm,
+                    onSaveSplit = { parentId, entries ->
+                        snackbarHostState.currentSnackbarData?.dismiss()
+                        focusManager.clearFocus()
+                        onConfirm(parentId, entries)
+                    },
                     onHapticTap = {
                         localView.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                     },
@@ -377,6 +400,7 @@ fun BillSplitCreateSheet(
 private fun BillSplitCreateHeader(
     stepNumber: Int,
     isSecondStep: Boolean,
+    enabled: Boolean,
     onLeadingClick: () -> Unit,
     onCloseClick: () -> Unit,
 ) {
@@ -390,6 +414,7 @@ private fun BillSplitCreateHeader(
     ) {
         Surface(
             onClick = onLeadingClick,
+            enabled = enabled,
             shape = CircleShape,
             color = pillColor,
             border = BorderStroke(0.5.dp, AppTheme.colors.hairline),
@@ -434,6 +459,7 @@ private fun BillSplitCreateHeader(
         if (isSecondStep) {
             Surface(
                 onClick = onCloseClick,
+                enabled = enabled,
                 shape = CircleShape,
                 color = pillColor,
                 border = BorderStroke(0.5.dp, AppTheme.colors.hairline),

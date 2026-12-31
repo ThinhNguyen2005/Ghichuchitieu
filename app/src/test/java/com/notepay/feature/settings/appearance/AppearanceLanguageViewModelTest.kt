@@ -33,6 +33,7 @@ class AppearanceLanguageViewModelTest {
         val imagePathFlow = MutableStateFlow<String?>(null)
         val blurFlow = MutableStateFlow(false)
         val tipsDismissedFlow = MutableStateFlow(true)
+        val seasonalThemesFlow = MutableStateFlow(true)
 
         val dataStore = mockk<AppSettingsDataStore>(relaxed = true) {
             every { themeMode } returns themeModeFlow
@@ -44,10 +45,12 @@ class AppearanceLanguageViewModelTest {
             every { homeBackgroundImagePath } returns imagePathFlow
             every { homeBackgroundBlurEnabled } returns blurFlow
             every { homeSmartTipsDismissed } returns tipsDismissedFlow
+            every { seasonalThemesEnabled } returns seasonalThemesFlow
 
             coEvery { setThemeColor(any()) } coAnswers { themeColorFlow.value = firstArg() }
             coEvery { setHomeBackgroundPreset(any()) } coAnswers { presetFlow.value = firstArg() }
             coEvery { setHomeSmartTipsDismissed(any()) } coAnswers { tipsDismissedFlow.value = firstArg() }
+            coEvery { setSeasonalThemesEnabled(any()) } coAnswers { seasonalThemesFlow.value = firstArg() }
         }
         val context = mockk<Context>(relaxed = true)
         val vm = AppearanceLanguageViewModel(dataStore, context)
@@ -63,11 +66,15 @@ class AppearanceLanguageViewModelTest {
             vm.setSmartInsightsEnabled(true)
             assertThat(awaitItem().isSmartTipsDismissed).isFalse()
 
+            vm.setSeasonalThemesEnabled(false)
+            assertThat(awaitItem().seasonalThemesEnabled).isFalse()
+
             cancelAndIgnoreRemainingEvents()
         }
 
         coVerify(exactly = 1) { dataStore.setThemeColor("emerald") }
         coVerify(exactly = 1) { dataStore.setHomeBackgroundPreset("ocean_mist") }
         coVerify(exactly = 1) { dataStore.setHomeSmartTipsDismissed(false) }
+        coVerify(exactly = 1) { dataStore.setSeasonalThemesEnabled(false) }
     }
 }

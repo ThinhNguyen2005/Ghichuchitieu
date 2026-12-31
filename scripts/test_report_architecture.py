@@ -127,6 +127,80 @@ class Helper(val dao: TransactionDao)
             ("ComposeDaoReference", 3, "com.notepay.data.local.dao.TransactionDao"),
         ])
 
+    def test_domain_generated_android_resources_are_explicit_dependency(self):
+        source = """package com.notepay.domain.model
+import com.notepay.R
+import com.notepay.Rate
+val label = com.notepay.R.string.app_name
+"""
+        self.assertEqual(list(findings_for(source)), [
+            ("DomainUiDependency", 2, "com.notepay.R"),
+            ("DomainUiDependency", 4, "com.notepay.R.string.app_name"),
+        ])
+
+    def test_compose_room_factory_and_local_database_wildcard_use(self):
+        source = """package com.notepay.feature.home
+import androidx.compose.runtime.Composable
+import androidx.room.Room as DbFactory
+import com.notepay.data.local.*
+@Composable fun Screen(db: NotePayDatabase) = Unit
+"""
+        self.assertEqual(list(findings_for(source)), [
+            ("ComposeDaoReference", 3, "androidx.room.Room"),
+            ("ComposeDaoReference", 5, "com.notepay.data.local.NotePayDatabase"),
+        ])
+
+    def test_compose_local_wildcard_without_database_is_not_reported(self):
+        source = """package com.notepay.feature.home
+import androidx.compose.runtime.Composable
+import com.notepay.data.local.*
+@Composable fun Screen(storage: HomeBackgroundStorage) = Unit
+"""
+        self.assertEqual(list(findings_for(source)), [])
+
+    def test_verified_git_inventory_rejects_dirty_missing_extra_and_wrong_revision(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "app/src/main/kotlin/Model.kt"
+            source.parent.mkdir(parents=True)
+            source.write_text("package com.notepay.domain.model\n", encoding="utf-8")
+            def git(*args):
+                return subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True).stdout
+            git("init", "--quiet")
+            git("add", ".")
+            git("-c", "user.name=Synthetic Fixture", "-c", "user.email=fixture@example.invalid",
+                "-c", "commit.gpgsign=false", "commit", "--quiet", "--no-verify", "-m", "fixture")
+            revision = git("rev-parse", "HEAD").decode("ascii").strip()
+            report = scan(root, {}, verified_revision=revision)
+            self.assertEqual(report["source_files"], 1)
+            self.assertEqual(report["source_integrity"], "git-blob-verified")
+            config = root / "config/architecture/exceptions.json"
+            config.parent.mkdir(parents=True)
+            config.write_text("[]", encoding="utf-8")
+            report_file = root / "report.json"
+            subprocess.run(
+                [sys.executable, str(Path(__file__).with_name("report_architecture.py")),
+                 "--root", str(root), "--source-revision", revision, "--verify-source-tree",
+                 "--json-out", str(report_file)],
+                text=True, capture_output=True, check=True,
+            )
+            self.assertEqual(json.loads(report_file.read_text())["source_integrity"], "git-blob-verified")
+            with self.assertRaises(ValueError):
+                scan(root, {}, verified_revision="0" * 40)
+            original = source.read_bytes()
+            source.write_bytes(original + b"// changed after checkout\n")
+            with self.assertRaisesRegex(ValueError, "blob differs"):
+                scan(root, {}, verified_revision=revision)
+            source.write_bytes(original)
+            extra = source.with_name("Extra.kt")
+            extra.write_bytes(original)
+            with self.assertRaisesRegex(ValueError, "inventory differs"):
+                scan(root, {}, verified_revision=revision)
+            extra.unlink()
+            source.unlink()
+            with self.assertRaises(ValueError):
+                scan(root, {}, verified_revision=revision)
+
     def test_reject_wildcard_exception_and_invalid_path(self):
         with tempfile.TemporaryDirectory() as tmp:
             config = Path(tmp) / "exceptions.json"
@@ -185,6 +259,7 @@ class Helper(val dao: TransactionDao)
             self.assertIn("Home.kt:3: CrossFeatureReference [candidate]", result.stdout)
             self.assertEqual(json.loads(report_file.read_text())["mode"], "report-only")
             self.assertEqual(json.loads(report_file.read_text())["source_revision"], "0" * 40)
+            self.assertEqual(json.loads(report_file.read_text())["source_integrity"], "working-tree-unverified")
 
 
 if __name__ == "__main__":
