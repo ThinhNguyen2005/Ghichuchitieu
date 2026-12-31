@@ -75,7 +75,8 @@ jobs:
           trap 'rm -f "$temporary"' EXIT
           # Both are official Maven Central hostnames. Never use a mismatched response.
           for host in repo.maven.apache.org repo1.maven.org; do
-            if curl --fail --silent --show-error --proto '=https' --retry 2 --retry-max-time 90 \
+            if curl --fail --silent --show-error --proto '=https' --proto-redir '=https' \
+                --location --max-redirs 3 --retry 2 --retry-max-time 90 \
                 --connect-timeout 15 --max-time 90 --output "$temporary" \
                 --write-out "%{http_code} · %{size_download} bytes · $host\n" \
                 "https://$host/maven2/$coordinate/$filename"; then
