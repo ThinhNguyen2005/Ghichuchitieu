@@ -2,7 +2,7 @@ import importlib.util
 from pathlib import Path
 import tempfile
 import unittest
-from zipfile import ZipFile
+from zipfile import ZipFile, ZipInfo
 
 spec = importlib.util.spec_from_file_location("pilot", Path(__file__).with_name("notepay-gradle-cache.py"))
 pilot = importlib.util.module_from_spec(spec)
@@ -32,6 +32,24 @@ class HarnessControls(unittest.TestCase):
                 with ZipFile(path, "w") as output:
                     output.writestr("META-INF/runtime.properties", str(i))
             self.assertNotEqual(pilot.payload_digest(paths[0]), pilot.payload_digest(paths[1]))
+
+    def test_entry_diagnostics_separate_packaging_from_real_content(self):
+        with tempfile.TemporaryDirectory() as root:
+            first, second = Path(root) / "one.apk", Path(root) / "two.apk"
+            for path, year, data in [(first, 2020, "old"), (second, 2021, "new")]:
+                with ZipFile(path, "w") as archive:
+                    archive.writestr(ZipInfo("resources.arsc", (year, 1, 1, 0, 0, 0)), "same")
+                    archive.writestr("classes.dex", data)
+                    archive.writestr("META-INF/CERT.RSA", str(year))
+            a, old = pilot.apk_inventory(first)
+            b, new = pilot.apk_inventory(second)
+            difference = pilot.entry_difference(old, new)
+            self.assertNotEqual(a, b)
+            self.assertEqual(difference["changed_content_count"], 1)
+            self.assertEqual(difference["packaging_only_count"], 1)
+            self.assertEqual(difference["content_differences"][0]["entry"], "classes.dex")
+            self.assertNotIn("META-INF/CERT.RSA", old)
+            self.assertEqual(difference["content_differences"][0]["expected"]["size"], 3)
 
     def test_collects_task_outcomes_only_when_tasks_report_them(self):
         log = "> Task :app:compileFullDebugKotlin\n> Task :app:kspFullDebugKotlin FROM-CACHE\n> Task :app:test UP-TO-DATE\n"

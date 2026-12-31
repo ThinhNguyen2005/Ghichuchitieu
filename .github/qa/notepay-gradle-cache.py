@@ -62,19 +62,68 @@ def phase_seconds(html, phase):
     return int(hours or 0) * 3600 + int(minutes or 0) * 60 + float(seconds)
 
 
-def payload_digest(apk):
-    """Normalized ZIP payload; verify the APK signature independently."""
+def apk_inventory(apk):
+    """Normalize only ZIP packaging metadata and specified signature entries."""
     combined = hashlib.sha256()
+    entries = {}
     with ZipFile(apk) as archive:
-        names = [
-            item.filename for item in archive.infolist()
-            if not item.is_dir() and not SIGNATURE_METADATA.fullmatch(item.filename)
-        ]
-        if len(names) != len(set(names)):
-            raise ValueError("APK contains duplicate entries")
-        for name in sorted(names):
-            combined.update(name.encode("utf-8") + b"\0" + hashlib.sha256(archive.read(name)).digest())
-    return combined.hexdigest()
+        for item in archive.infolist():
+            name = item.filename
+            if item.is_dir() or SIGNATURE_METADATA.fullmatch(name):
+                continue
+            if name in entries:
+                raise ValueError("APK contains duplicate entries")
+            entries[name] = {
+                "sha256": hashlib.sha256(archive.read(item)).hexdigest(),
+                "size": item.file_size,
+                "compressed_size": item.compress_size,
+                "compression": item.compress_type,
+                "crc32": f"{item.CRC:08x}",
+                "timestamp": item.date_time,
+            }
+    for name, entry in sorted(entries.items()):
+        combined.update(name.encode("utf-8") + b"\0" + bytes.fromhex(entry["sha256"]))
+    return combined.hexdigest(), entries
+
+
+def payload_digest(apk):
+    return apk_inventory(apk)[0]
+
+
+def entry_difference(expected, actual):
+    names = sorted(expected.keys() | actual.keys())
+    differences = []
+    packaging_only = []
+    for name in names:
+        left, right = expected.get(name), actual.get(name)
+        if left is None or right is None or left["sha256"] != right["sha256"]:
+            differences.append({"entry": name, "expected": left, "actual": right})
+        elif left != right:
+            packaging_only.append({"entry": name, "expected": left, "actual": right})
+    return {"changed_content_count": len(differences), "packaging_only_count": len(packaging_only),
+            "content_differences": differences[:100], "truncated": len(differences) > 100,
+            "packaging_differences": packaging_only[:20],
+            "packaging_truncated": len(packaging_only) > 20}
+
+
+def file_manifest(root, paths):
+    digest = hashlib.sha256()
+    for path in sorted(paths):
+        digest.update(str(path.relative_to(root)).encode("utf-8") + b"\0" +
+                      hashlib.sha256(path.read_bytes()).digest())
+    return {"count": len(paths), "sha256": digest.hexdigest()}
+
+
+def class_manifest(build, variant):
+    # AGP built-in Kotlin and Java/KSP can use different intermediate directories.
+    # Report only actual class files attributable to this variant; zero is "unobserved".
+    files = [p for p in build.rglob("*.class")
+             if any(variant.lower() in part.lower() for part in p.relative_to(build).parts[:-1])]
+    hashes = {str(p.relative_to(build)): hashlib.sha256(p.read_bytes()).hexdigest() for p in files}
+    digest = hashlib.sha256()
+    for name, value in sorted(hashes.items()):
+        digest.update(name.encode("utf-8") + b"\0" + bytes.fromhex(value))
+    return {"count": len(files), "sha256": digest.hexdigest() if files else None}, hashes
 
 
 def process_rss():
@@ -83,7 +132,8 @@ def process_rss():
     listing = subprocess.check_output(
         ["ps", "-u", str(os.getuid()), "-o", "comm=,rss="], text=True,
     )
-    return sum(int(rss) for cmd, rss in map(str.split, listing.splitlines()) if cmd in {"java", "aapt2"})
+    return sum(int(rss) for cmd, rss in (line.rsplit(maxsplit=1) for line in listing.splitlines())
+               if cmd.strip() in {"java", "aapt2"})
 
 
 def sdk_tool(sdk, name):
@@ -104,6 +154,10 @@ class Bench:
         self.rows = []
         self.errors = []
         self.reference = {}
+        self.reference_inputs = {}
+        self.reference_classes = {}
+        self.payloads = {}
+        self.class_payloads = {}
         self.cert = None
         self.logs = 0
         archive = root / "source.tar"
@@ -113,6 +167,12 @@ class Bench:
             subprocess.run(["git", "archive", "HEAD"], stdout=handle, cwd=checkout, check=True)
         subprocess.run(["tar", "-xf", archive, "-C", self.repo], check=True)
         archive.unlink()
+        self.input_files = [
+            p for p in self.repo.rglob("*") if p.is_file() and
+            (p.relative_to(self.repo).as_posix().startswith(("app/src/", "config/", "gradle/"))
+             or p.relative_to(self.repo).as_posix() in ("app/build.gradle.kts", "build.gradle.kts",
+                                                        "settings.gradle.kts", "gradle.properties"))
+        ]
         for file in ("local.properties", "app/signing.properties", "app/google-services.json"):
             if (self.repo / file).exists():
                 raise ValueError(f"Unexpected production/local input: {file}")
@@ -223,25 +283,48 @@ class Bench:
         ).strip()
         if re.fullmatch(r"[a-f0-9]{64}", signature) is None:
             raise ValueError(f"{variant} APK has no verifiable debug certificate")
-        record["apk_payload_sha256"] = payload_digest(apk)
+        payload, entries = apk_inventory(apk)
+        self.payloads[payload] = entries
+        record["apk_payload_sha256"] = payload
+        with apk.open("rb") as binary:
+            record["apk_file_sha256"] = hashlib.file_digest(binary, "sha256").hexdigest()
+        record["apk_size_bytes"] = apk.stat().st_size
+        record["source_inputs"] = file_manifest(self.repo, self.input_files)
+        class_summary, class_entries = class_manifest(self.repo / "app/build", variant)
+        record["class_outputs"] = class_summary
+        if class_summary["sha256"] is not None:
+            self.class_payloads[class_summary["sha256"]] = class_entries
         record["debug_cert_sha256"] = signature
+        record["room_schemas"] = {}
         if self.cert is None:
             self.cert = record["debug_cert_sha256"]
         if scenario != "signing" and self.cert != record["debug_cert_sha256"]:
             raise ValueError(f"Debug signing certificate unexpectedly changed for {scenario}")
-        if scenario == "room":
-            with ZipFile(apk) as archive:
-                name = "assets/" + str(self.room_schema.relative_to(self.repo / "app/schemas"))
-                schema = json.loads(archive.read(name))
+        with ZipFile(apk) as archive:
+            version = self.old_room_version + (1 if scenario == "room" else 0)
+            schema_file = self.repo / SCHEMAS / f"{version}.json"
+            name = "assets/" + str(schema_file.relative_to(self.repo / "app/schemas"))
+            if name not in archive.namelist():
+                raise ValueError(f"Missing packaged Room schema version {version}")
+            schema_bytes = archive.read(name)
+            schema = json.loads(schema_bytes)
             fields = [field["columnName"] for entity in schema["database"]["entities"]
                       if entity["tableName"] == "transactions" for field in entity["fields"]]
-            if "cache_bench_marker" not in fields or record["ksp"] != "EXECUTED":
-                raise ValueError("Room schema did not regenerate through KSP and reach the APK")
-        elif scenario in ("clean", "warm", "no-op", "compose", "signing"):
-            with ZipFile(apk) as archive:
-                if any(name.endswith("/" + self.room_schema.name) and name.startswith("assets/com.notepay.data.local.NotePayDatabase/")
-                       for name in archive.namelist()):
-                    raise ValueError("APK contains the disposable Room fixture after reverting")
+            apk_sha = hashlib.sha256(schema_bytes).hexdigest()
+            local_sha = hashlib.sha256(schema_file.read_bytes()).hexdigest()
+            record["room_schemas"] = {"version": version, "asset_sha256": apk_sha,
+                                      "export_sha256": local_sha,
+                                      "identity_hash": schema["database"]["identityHash"],
+                                      "has_benchmark_column": "cache_bench_marker" in fields}
+            if apk_sha != local_sha:
+                raise ValueError("Packaged Room schema differs from the actual exported schema")
+            if scenario == "room":
+                if "cache_bench_marker" not in fields or record["ksp"] != "EXECUTED":
+                    raise ValueError("Room schema did not regenerate through KSP and reach the APK")
+            elif any(entry.endswith("/" + self.room_schema.name)
+                     and entry.startswith("assets/com.notepay.data.local.NotePayDatabase/")
+                     for entry in archive.namelist()):
+                raise ValueError("APK contains the disposable Room fixture after reverting")
         return record
 
     def clean(self):
@@ -253,15 +336,42 @@ class Bench:
 
     def compare(self, record):
         scenario = record["scenario"]
-        key = ("base" if scenario in ("clean", "warm", "no-op", "signing") else scenario)
+        key = scenario if scenario in ("compose", "room") else "base"
         digest = record["apk_payload_sha256"]
-        if scenario == "clean" or scenario in ("compose", "room"):
-            if record["mode"] == "off":
-                self.reference.setdefault(key, digest)
-        if self.reference.get(key) != digest:
+        if scenario in ("clean", "compose", "room") and record["mode"] == "off":
+            self.reference.setdefault(key, digest)
+            self.reference_inputs.setdefault(key, record["source_inputs"])
+            self.reference_classes.setdefault(key, record["class_outputs"])
+        reference = self.reference.get(key)
+        record["reference_payload_sha256"] = reference
+        reference_classes = self.reference_classes.get(key, {}).get("sha256")
+        actual_classes = record["class_outputs"]["sha256"]
+        if reference_classes and actual_classes:
+            record["matches_uncached_classes"] = reference_classes == actual_classes
+            if reference_classes != actual_classes:
+                old = self.class_payloads[reference_classes]
+                new = self.class_payloads[actual_classes]
+                changed = [dict(path=name, expected=old.get(name), actual=new.get(name))
+                           for name in sorted(old.keys() | new.keys()) if old.get(name) != new.get(name)]
+                record["class_diff"] = {"count": len(changed), "entries": changed[:50],
+                                         "truncated": len(changed) > 50}
+        else:
+            record["matches_uncached_classes"] = None
+        record["matches_uncached_payload"] = reference == digest
+        record["matches_uncached_source"] = (
+            record["source_inputs"] == self.reference_inputs.get(key)
+        )
+        if scenario != "signing" and not record["matches_uncached_source"]:
+            self.errors.append(f"{record['mode']}/{scenario}: actual source inputs differ from uncached {key}")
+        if reference != digest:
             self.errors.append(f"{record['flavor']}/{record['mode']}/{scenario}: "
                                f"APK payload differs from uncached {key} reference")
-        record["matches_uncached_payload"] = self.reference.get(key) == digest
+            if reference in self.payloads:
+                details = entry_difference(self.payloads[reference], self.payloads[digest])
+                record["payload_diff"] = details
+                print(f"APK content mismatch {record['mode']}/{scenario}: "
+                      f"{details['changed_content_count']} entries; "
+                      f"first names: {[item['entry'] for item in details['content_differences'][:10]]}", flush=True)
 
     def prime(self):
         versions = [int(path.stem) for path in (self.repo / SCHEMAS).glob("*.json")]
@@ -298,8 +408,7 @@ class Bench:
             if compose["kotlin"] != "EXECUTED" or (MODES[mode][0] and not compose["configuration_reused"]):
                 self.errors.append(f"{mode}/#{rep}: Compose edit did not recompile without changing task graph")
         restored = self.run(mode, "restore-compose", rep)
-        if restored["apk_payload_sha256"] != self.reference.get("base"):
-            self.errors.append(f"{mode}/#{rep}: reverting Compose did not restore the original APK")
+        self.compare(restored)
 
         last = '    @ColumnInfo(name = "deleted_at_epoch_ms") val deletedAtEpochMs: Long? = null,'
         marker = '\n    @ColumnInfo(name = "cache_bench_marker", defaultValue = "0") val cacheBenchMarker: Long = 0L,'
@@ -313,6 +422,8 @@ class Bench:
                     self.errors.append(f"{mode}/#{rep}: Room source edit unexpectedly invalidated configuration")
         finally:
             self.room_schema.unlink(missing_ok=True)
+        restored_room = self.run(mode, "restore-room", rep)
+        self.compare(restored_room)
         if self.reference.get("compose") == self.reference.get("base") or self.reference.get("room") == self.reference.get("base"):
             self.errors.append("Uncached APK fixtures did not change payload")
 
@@ -322,8 +433,8 @@ class Bench:
         reused = self.run("config", "config-smoke-no-op", 0)
         if not cold["configuration_stored"] or not reused["configuration_reused"]:
             self.errors.append("Strict Configuration Cache smoke did not store and reuse the graph")
-        if cold["apk_payload_sha256"] != self.reference.get("base") or reused["apk_payload_sha256"] != self.reference.get("base"):
-            self.errors.append("Strict Configuration Cache smoke emitted an unexpected APK")
+        self.compare(cold)
+        self.compare(reused)
 
     def probe(self, mode):
         self.clean()
@@ -333,8 +444,8 @@ class Bench:
         reverted = self.run(mode, "flavor-return", 0)
         if switched["configuration_reused"] or (MODES[mode][0] and not reverted["configuration_reused"]):
             self.errors.append(f"{mode}: unexpected configuration reuse switching {self.flavor} → {other} → {self.flavor}")
-        if before["apk_payload_sha256"] != reverted["apk_payload_sha256"]:
-            self.errors.append(f"{mode}: switching flavor changed the original APK")
+        self.compare(before)
+        self.compare(reverted)
         keystore = self.repo / "app/cache-bench-debug.p12"
         debug = '    signingConfigs {\n'
         alternate = debug + '''        getByName("debug") {
@@ -358,8 +469,7 @@ class Bench:
             if signed["debug_cert_sha256"] != alt_cert or alt_cert == self.cert or signed["configuration_reused"]:
                 self.errors.append(f"{mode}: signing configuration change reused stale state or produced incorrect certificate")
             returned = self.run(mode, "signing-return", 0)
-            if returned["apk_payload_sha256"] != before["apk_payload_sha256"]:
-                self.errors.append(f"{mode}: reverting signing did not restore the original APK")
+            self.compare(returned)
         finally:
             keystore.unlink(missing_ok=True)
 
