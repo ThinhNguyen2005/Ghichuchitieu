@@ -1,5 +1,6 @@
 package com.notepay.feature.home
 
+import androidx.activity.compose.ReportDrawnWhen
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -63,6 +64,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.notepay.BuildConfig
 import com.notepay.R
 import com.notepay.core.designsystem.adaptive.LocalContentGutter
 import com.notepay.core.designsystem.adaptive.LocalWindowLayout
@@ -185,6 +187,10 @@ fun HomeScreen(
             label = "homeContentState",
             modifier = Modifier.fillMaxSize(),
         ) { targetState ->
+            if (BuildConfig.BUILD_TYPE == "benchmark" && targetState != HomeContentState.LOADING) {
+                // The actual content branch has been composed; report the next draw, not a timer.
+                ReportDrawnWhen { !state.isLoading }
+            }
             when (targetState) {
                 HomeContentState.LOADING -> {
                     Box(Modifier.fillMaxSize(), Alignment.Center) {
