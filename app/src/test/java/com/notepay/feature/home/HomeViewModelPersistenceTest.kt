@@ -146,7 +146,9 @@ class HomeViewModelPersistenceTest {
             cancelAndIgnoreRemainingEvents()
         }
 
-        coVerify(exactly = 1) { addTransactionUseCase(match { it.id == 0L && it.note == "Ca phe" }) }
+        coVerify(exactly = 1) { deleteTransactionUseCase(42L) }
+        coVerify(exactly = 1) { addTransactionUseCase(tx.copy(id = 0L)) }
+        coVerify(exactly = 1) { addTransactionUseCase(any()) }
     }
 
     @Test

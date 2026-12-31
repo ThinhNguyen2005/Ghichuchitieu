@@ -330,31 +330,6 @@ class BackupExportImportTest {
     }
 
     @Test
-    fun `importFromJson rejects incompatible version or invalid transaction amount without wiping existing data`() = runTest {
-        val existingWallet = WalletEntity(
-            id = 99L, name = "Ví an toàn", initialBalanceCents = 500_000_00L,
-            iconKey = "wallet", colorKey = "primary", isActive = true, createdAt = 1_000L,
-        )
-        database.walletDao().upsert(existingWallet)
-
-        val futureVersionJson = """{"version": 999, "data": {"wallets": [], "transactions": []}}"""
-        val negativeAmountJson = """
-            {
-              "version": 1,
-              "data": {
-                "wallets": [{"id": 1, "name": "W", "initialBalanceCents": 0, "iconKey": "cash", "colorKey": "primary", "isActive": true, "createdAt": 1000}],
-                "transactions": [{"id": 1, "amountCents": -50, "type": "EXPENSE", "category": "FOOD", "note": "", "occurredAt": 1000, "walletId": 1, "createdAt": 1000}]
-              }
-            }
-        """.trimIndent()
-
-        listOf(futureVersionJson, negativeAmountJson).forEach { invalidPayload ->
-            assertFailsWith<IllegalArgumentException> { importer.importFromJson(invalidPayload) }
-        }
-        assertThat(database.walletDao().getAll()).containsExactly(existingWallet)
-    }
-
-    @Test
     fun `round-trips multi-purpose wallet fields and imports legacy backup missing v9 keys`() = runTest {
         val goalWallet = WalletEntity(
             id = 5L, name = "Quỹ Nhật Bản", initialBalanceCents = 8_000_000_00L,

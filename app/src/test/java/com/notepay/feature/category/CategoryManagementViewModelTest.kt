@@ -76,7 +76,9 @@ class CategoryManagementViewModelTest {
             assertThat(ok.message).isEqualTo("Created")
             cancelAndIgnoreRemainingEvents()
         }
+        coVerify(exactly = 0) { repo.addCustomCategory(match { it.displayName.equals("tra sua", ignoreCase = true) }) }
         coVerify(exactly = 1) { repo.addCustomCategory(match { it.displayName == "Ca phe" }) }
+        coVerify(exactly = 1) { repo.addCustomCategory(any()) }
         collector.cancel()
     }
 
