@@ -74,9 +74,12 @@ assert.equal(rows[0].amount_minor, payload.amount_minor);
 assert.equal(rows[0].created_by, editor.id);
 console.log('PASS real Auth + idempotent PostgREST replay');
 
-await request('/rest/v1/shared_wallet_members?wallet_id=eq.'+wallet.id+'&user_id=eq.'+editor.id, {
-    token:owner.token, method:'DELETE', expected:204,
+const removed = await request('/rest/v1/shared_wallet_members?wallet_id=eq.'+wallet.id+'&user_id=eq.'+editor.id, {
+    token:owner.token, method:'DELETE', prefer:'return=representation', expected:200,
 });
+assert.equal(removed.length, 1);
+assert.equal(removed[0].user_id, editor.id);
+assert.equal(removed[0].wallet_id, wallet.id);
 assert.deepEqual(await request(list, {token:editor.token}), []);
 // Same outstanding operation and a brand new one must be rejected after membership removal.
 for (const attempt of [{...payload,note:'must not change'}, {...payload,operation_id:randomUUID()}]) {
