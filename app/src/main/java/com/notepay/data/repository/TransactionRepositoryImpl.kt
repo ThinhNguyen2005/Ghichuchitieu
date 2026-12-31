@@ -1,6 +1,7 @@
 package com.notepay.data.repository
 
 import com.notepay.data.local.dao.TransactionDao
+import com.notepay.data.local.entity.TransactionEntity
 import com.notepay.data.local.NotePayDatabase
 import com.notepay.data.mapper.TransactionMapper
 import com.notepay.di.IoDispatcher
@@ -128,10 +129,8 @@ class TransactionRepositoryImpl @Inject constructor(
                 require(existing?.isInternalTransfer != true && existing?.transferGroupId == null) {
                     "Cannot edit an internal transfer"
                 }
-                if (existing != null && database.billSplitDao().hasReconciliationForTransaction(existing.id) &&
-                    (existing.amountCents != transaction.amount.amountInCents ||
-                        existing.type != transaction.type.name || existing.walletId != transaction.walletId ||
-                        existing.deletedAtEpochMs != transaction.deletedAtEpochMs)
+                if (existing != null && changesReconciliationIdentity(existing, transaction) &&
+                    database.billSplitDao().hasReconciliationForTransaction(existing.id)
                 ) {
                     throw ReconciledTransactionException()
                 }
@@ -251,6 +250,15 @@ class TransactionRepositoryImpl @Inject constructor(
             }
         }
         notifyWidgetsSafely()
+    }
+
+    private fun changesReconciliationIdentity(existing: TransactionEntity, transaction: Transaction): Boolean {
+        val economicChange = existing.amountCents != transaction.amount.amountInCents ||
+            existing.type != transaction.type.name || existing.walletId != transaction.walletId
+        val lifecycleChange = existing.deletedAtEpochMs != transaction.deletedAtEpochMs ||
+            existing.remoteId != transaction.remoteId || existing.syncStatus != transaction.syncStatus.name
+        val operationChange = existing.operationId != transaction.operationId
+        return economicChange || lifecycleChange || operationChange
     }
 
     private suspend fun isCrossCurrencyTransfer(

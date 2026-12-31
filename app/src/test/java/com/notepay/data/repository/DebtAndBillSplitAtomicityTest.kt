@@ -489,6 +489,86 @@ class DebtAndBillSplitAtomicityTest {
     }
 
     @Test
+    fun debtPaymentAndDebtDeletionRollBackWhenIncomeReconciled() = runTest {
+        seedWallet(id = 1L, isShared = false)
+        val debtId = debtRepository.upsertDebt(sampleDebt(walletId = 1L, amountCents = 100_000_00L))
+        val debt = sampleDebt(id = debtId, walletId = 1L, amountCents = 100_000_00L)
+        val paymentId = recordDebtPaymentUseCase(
+            debt, samplePayment(debtId = debtId, walletId = 1L, amountCents = 100_000_00L),
+            syncWithWallet = true,
+        ).getOrThrow()
+        val incomeId = requireNotNull(database.debtDao().getPaymentById(paymentId)?.transactionId)
+        val expenseId = addTransactionUseCase(sampleTransaction(1L, TransactionType.EXPENSE)).getOrThrow()
+        seedSplit(1L, expenseId, false, null)
+        seedSplit(2L, expenseId, false, null)
+        val outcome = settleBillSplitsUseCase.settleWithReconciliation(
+            listOf(1L, 2L), incomeId, Instant.fromEpochMilliseconds(30_000L),
+        ).getOrThrow()
+        assertThat(outcome).isEqualTo(com.notepay.domain.model.BillSplitSettlementResult.Settled(2, true))
+        assertFailsWith<ReconciledTransactionException> { debtRepository.deletePayment(paymentId) }
+        assertFailsWith<ReconciledTransactionException> { debtRepository.deleteDebt(debtId) }
+        assertThat(database.debtDao().getPaymentById(paymentId)?.transactionId).isEqualTo(incomeId)
+        assertThat(database.debtDao().getById(debtId)?.isSettled).isTrue()
+        assertThat(database.transactionDao().getById(incomeId)).isNotNull()
+        assertThat(database.billSplitDao().countByReconciliationTxId(incomeId)).isEqualTo(2)
+    }
+
+    @Test
+    fun deletingBorrowRepaymentCannotCascadeReconciledParentSplits() = runTest {
+        seedWallet(1L, false)
+        val draftDebt = sampleDebt(walletId = 1L, amountCents = 100_000_00L).copy(type = DebtType.BORROW)
+        val debtId = debtRepository.upsertDebt(draftDebt)
+        val paymentId = recordDebtPaymentUseCase(
+            draftDebt.copy(id = debtId), samplePayment(debtId = debtId, walletId = 1L, amountCents = 100_000_00L),
+            syncWithWallet = true,
+        ).getOrThrow()
+        val expenseId = requireNotNull(database.debtDao().getPaymentById(paymentId)?.transactionId)
+        val incomeId = addTransactionUseCase(sampleTransaction(1L, TransactionType.INCOME)).getOrThrow()
+        val otherExpenseId = addTransactionUseCase(sampleTransaction(1L, TransactionType.EXPENSE)).getOrThrow()
+        seedSplit(1L, expenseId, false, null)
+        seedSplit(2L, expenseId, false, null)
+        seedSplit(3L, otherExpenseId, false, null)
+        seedSplit(4L, otherExpenseId, false, null)
+        val paidAt = Instant.fromEpochMilliseconds(30_000L)
+        assertThat(settleBillSplitsUseCase.settleWithReconciliation(listOf(1L, 2L), incomeId, paidAt).getOrThrow())
+            .isEqualTo(com.notepay.domain.model.BillSplitSettlementResult.Settled(2, true))
+        assertFailsWith<ReconciledTransactionException> { debtRepository.deletePayment(paymentId) }
+        assertFailsWith<ReconciledTransactionException> { debtRepository.deleteDebt(debtId) }
+        assertThat(database.debtDao().getPaymentById(paymentId)?.transactionId).isEqualTo(expenseId)
+        assertThat(database.transactionDao().getById(expenseId)).isNotNull()
+        assertThat(database.billSplitDao().countByReconciliationTxId(incomeId)).isEqualTo(2)
+        assertThat(settleBillSplitsUseCase.settleWithReconciliation(listOf(3L, 4L), incomeId, paidAt).getOrThrow())
+            .isEqualTo(com.notepay.domain.model.BillSplitSettlementResult.IncomeAlreadyUsed)
+    }
+
+    @Test
+    fun reconciliationRejectsSharedAndPreviouslyRemoteWalletsButManualStillWorks() = runTest {
+        seedWallet(1L, false)
+        seedWallet(2L, true, "shared-2", SharedWalletRole.OWNER)
+        seedWallet(3L, false, "demoted-3")
+        val localExpense = addTransactionUseCase(sampleTransaction(1L, TransactionType.EXPENSE)).getOrThrow()
+        val localIncome = addTransactionUseCase(sampleTransaction(1L, TransactionType.INCOME)).getOrThrow()
+        val sharedExpense = addTransactionUseCase(sampleTransaction(2L, TransactionType.EXPENSE)).getOrThrow()
+        val sharedIncome = addTransactionUseCase(sampleTransaction(2L, TransactionType.INCOME)).getOrThrow()
+        val demotedIncome = addTransactionUseCase(sampleTransaction(3L, TransactionType.INCOME)).getOrThrow()
+        seedSplit(1L, localExpense, false, null)
+        seedSplit(2L, localExpense, false, null)
+        seedSplit(3L, sharedExpense, false, null)
+        seedSplit(4L, sharedExpense, false, null)
+        val paidAt = Instant.fromEpochMilliseconds(30_000L)
+        for ((ids, incomeId) in listOf(
+            listOf(1L, 2L) to sharedIncome, listOf(1L, 2L) to demotedIncome, listOf(3L, 4L) to localIncome,
+        )) {
+            val result = settleBillSplitsUseCase.settleWithReconciliation(ids, incomeId, paidAt).getOrThrow()
+            assertThat(result).isEqualTo(com.notepay.domain.model.BillSplitSettlementResult.SharedWalletUnsupported)
+            assertThat(database.billSplitDao().getById(ids.first())?.isPaid).isFalse()
+        }
+        val manual = settleBillSplitsUseCase.settleWithReconciliation(listOf(3L, 4L), null, paidAt).getOrThrow()
+        assertThat(manual).isEqualTo(com.notepay.domain.model.BillSplitSettlementResult.Settled(2, false))
+        assertThat(database.billSplitDao().getById(3L)?.reconciliationTxId).isNull()
+    }
+
+    @Test
     fun settleSplitsWithReconciliation_reportsPartialForManualAndRejectsPartialForReconciliation() = runTest {
         seedWallet(id = 1L, isShared = false)
         val parentTxId = database.transactionDao().upsert(

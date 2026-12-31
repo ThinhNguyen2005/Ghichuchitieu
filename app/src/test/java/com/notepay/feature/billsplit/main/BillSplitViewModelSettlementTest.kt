@@ -54,6 +54,7 @@ class BillSplitViewModelSettlementTest {
             }
             every { getString(R.string.feedback_bill_split_reconcile_invalid_tx) } returns "invalid_tx"
             every { getString(R.string.feedback_bill_split_reconcile_tx_used) } returns "tx_used"
+            every { getString(R.string.feedback_bill_split_reconcile_shared_unsupported) } returns "shared_unsupported"
             every {
                 getString(R.string.feedback_bill_split_reconcile_amount_mismatch, any<String>(), any<String>())
             } returns "amount_mismatch"
@@ -147,6 +148,7 @@ class BillSplitViewModelSettlementTest {
             BillSplitSettlementResult.NothingSettled to UiFeedback("nothing_settled", type = FeedbackType.Info),
             BillSplitSettlementResult.InvalidIncomeTransaction to UiFeedback("invalid_tx", type = FeedbackType.Error),
             BillSplitSettlementResult.IncomeAlreadyUsed to UiFeedback("tx_used", type = FeedbackType.Error),
+            BillSplitSettlementResult.SharedWalletUnsupported to UiFeedback("shared_unsupported", type = FeedbackType.Error),
             BillSplitSettlementResult.AmountMismatch(100_000_00L, 50_000_00L) to
                 UiFeedback("amount_mismatch", type = FeedbackType.Error),
             BillSplitSettlementResult.PartialConflict to UiFeedback("partial_conflict", type = FeedbackType.Warning),

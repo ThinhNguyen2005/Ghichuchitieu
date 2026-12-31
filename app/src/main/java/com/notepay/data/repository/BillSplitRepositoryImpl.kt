@@ -4,6 +4,8 @@ import androidx.room.withTransaction
 import com.notepay.data.local.NotePayDatabase
 import com.notepay.data.local.dao.BillSplitDao
 import com.notepay.data.local.entity.TransactionEntity
+import com.notepay.data.local.entity.WalletEntity
+import com.notepay.domain.model.SyncStatus
 import com.notepay.data.mapper.BillSplitMapper
 import com.notepay.di.IoDispatcher
 import com.notepay.domain.model.BillSplit
@@ -129,11 +131,22 @@ class BillSplitRepositoryImpl @Inject constructor(
             val incomeWallet = database.walletDao().getById(incomeTx.walletId) ?: return@withTransaction (
                 BillSplitSettlementResult.InvalidIncomeTransaction
                 )
+            if (!isLocalReconciliation(incomeTx, incomeWallet)) {
+                return@withTransaction BillSplitSettlementResult.SharedWalletUnsupported
+            }
             for (split in unpaidSplits) {
                 val parentTx = database.transactionDao().getById(split.transactionId)
                 val parentWallet = parentTx?.let { database.walletDao().getById(it.walletId) }
-                if (parentWallet == null || parentWallet.currencyCode != incomeWallet.currencyCode) {
+                if (parentTx == null || parentWallet == null || parentWallet.currencyCode != incomeWallet.currencyCode) {
                     return@withTransaction BillSplitSettlementResult.InvalidIncomeTransaction
+                }
+                if (parentTx.type != TransactionType.EXPENSE.name || parentTx.isInternalTransfer ||
+                    parentTx.transferGroupId != null
+                ) {
+                    return@withTransaction BillSplitSettlementResult.InvalidIncomeTransaction
+                }
+                if (!isLocalReconciliation(parentTx, parentWallet)) {
+                    return@withTransaction BillSplitSettlementResult.SharedWalletUnsupported
                 }
             }
 
@@ -184,10 +197,19 @@ class BillSplitRepositoryImpl @Inject constructor(
         }
     }
 
-    private fun isEligibleReconciliationIncome(tx: TransactionEntity): Boolean =
-        tx.type == TransactionType.INCOME.name &&
-            !tx.isInternalTransfer &&
+    private fun isLocalReconciliation(tx: TransactionEntity, wallet: WalletEntity): Boolean {
+        val localWallet = !wallet.isShared && wallet.remoteId.isNullOrBlank() &&
+            wallet.syncStatus == SyncStatus.LOCAL_ONLY.name
+        val localTransaction = tx.remoteId.isNullOrBlank() && tx.syncStatus == SyncStatus.LOCAL_ONLY.name &&
             tx.deletedAtEpochMs == null
+        return localWallet && localTransaction
+    }
+
+    private fun isEligibleReconciliationIncome(tx: TransactionEntity): Boolean =
+        tx.type == TransactionType.INCOME.name && !isTransfer(tx) && tx.deletedAtEpochMs == null
+
+    private fun isTransfer(tx: TransactionEntity): Boolean =
+        tx.isInternalTransfer || tx.transferGroupId != null
 
     private class SplitAlreadyPaidException : Exception()
     private class ReconciliationRollbackException : Exception()

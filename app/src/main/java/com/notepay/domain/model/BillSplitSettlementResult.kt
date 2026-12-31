@@ -18,6 +18,7 @@ sealed interface BillSplitSettlementResult {
     data object NothingSettled : BillSplitSettlementResult
     data object InvalidIncomeTransaction : BillSplitSettlementResult
     data object IncomeAlreadyUsed : BillSplitSettlementResult
+    data object SharedWalletUnsupported : BillSplitSettlementResult
     data class AmountMismatch(
         val expectedCents: Long,
         val actualCents: Long,

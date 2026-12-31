@@ -282,6 +282,9 @@ class BillSplitViewModel @Inject constructor(
                         type = FeedbackType.Error,
                     ),
                 )
+                BillSplitSettlementResult.SharedWalletUnsupported -> _feedback.emit(
+                    UiFeedback(str(R.string.feedback_bill_split_reconcile_shared_unsupported), type = FeedbackType.Error),
+                )
                 BillSplitSettlementResult.IncomeAlreadyUsed -> _feedback.emit(
                     UiFeedback(
                         str(R.string.feedback_bill_split_reconcile_tx_used),

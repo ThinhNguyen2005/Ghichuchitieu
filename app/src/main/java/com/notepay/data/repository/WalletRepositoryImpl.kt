@@ -41,12 +41,19 @@ class WalletRepositoryImpl @Inject constructor(
 
     override suspend fun upsert(wallet: Wallet): Long = database.withTransaction {
         val existing = dao.getById(wallet.id)
-        if (existing != null && existing.currencyCode != wallet.currencyCode &&
+        if (existing != null && changesReconciliationScope(mapper.toDomain(existing), wallet) &&
             database.billSplitDao().hasReconciliationForWallet(wallet.id)
         ) {
             throw ReconciledTransactionException()
         }
         dao.upsert(mapper.toEntity(wallet))
+    }
+
+    private fun changesReconciliationScope(existing: Wallet, incoming: Wallet): Boolean {
+        val currencyChanged = existing.currencyCode != incoming.currencyCode
+        val cloudChanged = existing.isShared != incoming.isShared || existing.remoteId != incoming.remoteId ||
+            existing.syncStatus != incoming.syncStatus
+        return currencyChanged || cloudChanged
     }
 
     override suspend fun delete(id: Long) {

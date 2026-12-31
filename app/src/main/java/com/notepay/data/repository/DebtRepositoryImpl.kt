@@ -160,6 +160,9 @@ class DebtRepositoryImpl @Inject constructor(
     }
 
     private suspend fun deleteLinkedTransactionInTx(txId: Long): DeleteTxOutcome {
+        if (database.billSplitDao().hasReconciliationForTransaction(txId)) {
+            throw com.notepay.domain.model.ReconciledTransactionException()
+        }
         val txEntity = transactionDao.getById(txId) ?: return DeleteTxOutcome(
             deleted = false,
             shared = false,

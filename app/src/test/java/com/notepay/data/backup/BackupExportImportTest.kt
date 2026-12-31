@@ -160,7 +160,7 @@ class BackupExportImportTest {
         val tx = TransactionEntity(
             id = 10L, amountCents = 120_000_00L, type = "EXPENSE", category = "FOOD",
             note = "Lẩu cuối tuần", occurredAt = 2_000L, walletId = 1L, createdAt = 2_000L,
-            isAutoCapture = true, isInternalTransfer = true, transferGroupId = "grp-backup-1",
+            isAutoCapture = true,
         )
         val incomeTx = TransactionEntity(
             id = 11L, amountCents = 60_000_00L, type = "INCOME", category = "OTHER",
@@ -189,6 +189,16 @@ class BackupExportImportTest {
         categoryRepository.addCustomCategory(customCat)
 
         val json = exporter.exportToJson()
+        for (mutation in listOf<(org.json.JSONObject) -> Unit>(
+            { bad -> bad.getJSONObject("data").getJSONArray("billSplits").getJSONObject(0).put("isPaid", false) },
+            { bad -> bad.getJSONObject("data").getJSONArray("billSplits").getJSONObject(0).put("amountCents", 1) },
+            { bad -> bad.getJSONObject("data").getJSONArray("transactions").getJSONObject(0).put("isInternalTransfer", true) },
+        )) {
+            val bad = org.json.JSONObject(json)
+            mutation(bad)
+            assertFailsWith<IllegalArgumentException> { importer.importFromJson(bad.toString()) }
+            assertThat(database.billSplitDao().getById(20L)?.reconciliationTxId).isEqualTo(11L)
+        }
         database.withTransaction {
             database.billSplitDao().deleteAll()
             database.transactionDao().deleteAll()

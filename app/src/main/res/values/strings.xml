@@ -1758,4 +1758,5 @@ Bạn có muốn thêm vào danh sách hóa đơn định kỳ để NotePay t�
     <string name="ai_open_browser_unavailable">Không tìm thấy trình duyệt để mở liên kết này</string>
     <string name="category_color_option_cd">Chọn màu %1$s</string>
     <string name="feedback_reconciliation_locked">Không thể thay đổi hoặc xóa dữ liệu đã liên kết đối soát.</string>
+    <string name="feedback_bill_split_reconcile_shared_unsupported">Đối soát giao dịch chỉ hỗ trợ ví cá nhân chưa đồng bộ. Với ví chung, hãy ghi nhận thanh toán thủ công.</string>
 </resources>

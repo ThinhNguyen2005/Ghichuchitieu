@@ -57,6 +57,7 @@ import com.notepay.domain.money.Money
 import com.notepay.feature.billsplit.main.BillSplitItemState
 import com.notepay.feature.billsplit.main.BillSplitViewModel
 import com.notepay.feature.billsplit.main.sheet.PaymentReconciliationSheet
+import com.notepay.feature.billsplit.main.sheet.isLocalForReconciliation
 import com.notepay.feature.billsplit.main.sheet.VietQrConfigFullScreenDialog
 import com.notepay.feature.category.mapper.CategoryAvatar
 import java.util.Locale
@@ -390,6 +391,12 @@ fun DebtorDetailScreen(
         PaymentReconciliationSheet(
             debtorName = debtorName, totalDebt = Money(totalAmountCents),
             recentTransactions = state.recentTransactions, wallets = state.wallets,
+            allowTransferReconciliation = unpaidDebtorSplits.all { item ->
+                item.parentTransaction?.let { tx ->
+                    tx.type == com.notepay.domain.model.TransactionType.EXPENSE && !tx.isInternalTransfer &&
+                        tx.isLocalForReconciliation(item.wallet)
+                } == true
+            },
             onDismiss = { showReconciliationSheet = false },
             onConfirm = { incomeTxId ->
                 showReconciliationSheet = false
