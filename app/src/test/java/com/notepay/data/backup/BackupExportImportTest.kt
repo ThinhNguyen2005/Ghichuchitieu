@@ -295,11 +295,10 @@ class BackupExportImportTest {
             assertThat(restored.reconciliationTxId).isNull()
         }
 
-        // Scenario 2: personal hard-delete clears reconciliationTxId atomically in DB before delete
+        // Scenario 2: simulated legacy dangling link after hard-delete bypassing the repository
         database.transactionDao().upsert(income.copy(deletedAtEpochMs = null))
         database.billSplitDao().upsertAll(listOf(splitA, splitB))
         database.withTransaction {
-            database.billSplitDao().clearReconciliationTxId(11L)
             database.transactionDao().delete(11L)
         }
         val hardDeletedJson = exporter.exportToJson()

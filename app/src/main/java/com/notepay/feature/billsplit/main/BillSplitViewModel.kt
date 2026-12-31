@@ -1,5 +1,6 @@
 package com.notepay.feature.billsplit.main
 
+import com.notepay.domain.model.ReconciledTransactionException
 import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -171,6 +172,8 @@ class BillSplitViewModel @Inject constructor(
                 )
             } catch (e: CancellationException) {
                 throw e
+            } catch (_: ReconciledTransactionException) {
+                _feedback.emit(UiFeedback(str(R.string.feedback_reconciliation_locked), type = FeedbackType.Error))
             } catch (_: Exception) {
                 _feedback.emit(
                     UiFeedback(

@@ -8,6 +8,7 @@ import com.notepay.data.mapper.BillSplitMapper
 import com.notepay.di.IoDispatcher
 import com.notepay.domain.model.BillSplit
 import com.notepay.domain.model.BillSplitSettlementResult
+import com.notepay.domain.model.ReconciledTransactionException
 import com.notepay.domain.model.TransactionType
 import com.notepay.domain.repository.BillSplitRepository
 import kotlinx.coroutines.CoroutineDispatcher
@@ -51,8 +52,12 @@ class BillSplitRepositoryImpl @Inject constructor(
     override suspend fun upsertAll(billSplits: List<BillSplit>) =
         dao.upsertAll(billSplits.map(mapper::toEntity))
 
-    override suspend fun delete(id: Long) =
+    override suspend fun delete(id: Long) = database.withTransaction {
+        if (dao.getById(id)?.reconciliationTxId != null) {
+            throw ReconciledTransactionException()
+        }
         dao.delete(id)
+    }
 
     override suspend fun markAsPaid(id: Long, paidAt: Instant) {
         dao.markAsPaid(id, paidAt.toEpochMilliseconds())

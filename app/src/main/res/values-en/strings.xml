@@ -1802,4 +1802,5 @@ Would you like to add it to recurring bills so NotePay can track it automaticall
     <string name="vietqr_card_memo_label">Memo: %1$s</string>
     <string name="ai_open_browser_unavailable">No browser found to open this link</string>
     <string name="category_color_option_cd">Select color %1$s</string>
+    <string name="feedback_reconciliation_locked">Cannot change or delete data linked to a reconciliation.</string>
 </resources>

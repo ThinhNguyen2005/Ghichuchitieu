@@ -7,6 +7,7 @@ import com.notepay.data.local.dao.WalletDao
 import com.notepay.data.mapper.WalletMapper
 import com.notepay.di.IoDispatcher
 import com.notepay.domain.model.Wallet
+import com.notepay.domain.model.ReconciledTransactionException
 import com.notepay.domain.repository.WalletRepository
 import com.notepay.domain.shared.SharedWalletPermissionDeniedException
 import com.notepay.domain.shared.SharedWalletPermissionGuard
@@ -38,8 +39,15 @@ class WalletRepositoryImpl @Inject constructor(
     override suspend fun getById(id: Long): Wallet? =
         dao.getById(id)?.let(mapper::toDomain)
 
-    override suspend fun upsert(wallet: Wallet): Long =
+    override suspend fun upsert(wallet: Wallet): Long = database.withTransaction {
+        val existing = dao.getById(wallet.id)
+        if (existing != null && existing.currencyCode != wallet.currencyCode &&
+            database.billSplitDao().hasReconciliationForWallet(wallet.id)
+        ) {
+            throw ReconciledTransactionException()
+        }
         dao.upsert(mapper.toEntity(wallet))
+    }
 
     override suspend fun delete(id: Long) {
         database.withTransaction {
@@ -49,6 +57,9 @@ class WalletRepositoryImpl @Inject constructor(
             }
             require(!transactionDao.hasInternalTransfer(id)) {
                 "Cannot delete a wallet containing internal transfer entries"
+            }
+            if (database.billSplitDao().hasReconciliationForWallet(id)) {
+                throw ReconciledTransactionException()
             }
             dao.delete(id)
         }

@@ -58,6 +58,10 @@ interface BillSplitDao {
     @Query("SELECT COUNT(*) FROM bill_splits WHERE reconciliation_tx_id = :reconciliationTxId")
     suspend fun countByReconciliationTxId(reconciliationTxId: Long): Int
 
-    @Query("UPDATE bill_splits SET reconciliation_tx_id = NULL WHERE reconciliation_tx_id = :txId")
-    suspend fun clearReconciliationTxId(txId: Long): Int
+    @Query("SELECT EXISTS(SELECT 1 FROM bill_splits WHERE reconciliation_tx_id IS NOT NULL AND (transaction_id = :txId OR reconciliation_tx_id = :txId))")
+    suspend fun hasReconciliationForTransaction(txId: Long): Boolean
+
+    @Query("SELECT EXISTS(SELECT 1 FROM bill_splits AS b JOIN transactions AS t ON t.id = b.transaction_id OR t.id = b.reconciliation_tx_id WHERE b.reconciliation_tx_id IS NOT NULL AND t.wallet_id = :walletId)")
+    suspend fun hasReconciliationForWallet(walletId: Long): Boolean
+
 }

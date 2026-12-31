@@ -1757,4 +1757,5 @@ Bạn có muốn thêm vào danh sách hóa đơn định kỳ để NotePay t�
     <string name="vietqr_card_memo_label">Nội dung: %1$s</string>
     <string name="ai_open_browser_unavailable">Không tìm thấy trình duyệt để mở liên kết này</string>
     <string name="category_color_option_cd">Chọn màu %1$s</string>
+    <string name="feedback_reconciliation_locked">Không thể thay đổi hoặc xóa dữ liệu đã liên kết đối soát.</string>
 </resources>
