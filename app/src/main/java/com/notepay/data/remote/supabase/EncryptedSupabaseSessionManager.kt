@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.notepay.core.common.AppLogger
+import com.notepay.core.common.DiagnosticEvent
 import com.notepay.data.security.SecretCipher
 import dagger.hilt.android.qualifiers.ApplicationContext
 import io.github.jan.supabase.auth.SessionManager
@@ -68,8 +69,8 @@ class EncryptedSupabaseSessionManager internal constructor(
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (error: Exception) {
-            AppLogger.w(TAG, "Failed to decrypt Supabase session: ${error::class.simpleName}")
+        } catch (_: Exception) {
+            AppLogger.record(DiagnosticEvent.SESSION_DECRYPT_FAILED)
             null
         }
 
@@ -82,8 +83,8 @@ class EncryptedSupabaseSessionManager internal constructor(
             sessionJson.decodeFromString(UserSession.serializer(), decrypted)
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (error: Exception) {
-            AppLogger.w(TAG, "Failed to decode Supabase session: ${error::class.simpleName}")
+        } catch (_: Exception) {
+            AppLogger.record(DiagnosticEvent.SESSION_DECODE_FAILED)
             deleteSession()
             null
         }
@@ -97,6 +98,5 @@ class EncryptedSupabaseSessionManager internal constructor(
 
     companion object {
         internal val KEY_ENCRYPTED_SESSION = stringPreferencesKey("encrypted_user_session")
-        private const val TAG = "SupabaseSessionManager"
     }
 }

@@ -20,6 +20,7 @@ import androidx.room.PrimaryKey
         Index("transaction_id"),
         Index("is_paid"),
         Index("memo_code"),
+        Index("reconciliation_tx_id"),
     ]
 )
 data class BillSplitEntity(
@@ -30,5 +31,6 @@ data class BillSplitEntity(
     @ColumnInfo(name = "is_paid") val isPaid: Boolean = false,
     @ColumnInfo(name = "memo_code") val memoCode: String,
     @ColumnInfo(name = "paid_at") val paidAt: Long? = null,
-    @ColumnInfo(name = "created_at") val createdAt: Long
+    @ColumnInfo(name = "created_at") val createdAt: Long,
+    @ColumnInfo(name = "reconciliation_tx_id") val reconciliationTxId: Long? = null,
 )

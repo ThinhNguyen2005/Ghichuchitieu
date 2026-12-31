@@ -39,6 +39,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Before
@@ -67,13 +68,11 @@ class BackupExportImportTest {
     private lateinit var budgetSettingsStore: BudgetSettingsStore
     private lateinit var advisorFeedbackStore: AdvisorFeedbackStore
     private lateinit var categoryLearningStore: CategoryLearningStoreImpl
-    private lateinit var autoCaptureBackupBridge: AutoCaptureBackupBridge
     private lateinit var preferencesStore: BackupPreferencesStore
     private lateinit var exporter: DataExporter
     private lateinit var importer: DataImporter
 
     private var currentAdvisorFeedbacks: Map<String, Int> = emptyMap()
-    private var currentAutoCapture: AutoCaptureBackupData? = null
 
     @Before
     fun setup() {
@@ -107,24 +106,12 @@ class BackupExportImportTest {
             }
         }
         categoryLearningStore = CategoryLearningStoreImpl(context)
-        autoCaptureBackupBridge = object : AutoCaptureBackupBridge(context) {
-            override suspend fun read(): AutoCaptureBackupData? = currentAutoCapture
-            override suspend fun restore(enabled: Boolean?, enabledPackages: Set<String>?) {
-                val prev = currentAutoCapture ?: AutoCaptureBackupData(false, emptySet())
-                currentAutoCapture = AutoCaptureBackupData(
-                    autoCaptureEnabled = enabled ?: prev.autoCaptureEnabled,
-                    enabledPackages = enabledPackages ?: prev.enabledPackages,
-                )
-            }
-        }
-
         preferencesStore = BackupPreferencesStore(
             appSettingsDataStore = appSettingsDataStore,
             budgetSettingsStore = budgetSettingsStore,
             aiSettingsDataStore = aiSettingsDataStore,
             advisorFeedbackStore = advisorFeedbackStore,
             categoryLearningStore = categoryLearningStore,
-            autoCaptureBackupBridge = autoCaptureBackupBridge,
             context = context,
         )
         exporter = DataExporter(
@@ -160,11 +147,16 @@ class BackupExportImportTest {
         val tx = TransactionEntity(
             id = 10L, amountCents = 120_000_00L, type = "EXPENSE", category = "FOOD",
             note = "Lẩu cuối tuần", occurredAt = 2_000L, walletId = 1L, createdAt = 2_000L,
-            isAutoCapture = true, isInternalTransfer = true, transferGroupId = "grp-backup-1",
+            isAutoCapture = true,
+        )
+        val incomeTx = TransactionEntity(
+            id = 11L, amountCents = 60_000_00L, type = "INCOME", category = "OTHER",
+            note = "Minh trả tiền lẩu", occurredAt = 2_800L, walletId = 1L, createdAt = 2_800L,
         )
         val split = BillSplitEntity(
             id = 20L, transactionId = 10L, debtorName = "Minh", amountCents = 60_000_00L,
-            isPaid = false, memoCode = "NP10 MINH", createdAt = 2_500L,
+            isPaid = true, memoCode = "NP10 MINH", paidAt = 2_900L, createdAt = 2_500L,
+            reconciliationTxId = 11L,
         )
         val sub = SubscriptionEntity(
             id = 30L, name = "Spotify", amountCents = 59_000_00L, category = "ENTERTAINMENT",
@@ -178,11 +170,22 @@ class BackupExportImportTest {
 
         database.walletDao().upsert(wallet)
         database.transactionDao().upsert(tx)
+        database.transactionDao().upsert(incomeTx)
         database.billSplitDao().upsert(split)
         database.subscriptionDao().upsert(sub)
         categoryRepository.addCustomCategory(customCat)
 
         val json = exporter.exportToJson()
+        for (mutation in listOf<(org.json.JSONObject) -> Unit>(
+            { bad -> bad.getJSONObject("data").getJSONArray("billSplits").getJSONObject(0).put("isPaid", false) },
+            { bad -> bad.getJSONObject("data").getJSONArray("billSplits").getJSONObject(0).put("amountCents", 1) },
+            { bad -> bad.getJSONObject("data").getJSONArray("transactions").getJSONObject(0).put("isInternalTransfer", true) },
+        )) {
+            val bad = org.json.JSONObject(json)
+            mutation(bad)
+            assertFailsWith<IllegalArgumentException> { importer.importFromJson(bad.toString()) }
+            assertThat(database.billSplitDao().getById(20L)?.reconciliationTxId).isEqualTo(11L)
+        }
         database.withTransaction {
             database.billSplitDao().deleteAll()
             database.transactionDao().deleteAll()
@@ -194,35 +197,123 @@ class BackupExportImportTest {
         importer.importFromJson(json)
 
         assertThat(database.walletDao().getAll()).containsExactly(wallet)
-        assertThat(database.transactionDao().getAll()).containsExactly(tx)
+        assertThat(database.transactionDao().getAll()).containsExactly(tx, incomeTx)
         assertThat(database.billSplitDao().getAll()).containsExactly(split)
+        assertThat(database.billSplitDao().getById(20L)?.reconciliationTxId).isEqualTo(11L)
         assertThat(database.subscriptionDao().getAll()).containsExactly(sub)
         assertThat(categoryRepository.getCategories().filter { it.isCustom }).containsExactly(customCat)
     }
 
     @Test
-    fun `importFromJson rejects incompatible version or invalid transaction amount without wiping existing data`() = runTest {
-        val existingWallet = WalletEntity(
-            id = 99L, name = "Ví an toàn", initialBalanceCents = 500_000_00L,
-            iconKey = "wallet", colorKey = "primary", isActive = true, createdAt = 1_000L,
-        )
-        database.walletDao().upsert(existingWallet)
-
-        val futureVersionJson = """{"version": 999, "data": {"wallets": [], "transactions": []}}"""
-        val negativeAmountJson = """
+    fun `importFromJson accepts legacy billSplit missing reconciliationTxId and rejects dangling link`() = runTest {
+        val legacyJson = """
             {
               "version": 1,
               "data": {
                 "wallets": [{"id": 1, "name": "W", "initialBalanceCents": 0, "iconKey": "cash", "colorKey": "primary", "isActive": true, "createdAt": 1000}],
-                "transactions": [{"id": 1, "amountCents": -50, "type": "EXPENSE", "category": "FOOD", "note": "", "occurredAt": 1000, "walletId": 1, "createdAt": 1000}]
+                "transactions": [{"id": 10, "amountCents": 50000, "type": "EXPENSE", "category": "FOOD", "note": "", "occurredAt": 1000, "walletId": 1, "createdAt": 1000}],
+                "billSplits": [{"id": 20, "transactionId": 10, "debtorName": "An", "amountCents": 25000, "isPaid": true, "memoCode": "NP10", "paidAt": 2000, "createdAt": 1500}]
               }
             }
         """.trimIndent()
 
-        listOf(futureVersionJson, negativeAmountJson).forEach { invalidPayload ->
-            assertFailsWith<IllegalArgumentException> { importer.importFromJson(invalidPayload) }
+        importer.importFromJson(legacyJson)
+        val restored = database.billSplitDao().getById(20L)
+        assertThat(restored).isNotNull()
+        assertThat(restored?.reconciliationTxId).isNull()
+
+        val danglingJson = """
+            {
+              "version": 1,
+              "data": {
+                "wallets": [{"id": 1, "name": "W", "initialBalanceCents": 0, "iconKey": "cash", "colorKey": "primary", "isActive": true, "createdAt": 1000}],
+                "transactions": [{"id": 10, "amountCents": 50000, "type": "EXPENSE", "category": "FOOD", "note": "", "occurredAt": 1000, "walletId": 1, "createdAt": 1000}],
+                "billSplits": [{"id": 21, "transactionId": 10, "debtorName": "Bình", "amountCents": 25000, "isPaid": true, "memoCode": "NP10B", "paidAt": 2000, "createdAt": 1500, "reconciliationTxId": 999}]
+              }
+            }
+        """.trimIndent()
+
+        assertFailsWith<IllegalArgumentException> { importer.importFromJson(danglingJson) }
+        assertThat(database.billSplitDao().getAll()).containsExactly(restored)
+    }
+
+    @Test
+    fun `export and import stay restorable after hard-delete or soft-delete of shared reconciliation income`() = runTest {
+        val wallet = WalletEntity(
+            id = 1L, name = "Ví chung", initialBalanceCents = 0L,
+            iconKey = "cash", colorKey = "primary", isActive = true,
+            isShared = true, createdAt = 1_000L,
+        )
+        val expense = TransactionEntity(
+            id = 10L, amountCents = 100_000_00L, type = "EXPENSE", category = "FOOD",
+            note = "Lẩu nhóm", occurredAt = 2_000L, walletId = 1L, createdAt = 2_000L,
+        )
+        val income = TransactionEntity(
+            id = 11L, amountCents = 100_000_00L, type = "INCOME", category = "OTHER",
+            note = "Chuyển khoản trả nợ", occurredAt = 2_500L, walletId = 1L, createdAt = 2_500L,
+        )
+        val splitA = BillSplitEntity(
+            id = 20L, transactionId = 10L, debtorName = "An", amountCents = 50_000_00L,
+            isPaid = true, memoCode = "NP10A", paidAt = 3_000L, createdAt = 2_100L,
+            reconciliationTxId = 11L,
+        )
+        val splitB = BillSplitEntity(
+            id = 21L, transactionId = 10L, debtorName = "An", amountCents = 50_000_00L,
+            isPaid = true, memoCode = "NP10B", paidAt = 3_000L, createdAt = 2_200L,
+            reconciliationTxId = 11L,
+        )
+
+        database.walletDao().upsert(wallet)
+        database.transactionDao().upsert(expense)
+        database.transactionDao().upsert(income)
+        database.billSplitDao().upsertAll(listOf(splitA, splitB))
+
+        // Scenario 1: soft-delete shared income -> exporter omits income & nulls reconciliationTxId
+        database.transactionDao().markSoftDeleted(
+            id = 11L,
+            deletedAtEpochMs = 4_000L,
+            updatedAtEpochMs = 4_000L,
+            syncStatus = "SYNCED",
+        )
+        val softDeletedJson = exporter.exportToJson()
+        database.withTransaction {
+            database.billSplitDao().deleteAll()
+            database.transactionDao().deleteAll()
+            database.walletDao().deleteAll()
         }
-        assertThat(database.walletDao().getAll()).containsExactly(existingWallet)
+        importer.importFromJson(softDeletedJson)
+
+        assertThat(database.transactionDao().getAll()).containsExactly(expense)
+        val afterSoftDelete = database.billSplitDao().getAll().sortedBy { it.id }
+        assertThat(afterSoftDelete).hasSize(2)
+        afterSoftDelete.forEach { restored ->
+            assertThat(restored.isPaid).isTrue()
+            assertThat(restored.paidAt).isEqualTo(3_000L)
+            assertThat(restored.reconciliationTxId).isNull()
+        }
+
+        // Scenario 2: simulated legacy dangling link after hard-delete bypassing the repository
+        database.transactionDao().upsert(income.copy(deletedAtEpochMs = null))
+        database.billSplitDao().upsertAll(listOf(splitA, splitB))
+        database.withTransaction {
+            database.transactionDao().delete(11L)
+        }
+        val hardDeletedJson = exporter.exportToJson()
+        database.withTransaction {
+            database.billSplitDao().deleteAll()
+            database.transactionDao().deleteAll()
+            database.walletDao().deleteAll()
+        }
+        importer.importFromJson(hardDeletedJson)
+
+        assertThat(database.transactionDao().getAll()).containsExactly(expense)
+        val afterHardDelete = database.billSplitDao().getAll().sortedBy { it.id }
+        assertThat(afterHardDelete).hasSize(2)
+        afterHardDelete.forEach { restored ->
+            assertThat(restored.isPaid).isTrue()
+            assertThat(restored.paidAt).isEqualTo(3_000L)
+            assertThat(restored.reconciliationTxId).isNull()
+        }
     }
 
     @Test
@@ -307,7 +398,7 @@ class BackupExportImportTest {
     }
 
     @Test
-    fun `v3 full backup round-trips all app settings AI flags learning store feedback and auto-capture`() = runTest {
+    fun `v3 backup round-trips portable settings and omits device-local consent`() = runTest {
         configureCustomPreferencesForExport()
         categoryLearningStore.learn(
             CategoryLearningEntry(
@@ -318,13 +409,11 @@ class BackupExportImportTest {
             ),
         )
         currentAdvisorFeedbacks = mapOf("adv_food_high" to 1, "adv_save_more" to -1)
-        currentAutoCapture = AutoCaptureBackupData(
-            autoCaptureEnabled = true,
-            enabledPackages = setOf("com.VCB", "com.mbmobile"),
-        )
-
         val json = exporter.exportToJson()
-        assertThat(JSONObject(json).getInt("version")).isEqualTo(BACKUP_VERSION)
+        val payload = JSONObject(json)
+        assertThat(payload.getInt("version")).isEqualTo(BACKUP_VERSION)
+        val prefs = payload.getJSONObject("data").getJSONObject("preferences")
+        CONSENT_FIELDS.forEach { assertThat(prefs.has(it)).isFalse() }
 
         resetPreferencesToDifferentValues()
         importer.importFromJson(json)
@@ -335,9 +424,6 @@ class BackupExportImportTest {
         assertThat(categoryLearningStore.read(CategoryLearningType.EXPENSE, setOf("COFFEE"), setOf("highlands")).vocabularySize)
             .isEqualTo(2)
         assertThat(currentAdvisorFeedbacks).containsExactly("adv_food_high", 1, "adv_save_more", -1)
-        assertThat(currentAutoCapture).isEqualTo(
-            AutoCaptureBackupData(true, setOf("com.VCB", "com.mbmobile")),
-        )
     }
 
     @Test
@@ -414,6 +500,41 @@ class BackupExportImportTest {
         aiSettingsDataStore.setSmartReceiptAiEnabled(true)
     }
 
+    @Test
+    fun `legacy backup cannot grant or revoke installed AI consent`() = runTest {
+        aiSettingsDataStore.setGeminiApiKey("test-only-key")
+        val base = JSONObject(exporter.exportToJson())
+        val prefs = base.getJSONObject("data").getJSONObject("preferences")
+        prefs.put("autoCaptureEnabled", true)
+        prefs.put("enabledPackages", JSONArray().put("synthetic.bank"))
+        prefs.put("cloudAiEnabled", true)
+        prefs.put("smartReceiptAiEnabled", true)
+        // Neither old booleans nor fabricated local confirmation markers can grant consent.
+        prefs.put("cloud_ai_local_consent_version", 1)
+        prefs.put("smart_receipt_local_consent_version", 1)
+        prefs.put("auto_capture_local_consent_version", 1)
+        importer.importFromJson(base.toString())
+        assertThat(aiSettingsDataStore.cloudAiEnabled.first()).isFalse()
+        assertThat(aiSettingsDataStore.smartReceiptAiEnabled.first()).isFalse()
+        assertThat(aiSettingsDataStore.geminiApiKey.first()).isEqualTo("test-only-key")
+
+        for (version in listOf(1, 2, BACKUP_VERSION)) {
+            base.put("version", version)
+            for (installed in listOf(false, true)) {
+                aiSettingsDataStore.setCloudAiEnabled(installed)
+                aiSettingsDataStore.setSmartReceiptAiEnabled(installed)
+                prefs.put("cloudAiEnabled", !installed)
+                prefs.put("smartReceiptAiEnabled", !installed)
+
+                importer.importFromJson(base.toString())
+
+                assertThat(aiSettingsDataStore.cloudAiEnabled.first()).isEqualTo(installed)
+                assertThat(aiSettingsDataStore.smartReceiptAiEnabled.first()).isEqualTo(installed)
+                assertThat(aiSettingsDataStore.geminiApiKey.first()).isEqualTo("test-only-key")
+            }
+        }
+    }
+
     private suspend fun resetPreferencesToDifferentValues() {
         appSettingsDataStore.setThemeColor("sand")
         appSettingsDataStore.setThemeMode("light")
@@ -436,7 +557,6 @@ class BackupExportImportTest {
         aiSettingsDataStore.setSmartReceiptAiEnabled(false)
         context.getSharedPreferences("notepay_category_habits", Context.MODE_PRIVATE).edit(commit = true) { clear() }
         currentAdvisorFeedbacks = emptyMap()
-        currentAutoCapture = AutoCaptureBackupData(false, emptySet())
     }
 
     private suspend fun assertRestoredV3Preferences() {
@@ -458,8 +578,16 @@ class BackupExportImportTest {
         assertThat(restored.homeBackgroundBlurEnabled).isTrue()
         assertThat(restored.homeSmartTipsDismissed).isTrue()
         assertThat(restored.homeBalanceHidden).isTrue()
-        assertThat(aiSettingsDataStore.cloudAiEnabled.first()).isFalse()
+        assertThat(aiSettingsDataStore.cloudAiEnabled.first()).isTrue()
         assertThat(aiSettingsDataStore.cloudModelName.first()).isEqualTo("gemini-3.8-flash")
-        assertThat(aiSettingsDataStore.smartReceiptAiEnabled.first()).isTrue()
+        assertThat(aiSettingsDataStore.smartReceiptAiEnabled.first()).isFalse()
+    }
+
+    private companion object {
+        val CONSENT_FIELDS = listOf(
+            "cloudAiEnabled", "smartReceiptAiEnabled", "autoCaptureEnabled", "enabledPackages",
+            "cloud_ai_local_consent_version", "smart_receipt_local_consent_version", "auto_capture_local_consent_version",
+            "cloud_consent_revision",
+        )
     }
 }

@@ -33,6 +33,10 @@ data class WalletAssetItem(
     val groupPercentage: Float = 0f,
 )
 
+/** A displayed balance sheet instance, distinct even for the same wallet. */
+@Immutable
+data class WalletBalanceAdjustmentTarget(val requestId: String, val item: WalletAssetItem)
+
 @Immutable
 data class AssetsUiState(
     val totalNetWorth: Money = Money.ZERO,
@@ -53,7 +57,8 @@ data class AssetsUiState(
     val hasForeignCurrency: Boolean = false,
     val rates: Map<String, BigDecimal>? = null,
     val ratesLastUpdated: String? = null,
-    val adjustBalanceWallet: WalletAssetItem? = null,
+    val adjustBalanceWallet: WalletBalanceAdjustmentTarget? = null,
+    val isAdjustBalanceSubmitting: Boolean = false,
     val excludedWalletCount: Int = 0,
     val isCloudConfigured: Boolean = false,
     val isSharedActionSubmitting: Boolean = false,

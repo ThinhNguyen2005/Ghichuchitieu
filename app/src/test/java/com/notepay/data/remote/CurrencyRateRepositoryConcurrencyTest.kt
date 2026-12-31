@@ -76,9 +76,33 @@ class CurrencyRateRepositoryConcurrencyTest {
             old.cancel()
             val newer = repo.getVndRates(forceRefresh = true)
             release.countDown()
+            old.join() // Wait for the noncooperative HTTP body to really finish.
             assertFailsWith<CancellationException> { old.await() }
             assertThat(repo.readCachedSnapshot()).isEqualTo(newer)
             assertThat(calls.get()).isEqualTo(2)
+        } finally {
+            release.countDown()
+        }
+    }
+
+    @Test
+    fun cancelledSuccessfulBlockingHttpCannotPopulateEmptyCacheWithoutSuccessor() = runBlocking {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val calls = AtomicInteger()
+        val repo = CurrencyRateRepository(context) { url ->
+            check(calls.incrementAndGet() == 1)
+            response(url, 20_000, "synthetic-cancelled", entered, release)
+        }
+        val request = async(Dispatchers.Default) { repo.getVndRates(forceRefresh = true) }
+        try {
+            assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue()
+            request.cancel()
+            release.countDown()
+            request.join()
+            assertFailsWith<CancellationException> { request.await() }
+            assertThat(repo.readCachedSnapshot()).isNull()
+            assertThat(calls.get()).isEqualTo(1)
         } finally {
             release.countDown()
         }
@@ -124,6 +148,7 @@ class CurrencyRateRepositoryConcurrencyTest {
             assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue()
             old.cancel()
             release.countDown()
+            old.join() // Wait for the noncooperative HTTP body to really finish.
             assertFailsWith<CancellationException> { old.await() }
             assertThat(repo.readCachedSnapshot()).isNull()
             assertThat(calls.get()).isEqualTo(1)

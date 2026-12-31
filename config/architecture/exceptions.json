@@ -1,0 +1,72 @@
+[
+  {
+    "rule": "DomainUiDependency",
+    "path": "app/src/main/java/com/notepay/domain/analytics/HomeSmartTipGenerator.kt",
+    "references": [
+      "androidx.compose.runtime.Immutable"
+    ],
+    "reason": "Existing Compose stability annotation only; retire or re-evaluate if domain becomes a pure Kotlin module (#122).",
+    "review_on": "2027-03-31"
+  },
+  {
+    "rule": "DomainUiDependency",
+    "path": "app/src/main/java/com/notepay/domain/analytics/LongTermTrendAnalyzer.kt",
+    "references": [
+      "androidx.compose.runtime.Immutable"
+    ],
+    "reason": "Existing Compose stability annotation only; retire or re-evaluate if domain becomes a pure Kotlin module (#122).",
+    "review_on": "2027-03-31"
+  },
+  {
+    "rule": "DomainUiDependency",
+    "path": "app/src/main/java/com/notepay/domain/model/AuthUser.kt",
+    "references": [
+      "androidx.compose.runtime.Immutable"
+    ],
+    "reason": "Existing Compose stability annotation only; retire or re-evaluate if domain becomes a pure Kotlin module (#122).",
+    "review_on": "2027-03-31"
+  },
+  {
+    "rule": "DomainUiDependency",
+    "path": "app/src/main/java/com/notepay/domain/model/SharedWalletModels.kt",
+    "references": [
+      "androidx.compose.runtime.Immutable"
+    ],
+    "reason": "Existing Compose stability annotation only; retire or re-evaluate if domain becomes a pure Kotlin module (#122).",
+    "review_on": "2027-03-31"
+  },
+  {
+    "rule": "DomainUiDependency",
+    "path": "app/src/main/java/com/notepay/domain/natural/NaturalTransactionModels.kt",
+    "references": [
+      "androidx.compose.runtime.Immutable"
+    ],
+    "reason": "Existing Compose stability annotation only; retire or re-evaluate if domain becomes a pure Kotlin module (#122).",
+    "review_on": "2027-03-31"
+  },
+  {
+    "rule": "CrossFeatureReference",
+    "path": "app/src/main/java/com/notepay/feature/utilities/UtilitiesNavigation.kt",
+    "references": [
+      "com.notepay.feature.backup.BackupRestoreScreen",
+      "com.notepay.feature.category.CategoryManagementScreen",
+      "com.notepay.feature.settings.AboutScreen",
+      "com.notepay.feature.settings.ai.AiSettingsScreen",
+      "com.notepay.feature.settings.appearance.AppearanceLanguageScreen",
+      "com.notepay.feature.settings.currency.CurrencyConverterScreen",
+      "com.notepay.feature.settings.currency.CurrencySettingsScreen",
+      "com.notepay.feature.settings.notification.NotificationSettingsScreen"
+    ],
+    "reason": "Route assembly in the utilities composition root; allow individual destination entry points, not state/DAO dependencies.",
+    "review_on": "2027-03-31"
+  },
+  {
+    "rule": "CrossFeatureReference",
+    "path": "app/src/main/java/com/notepay/feature/settings/notification/NotificationSettingsScreen.kt",
+    "references": [
+      "com.notepay.feature.autocapture.autoCaptureSettingsItem"
+    ],
+    "reason": "Intentional Full/Play composition hook; keep variant implementation outside shared settings.",
+    "review_on": "2027-03-31"
+  }
+]
