@@ -17,6 +17,7 @@ import com.notepay.domain.repository.TransactionRepository
 import com.notepay.domain.repository.WalletRepository
 import com.notepay.domain.usecase.TransferBetweenWalletsUseCase
 import com.notepay.domain.usecase.debt.GetDebtSummaryUseCase
+import com.notepay.feature.assets.shared.toSharedWalletSyncFeedback
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
@@ -176,38 +177,7 @@ class AssetsViewModel internal constructor(
         _isSyncingOutbox.value = true
         viewModelScope.launch {
             try {
-                repo.syncAllSharedWallets().fold(
-                    onSuccess = { summary ->
-                        val feedback = if (summary.pushedCount == 0 && summary.pulledTransactionsCount == 0) {
-                            UiFeedback(
-                                message = context.getString(R.string.feedback_outbox_sync_noop),
-                                type = FeedbackType.Info,
-                            )
-                        } else {
-                            UiFeedback(
-                                message = context.resources.getQuantityString(
-                                    R.plurals.shared_wallet_sync_success,
-                                    summary.pulledTransactionsCount,
-                                    summary.pushedCount,
-                                    summary.pulledTransactionsCount,
-                                ),
-                                type = FeedbackType.Success,
-                            )
-                        }
-                        _feedback.emit(feedback)
-                    },
-                    onFailure = { err ->
-                        _feedback.emit(
-                            UiFeedback(
-                                message = context.getString(
-                                    R.string.shared_wallet_action_failed,
-                                    err.message.orEmpty(),
-                                ),
-                                type = FeedbackType.Error,
-                            ),
-                        )
-                    },
-                )
+                _feedback.emit(repo.syncAllSharedWallets().toSharedWalletSyncFeedback(context))
             } finally {
                 _isSyncingOutbox.value = false
             }

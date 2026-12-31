@@ -91,3 +91,29 @@ assert.equal(after[0].id, first.id);
 assert.equal(after[0].note, payload.note);
 assert.equal(after[0].amount_minor, payload.amount_minor);
 console.log('PASS membership revocation blocks stale replay and new transaction using existing JWT');
+
+// A legitimate membership restoration permits a deliberate retry of the same
+// operation. It must not create a duplicate or change its financial contents.
+const retryInvite = randomUUID().replaceAll('-', '').slice(0, 12).toUpperCase();
+await request('/rest/v1/shared_wallet_invites', {
+    token: owner.token, method:'POST', body:{
+        code: retryInvite, wallet_id: wallet.id, role:'EDITOR',
+        expires_at: new Date(Date.now()+600_000).toISOString(),
+    }, expected:201,
+});
+const rejoined = await request('/rest/v1/rpc/join_shared_wallet', {
+    token:editor.token, method:'POST', body:{invite_code:retryInvite, p_display_name:'QA editor'},
+});
+assert.equal(rejoined[0].role, 'EDITOR');
+assert.equal(rejoined[0].wallet_id, wallet.id);
+const [retried] = await upsert(editor.token, payload);
+assert.equal(retried.id, first.id);
+assert.equal(retried.operation_id, payload.operation_id);
+assert.equal(retried.amount_minor, payload.amount_minor);
+const finalRows = await request(list, {token:owner.token});
+assert.equal(finalRows.length, 1);
+assert.equal(finalRows[0].id, first.id);
+assert.equal(finalRows[0].created_by, editor.id);
+assert.equal(finalRows[0].amount_minor, payload.amount_minor);
+assert.equal(finalRows[0].note, payload.note);
+console.log('PASS rejoined member explicit same-operation retry preserves one ledger row');

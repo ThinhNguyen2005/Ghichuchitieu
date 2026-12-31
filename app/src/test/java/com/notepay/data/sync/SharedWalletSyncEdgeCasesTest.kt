@@ -199,8 +199,9 @@ class SharedWalletSyncEdgeCasesTest {
     }
 
     @Test
-    fun revokedSharedWalletPermission_marksFailedStopsAfterMaxRetriesAndPreservesLocalRow() = runTest {
+    fun revokedSharedWalletPermission_blocksAutomaticReplayAndExplicitRetryKeepsLedgerIdentity() = runTest {
         val walletId = insertSharedWallet(database, remoteId = "remote-revoked-1", role = SharedWalletRole.EDITOR)
+        val wallet = walletMapper.toDomain(requireNotNull(database.walletDao().getById(walletId)))
         val opId = UUID.randomUUID().toString()
         val txId = database.transactionDao().upsert(
             sampleEntity(
@@ -212,34 +213,76 @@ class SharedWalletSyncEdgeCasesTest {
                 createdByUserId = "uid-alice",
             ),
         )
-        val gateway = ScriptedRemoteGateway(
-            isAvailable = true,
-            alwaysThrow = SharedWalletPermissionDeniedException("RLS 42501: membership revoked"),
-        )
+        var permissionGranted = false
+        val attemptedPayloads = mutableListOf<RemoteSharedTransactionDto>()
+        val gateway = ScriptedRemoteGateway(isAvailable = true) { payload, _ ->
+            attemptedPayloads += payload
+            if (!permissionGranted) {
+                throw SharedWalletPermissionDeniedException("RLS 42501: membership revoked")
+            }
+        }
         val processor = newProcessor(database, gateway)
-        processor.enqueueTransactionUpsert("remote-revoked-1", requireNotNull(database.transactionDao().getById(txId)))
+        val coordinator = newCoordinator(processor)
+        val before = requireNotNull(database.transactionDao().getById(txId))
+        processor.enqueueTransactionUpsert("remote-revoked-1", before)
+        val queued = requireNotNull(database.syncOutboxDao().getByOperationId(opId))
 
+        fixedTimeMs += 1_000L
+        val denied = processor.processPending()
+        assertThat(denied.failedCount).isEqualTo(1)
+        assertThat(denied.syncedCount).isEqualTo(0)
+
+        val blocked = requireNotNull(database.syncOutboxDao().getByOperationId(opId))
+        assertThat(blocked.status).isEqualTo(SyncOutboxEntity.STATUS_FAILED)
+        assertThat(blocked.retryCount).isEqualTo(1)
+        assertThat(blocked.lastError).isEqualTo(SyncOutboxEntity.ERROR_PERMISSION_DENIED)
+        assertThat(blocked.payloadJson).isEqualTo(queued.payloadJson)
+        assertThat(database.syncOutboxDao().observePendingCount().first()).isEqualTo(1)
+        assertThat(database.syncOutboxDao().getBacklog(SyncOutboxProcessor.DEFAULT_MAX_RETRIES).retryableCount)
+            .isEqualTo(0)
+        val local = requireNotNull(database.transactionDao().getById(txId))
+        assertThat(local).isEqualTo(before.copy(syncStatus = SyncStatus.FAILED.name))
+        assertThat(gateway.upsertedPayloads).isEmpty()
+
+        // Even if the network is healthy again, neither background passes nor a
+        // subsequent membership grant may revive this operation automatically.
         repeat(SyncOutboxProcessor.DEFAULT_MAX_RETRIES) {
             fixedTimeMs += 1_000L
-            val result = processor.processPending()
-            assertThat(result.failedCount).isEqualTo(1)
-            assertThat(result.syncedCount).isEqualTo(0)
+            assertThat(processor.processPending()).isEqualTo(SyncProcessResult())
         }
+        permissionGranted = true
+        assertThat(processor.processPending()).isEqualTo(SyncProcessResult())
+        assertThat(gateway.attemptCount).isEqualTo(1)
 
-        val exhausted = requireNotNull(database.syncOutboxDao().getByOperationId(opId))
-        assertThat(exhausted.status).isEqualTo(SyncOutboxEntity.STATUS_FAILED)
-        assertThat(exhausted.retryCount).isEqualTo(SyncOutboxProcessor.DEFAULT_MAX_RETRIES)
-        assertThat(exhausted.lastError).contains("membership revoked")
-        assertThat(database.syncOutboxDao().observePendingCount().first()).isEqualTo(1)
+        // The user retries the existing transaction explicitly after permission
+        // recovery; do not create a second transaction or a new idempotency key.
+        assertThat(coordinator.retryTransactionSync(wallet, txId)).isTrue()
+        val retried = requireNotNull(database.syncOutboxDao().getByOperationId(opId))
+        assertThat(retried.status).isEqualTo(SyncOutboxEntity.STATUS_PENDING)
+        assertThat(retried.lastError).isNull()
+        assertThat(retried.retryCount).isEqualTo(0)
+        assertThat(retried.payloadJson).isEqualTo(queued.payloadJson)
+        assertThat(database.transactionDao().getById(txId)).isEqualTo(before)
 
-        val local = requireNotNull(database.transactionDao().getById(txId))
-        assertThat(local.syncStatus).isEqualTo(SyncStatus.FAILED.name)
-        assertThat(local.deletedAtEpochMs).isNull()
-
-        // Exhausted item is skipped on subsequent passes (no infinite retry loop).
-        val afterMax = processor.processPending()
-        assertThat(afterMax).isEqualTo(SyncProcessResult())
-        assertThat(gateway.attemptCount).isEqualTo(SyncOutboxProcessor.DEFAULT_MAX_RETRIES)
+        val synced = processor.processPending()
+        assertThat(synced.syncedCount).isEqualTo(1)
+        assertThat(synced.failedCount).isEqualTo(0)
+        assertThat(processor.processPending()).isEqualTo(SyncProcessResult())
+        assertThat(gateway.attemptCount).isEqualTo(2)
+        assertThat(attemptedPayloads).hasSize(2)
+        assertThat(attemptedPayloads[1]).isEqualTo(attemptedPayloads[0])
+        assertThat(gateway.upsertedPayloads).hasSize(1)
+        assertThat(database.syncOutboxDao().getAll()).isEmpty()
+        val syncedTx = database.transactionDao().getAll().single()
+        assertThat(syncedTx.id).isEqualTo(txId)
+        assertThat(syncedTx.operationId).isEqualTo(opId)
+        assertThat(syncedTx.syncStatus).isEqualTo(SyncStatus.SYNCED.name)
+        assertThat(syncedTx.amountCents).isEqualTo(before.amountCents)
+        assertThat(syncedTx.note).isEqualTo(before.note)
+        val stats = database.transactionDao().observeWalletStats(before.occurredAt - 1_000L, before.occurredAt + 1_000L)
+            .first().single()
+        assertThat(stats.allTimeExpenseCents).isEqualTo(60_000_00L)
+        assertThat(stats.txCount).isEqualTo(1)
     }
 
     @Test
