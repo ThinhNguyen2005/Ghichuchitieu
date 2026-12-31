@@ -1567,6 +1567,10 @@ Would you like to add it to recurring bills so NotePay can track it automaticall
     <string name="shared_wallet_create_success">Created shared wallet \"%1$s\"</string>
     <string name="shared_wallet_join_success">Joined shared wallet \"%1$s\"</string>
     <string name="shared_wallet_action_failed">Shared wallet sync failed: %1$s</string>
+    <string name="shared_wallet_sync_incomplete">Some changes have not synced. Your data is still saved on this device.</string>
+    <string name="shared_wallet_sync_sign_in_required">Your shared wallet session has ended. Sign in again to sync.</string>
+    <string name="shared_wallet_sync_permission_denied">You no longer have permission to sync this shared wallet. Your data is still saved on this device.</string>
+    <string name="shared_wallet_sync_try_again">Could not sync shared wallets. Check your connection and try again.</string>
     <string name="shared_wallet_members_action">Members</string>
     <string name="shared_wallet_members_title">Shared wallet members</string>
     <string name="shared_wallet_role_owner">Owner</string>

@@ -12,6 +12,8 @@ import com.notepay.data.remote.supabase.dto.RemoteSharedTransactionDto
 import com.notepay.domain.model.Category
 import com.notepay.domain.model.SyncStatus
 import com.notepay.domain.model.TransactionType
+import com.notepay.domain.shared.SharedWalletPermissionDeniedException
+import com.notepay.domain.shared.SharedWalletSessionRequiredException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -196,7 +198,10 @@ class SyncOutboxProcessor internal constructor(
                 synced++
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (error: Throwable) {
+            } catch (error: Exception) {
+                val syncError = normalizeSharedWalletSyncError(error)
+                // Authentication can recover; do not burn a row's retry budget or alter its payload.
+                if (syncError is SharedWalletSessionRequiredException) throw syncError
                 failed++
                 val markedFailed = outboxDao.updateStatus(
                     operationId = item.operationId,
@@ -205,7 +210,12 @@ class SyncOutboxProcessor internal constructor(
                     expectedStatus = item.status,
                     status = SyncOutboxEntity.STATUS_FAILED,
                     retryCount = item.retryCount + 1,
-                    lastError = error.message?.take(MAX_ERROR_LENGTH) ?: error::class.simpleName,
+                    // Persist only fixed codes, never raw request errors (which can include headers).
+                    lastError = if (syncError is SharedWalletPermissionDeniedException) {
+                        SyncOutboxEntity.ERROR_PERMISSION_DENIED
+                    } else {
+                        SyncOutboxEntity.ERROR_PUSH_FAILED
+                    },
                     updatedAt = now,
                 )
                 if (markedFailed > 0) {
@@ -306,7 +316,6 @@ class SyncOutboxProcessor internal constructor(
 
     companion object {
         const val DEFAULT_MAX_RETRIES = 5
-        private const val MAX_ERROR_LENGTH = 240
         private const val MAX_NOTE_LENGTH = 200
     }
 }
