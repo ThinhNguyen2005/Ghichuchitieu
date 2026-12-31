@@ -1,0 +1,108 @@
+name: Dependency and supply-chain report
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '**/*.gradle'
+      - '**/*.gradle.kts'
+      - '**/gradle.properties'
+      - 'gradle/**'
+      - 'gradlew*'
+      - '.github/dependabot.yml'
+      - '.github/workflows/**'
+      - '.github/qa/notepay-dependency-graph.init.gradle'
+      - '.github/qa/*supply_chain.py'
+      - '.github/qa/*supply-chain.py'
+  schedule:
+    - cron: '24 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: notepay-supply-chain-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  report:
+    name: Verify Wrapper and report resolved Full/Play dependencies
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GRADLE_USER_HOME: ${{ runner.temp }}/notepay-supply-gradle
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          distribution: jetbrains
+          java-version: '21'
+
+      - name: Check reviewed Wrapper and verify strict fixture controls
+        run: |
+          set -euo pipefail
+          python3 -B .github/qa/test_notepay_supply_chain.py
+          python3 -B .github/qa/notepay-supply-chain.py fixture "$GITHUB_WORKSPACE"
+
+      - name: Export release runtime dependency graphs
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          target="$RUNNER_TEMP/notepay-supply-report"
+          mkdir -p "$target"
+          tool="$GITHUB_WORKSPACE/.github/qa/notepay-supply-chain.py"
+          init="$GITHUB_WORKSPACE/.github/qa/notepay-dependency-graph.init.gradle"
+          graph() (
+            cd "$1"
+            python3 -B "$tool" wrapper .
+            test ! -f app/signing.properties
+            test ! -f app/google-services.json
+            java -cp gradle/wrapper/gradle-wrapper.jar org.gradle.wrapper.GradleWrapperMain \
+              --no-daemon --console=plain --init-script "$init" \
+              "-Dnotepay.graph.output=$2" :app:notePaySupplyChainGraph
+          )
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
+            [[ "$(git rev-parse HEAD^1)" == "$BASE_SHA" && "$(git rev-parse HEAD^2)" == "$HEAD_SHA" ]]
+            git worktree add --detach "$RUNNER_TEMP/notepay-supply-base" "$BASE_SHA"
+            graph "$RUNNER_TEMP/notepay-supply-base" "$target/base.json"
+          fi
+          graph "$GITHUB_WORKSPACE" "$target/candidate.json"
+          printf 'candidate=%s\nbase=%s\n' "$(git rev-parse HEAD)" "${BASE_SHA:-not-applicable}" > "$target/commits.txt"
+
+      - name: Summarize changes and check public OSV advisories on default branch
+        id: summary
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          target="$RUNNER_TEMP/notepay-supply-report"
+          args=()
+          if [[ -f "$target/base.json" ]]; then args+=(--baseline "$target/base.json"); fi
+          if [[ "$GITHUB_EVENT_NAME" != pull_request && "$GITHUB_REF" == "refs/heads/$DEFAULT_BRANCH" ]]; then
+            args+=(--osv)
+          fi
+          exit_code=0
+          python3 -B .github/qa/notepay-supply-chain.py report "$target/candidate.json" "${args[@]}" \
+            --output "$target/report.json" --summary "$target/summary.md" || exit_code=$?
+          if [[ -s "$target/report.json" && -s "$target/summary.md" ]]; then
+            cat "$target/summary.md" >> "$GITHUB_STEP_SUMMARY"
+            echo "inventory_valid=true" >> "$GITHUB_OUTPUT"
+          fi
+          exit "$exit_code"
+
+      - name: Upload only dependency inventory and advisory metadata
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: ${{ always() && steps.summary.outputs.inventory_valid == 'true' }}
+        with:
+          name: notepay-supply-chain-report
+          path: ${{ runner.temp }}/notepay-supply-report/
+          retention-days: 14
+          if-no-files-found: warn
