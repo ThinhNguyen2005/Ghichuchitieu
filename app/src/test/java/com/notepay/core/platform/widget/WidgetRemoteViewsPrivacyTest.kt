@@ -49,6 +49,13 @@ class WidgetRemoteViewsPrivacyTest {
         assertThat(view.text(R.id.tv_glance_budget)).contains(MoneyFormatter.MASK)
         assertThat(view.findViewById<TextView>(R.id.tv_glance_remaining).visibility).isEqualTo(View.GONE)
         assertThat(view.text(R.id.tv_glance_remaining)).isEmpty()
+
+        WidgetUpdateHelper.buildRedactedSpentGlanceViews(context).reapply(context, view)
+        assertThat(view.text(R.id.tv_glance_wallet)).isEmpty()
+        assertThat(view.text(R.id.tv_glance_sub)).isEmpty()
+        assertThat(view.text(R.id.tv_glance_budget)).isEmpty()
+        assertThat(view.text(R.id.tv_glance_pct)).isEmpty()
+        assertThat(view.text(R.id.tv_glance_amount)).isEqualTo(MoneyFormatter.MASK)
     }
 
     @Test
@@ -74,6 +81,11 @@ class WidgetRemoteViewsPrivacyTest {
         assertThat(view.text(R.id.tv_pulse_meta)).isEqualTo(
             context.resources.getQuantityString(R.plurals.widget_pulse_tx_count, 1, 1),
         )
+        DailyPulseWidgetUpdater.buildRedactedViews(context).reapply(context, view)
+        assertThat(view.text(R.id.tv_pulse_amount)).isEqualTo(MoneyFormatter.MASK)
+        assertThat(view.text(R.id.tv_pulse_meta)).isEmpty()
+        assertThat(view.text(R.id.tv_pulse_streak)).isEmpty()
+        assertThat(view.text(R.id.tv_pulse_week_ratio)).isEmpty()
     }
 
     private fun View.text(id: Int): String = findViewById<TextView>(id).text.toString()

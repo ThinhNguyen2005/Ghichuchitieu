@@ -48,6 +48,7 @@ internal class WidgetUpdateCoordinator {
         kind: WidgetKind,
         widgetIds: IntArray,
         timeoutMs: Long = DEFAULT_TIMEOUT_MS,
+        privacyMask: Boolean = false,
         fetch: suspend () -> T,
         commit: suspend (widgetId: Int, data: T) -> Unit,
     ): UpdateResult {
@@ -58,7 +59,7 @@ internal class WidgetUpdateCoordinator {
         return try {
             withTimeoutOrNull(timeoutMs) {
                 val data = fetch()
-                val committedCount = commitIfCurrent(kind, tokens, data, commit)
+                val committedCount = commitIfCurrent(kind, tokens, data, privacyMask, commit)
                 if (committedCount > 0) UpdateResult.COMMITTED else UpdateResult.STALE_DROPPED
             } ?: UpdateResult.TIMED_OUT
         } catch (cancelled: CancellationException) {
@@ -68,6 +69,18 @@ internal class WidgetUpdateCoordinator {
             UpdateResult.FAILED
         }
     }
+
+    /**
+     * Invalidates already-running fetches and publishes a prebuilt, non-sensitive placeholder
+     * under the same per-widget commit mutex. A newer ordinary refresh must not suppress this
+     * redaction; it can fail after claiming a new generation.
+     */
+    suspend fun <T : Any> publishPrivacyMask(
+        kind: WidgetKind,
+        widgetIds: IntArray,
+        maskedData: T,
+        commit: suspend (widgetId: Int, data: T) -> Unit,
+    ): UpdateResult = runUpdate(kind, widgetIds, privacyMask = true, fetch = { maskedData }, commit = commit)
 
     private fun claimTokens(
         kind: WidgetKind,
@@ -85,6 +98,7 @@ internal class WidgetUpdateCoordinator {
         kind: WidgetKind,
         tokens: Map<Int, Long>,
         data: T,
+        privacyMask: Boolean,
         commit: suspend (widgetId: Int, data: T) -> Unit,
     ): Int {
         var committedCount = 0
@@ -97,7 +111,7 @@ internal class WidgetUpdateCoordinator {
                 val isCurrent = synchronized(stateLock) {
                     latestGenerations[key] == token
                 }
-                if (isCurrent) {
+                if (isCurrent || privacyMask) {
                     commit(widgetId, data)
                     committedCount++
                 }

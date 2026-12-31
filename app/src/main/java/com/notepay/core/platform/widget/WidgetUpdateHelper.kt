@@ -12,9 +12,12 @@ import com.notepay.R
 import com.notepay.domain.money.Money
 import com.notepay.core.designsystem.formatter.MoneyFormatter
 import dagger.hilt.android.EntryPointAccessors
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.launch
 import kotlinx.datetime.TimeZone
@@ -262,6 +265,65 @@ object WidgetUpdateHelper {
                 views.setTextViewText(R.id.tv_glance_remaining, "")
                 views.setViewVisibility(R.id.tv_glance_remaining, View.GONE)
             }
+        }
+    }
+
+    /**
+     * The user explicitly enabled hide balance. Replace existing launcher content before any
+     * repository queries; failed or slow refresh must not leave the previous amounts visible.
+     */
+    fun notifyPrivacyChanged(context: Context, hidden: Boolean) {
+        val appContext = context.applicationContext
+        if (!hidden) {
+            notifyWidgetsDataChanged(appContext)
+            return
+        }
+        // Complete the redaction even if the originating ViewModel leaves the screen.
+        widgetScope.launch {
+            try {
+                redactBalances(appContext)
+                notifyWidgetsDataChanged(appContext)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Launcher service may be unavailable; later widget refresh can recover.
+            }
+        }
+    }
+
+    private suspend fun redactBalances(context: Context): Unit = withContext(Dispatchers.IO) {
+        val appContext = context.applicationContext
+        val manager = AppWidgetManager.getInstance(appContext) ?: return@withContext
+        coroutineScope<Unit> {
+            launch {
+                WidgetUpdateCoordinator.shared.publishPrivacyMask(
+                    kind = WidgetUpdateCoordinator.WidgetKind.SPENT_GLANCE,
+                    widgetIds = manager.getAppWidgetIds(ComponentName(appContext, SpentGlanceWidgetReceiver::class.java)),
+                    maskedData = buildRedactedSpentGlanceViews(appContext),
+                    commit = { id, views -> manager.updateAppWidget(id, views) },
+                )
+            }
+            launch {
+                WidgetUpdateCoordinator.shared.publishPrivacyMask(
+                    kind = WidgetUpdateCoordinator.WidgetKind.DAILY_PULSE,
+                    widgetIds = manager.getAppWidgetIds(ComponentName(appContext, DailyPulseWidgetReceiver::class.java)),
+                    maskedData = DailyPulseWidgetUpdater.buildRedactedViews(appContext),
+                    commit = { id, views -> manager.updateAppWidget(id, views) },
+                )
+            }
+        }
+    }
+
+    internal fun buildRedactedSpentGlanceViews(context: Context): RemoteViews {
+        val month = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault()).month.number
+        return buildSpentGlanceViews(
+            context,
+            SpentGlanceViewData(month, null, Money.ZERO, Money.ZERO, 0, null, null, true),
+        ).apply {
+            setTextViewText(R.id.tv_glance_wallet, "")
+            setTextViewText(R.id.tv_glance_sub, "")
+            setTextViewText(R.id.tv_glance_budget, "")
+            setTextViewText(R.id.tv_glance_pct, "")
         }
     }
 

@@ -167,6 +167,15 @@ object DailyPulseWidgetUpdater {
         }
     }
 
+    internal fun buildRedactedViews(context: Context): RemoteViews =
+        buildViews(context, DailyPulse(0, false, 0L, 0, emptyList()), hidden = true).apply {
+            setTextViewText(R.id.tv_pulse_streak, "")
+            setTextViewText(R.id.tv_pulse_week_ratio, "")
+            setTextViewText(R.id.tv_pulse_meta, "")
+            dotViewIds.forEach { setImageViewResource(it, R.drawable.widget_pulse_dot_empty) }
+            setContentDescription(R.id.pulse_week_row, "")
+        }
+
     private fun buildMetaText(
         context: Context,
         pulse: DailyPulse,

@@ -875,6 +875,78 @@ class WidgetUpdateCoordinatorTest {
         assertThat(flags).containsExactly(true, true)
     }
 
+    @Test
+    fun `explicit mask supersedes visible refresh despite subsequent repository failure`() = runTest {
+        val coordinator = WidgetUpdateCoordinator()
+        val commits = mutableListOf<String>()
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val ids = intArrayOf(63)
+        coordinator.runUpdate(WidgetKind.SPENT_GLANCE, ids, fetch = { "visible" }, commit = { _, v -> commits.add(v) })
+        val stale = async {
+            coordinator.runUpdate(
+                kind = WidgetKind.SPENT_GLANCE,
+                widgetIds = ids,
+                fetch = {
+                    started.complete(Unit)
+                    release.await()
+                    "old visible"
+                },
+                commit = { _, v -> commits.add(v) },
+            )
+        }
+        started.await()
+        val hidden = coordinator.publishPrivacyMask(WidgetKind.SPENT_GLANCE, ids, "masked") { _, v -> commits.add(v) }
+        val failed = coordinator.runUpdate<String>(
+            kind = WidgetKind.SPENT_GLANCE,
+            widgetIds = ids,
+            fetch = { throw IOException("query failed") },
+            commit = { _, v -> commits.add(v) },
+        )
+        release.complete(Unit)
+        assertThat(hidden).isEqualTo(UpdateResult.COMMITTED)
+        assertThat(failed).isEqualTo(UpdateResult.FAILED)
+        assertThat(stale.await()).isEqualTo(UpdateResult.STALE_DROPPED)
+        assertThat(commits).containsExactly("visible", "masked").inOrder()
+    }
+
+    @Test
+    fun `new failed refresh cannot supersede mask waiting for existing commit`() = runTest {
+        val coordinator = WidgetUpdateCoordinator()
+        val commits = mutableListOf<String>()
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val ids = intArrayOf(64)
+        val old = async {
+            coordinator.runUpdate(
+                kind = WidgetKind.DAILY_PULSE,
+                widgetIds = ids,
+                fetch = { "visible" },
+                commit = { _, value ->
+                    entered.complete(Unit)
+                    release.await()
+                    commits.add(value)
+                },
+            )
+        }
+        entered.await()
+        val mask = async {
+            coordinator.publishPrivacyMask(WidgetKind.DAILY_PULSE, ids, "masked") { _, v -> commits.add(v) }
+        }
+        runCurrent()
+        val failed = coordinator.runUpdate<String>(
+            kind = WidgetKind.DAILY_PULSE,
+            widgetIds = ids,
+            fetch = { throw IOException("offline") },
+            commit = { _, v -> commits.add(v) },
+        )
+        release.complete(Unit)
+        assertThat(old.await()).isEqualTo(UpdateResult.COMMITTED)
+        assertThat(mask.await()).isEqualTo(UpdateResult.COMMITTED)
+        assertThat(failed).isEqualTo(UpdateResult.FAILED)
+        assertThat(commits).containsExactly("visible", "masked").inOrder()
+    }
+
     private fun createWallet(id: Long, name: String): Wallet = Wallet(
         id = id,
         name = name,
