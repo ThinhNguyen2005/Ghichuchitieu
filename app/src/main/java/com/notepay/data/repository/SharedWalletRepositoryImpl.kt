@@ -18,6 +18,7 @@ import com.notepay.data.remote.supabase.dto.RemoteSharedWalletMemberDto
 import com.notepay.data.remote.supabase.dto.UpdateSharedWalletMemberDto
 import com.notepay.data.sync.SharedWalletRealtimeManager
 import com.notepay.data.sync.SyncOutboxProcessor
+import com.notepay.data.sync.normalizeSharedWalletSyncError
 import com.notepay.di.IoDispatcher
 import com.notepay.domain.model.AccountNature
 import com.notepay.domain.model.SharedWalletInvite
@@ -31,9 +32,11 @@ import com.notepay.domain.model.WalletType
 import com.notepay.domain.money.Money
 import com.notepay.domain.repository.AuthRepository
 import com.notepay.domain.repository.SharedWalletRepository
+import com.notepay.domain.shared.SharedWalletSessionRequiredException
 import dagger.hilt.android.qualifiers.ApplicationContext
 import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.auth.auth
+import io.github.jan.supabase.auth.status.SessionStatus
 import io.github.jan.supabase.postgrest.postgrest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -285,26 +288,35 @@ class SharedWalletRepositoryImpl internal constructor(
         Unit
     }
 
-    override suspend fun syncAllSharedWallets(): Result<SyncSummary> = executeCloudCall { client ->
-        val uid = client.auth.currentUserOrNull()?.id
-        val pushResult = outboxProcessor.processPending()
-        var pulledWallets = 0
-        var pulledTransactions = 0
-
-        if (uid != null) {
-            pulledWallets = pullJoinedWalletsMetadata(client, uid)
-        }
-        val localSharedWallets = walletDao.getSharedWallets().map(walletMapper::toDomain)
-        for (wallet in localSharedWallets) {
-            pulledTransactions += pullWalletTransactions(wallet)
-        }
-        SyncSummary(
-            pushedCount = pushResult.syncedCount,
-            failedPushCount = pushResult.failedCount,
-            pulledTransactionsCount = pulledTransactions,
-            pulledWalletsCount = pulledWallets,
+    override suspend fun syncAllSharedWallets(): Result<SyncSummary> =
+        executeCloudCall { client ->
+            val auth = client.auth
+            auth.awaitInitialization()
+            // SDK refresh failures are transient. Neither they nor an absent session may push.
+            check(auth.sessionStatus.value !is SessionStatus.RefreshFailure) {
+                "Shared wallet session refresh unavailable"
+            }
+            val uid = auth.currentUserOrNull()?.id ?: throw SharedWalletSessionRequiredException()
+            val pushResult = outboxProcessor.processPending()
+            val pulledWallets = pullJoinedWalletsMetadata(client, uid)
+            var pulledTransactions = 0
+            val localSharedWallets = walletDao.getSharedWallets().map(walletMapper::toDomain)
+            for (wallet in localSharedWallets) {
+                pulledTransactions += pullWalletTransactions(wallet)
+            }
+            val backlog = syncOutboxDao.getBacklog(SyncOutboxProcessor.DEFAULT_MAX_RETRIES)
+            SyncSummary(
+                pushedCount = pushResult.syncedCount,
+                failedPushCount = pushResult.failedCount,
+                pulledTransactionsCount = pulledTransactions,
+                pulledWalletsCount = pulledWallets,
+                pendingPushCount = backlog.pendingCount,
+                retryablePushCount = backlog.retryableCount,
+            )
+        }.fold(
+            onSuccess = { Result.success(it) },
+            onFailure = { Result.failure(normalizeSharedWalletSyncError(it)) },
         )
-    }
 
     override suspend fun startRealtimeSync() {
         realtimeManager.startForJoinedWallets()

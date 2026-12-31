@@ -54,8 +54,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.notepay.R
 import com.notepay.core.designsystem.component.effect.iosCardShadow
+import com.notepay.core.designsystem.component.effect.rememberAmbientAnimationActive
 import com.notepay.core.designsystem.theme.AppTheme
-import com.notepay.core.navigation.rememberNotePayReducedMotion
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -100,8 +100,8 @@ internal fun FeedbackStatusIcon(
     tint: Color,
     modifier: Modifier = Modifier,
 ) {
-    val reducedMotion = rememberNotePayReducedMotion()
-    val iconModifier = if (type == FeedbackType.Pending && !reducedMotion) {
+    val animationActive = rememberAmbientAnimationActive()
+    val iconModifier = if (type == FeedbackType.Pending && animationActive) {
         val transition = rememberInfiniteTransition(label = "feedback_pending_sync")
         val rotation by transition.animateFloat(
             initialValue = 0f,

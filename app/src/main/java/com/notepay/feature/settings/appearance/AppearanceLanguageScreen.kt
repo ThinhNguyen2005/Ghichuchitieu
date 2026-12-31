@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -31,6 +32,7 @@ import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Vibration
 import androidx.compose.material.icons.rounded.Wallpaper
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.WaterDrop
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -66,6 +68,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -397,6 +400,15 @@ fun AppearanceLanguageScreen(
                             )
                         },
                     )
+                    HorizontalDivider(
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                        thickness = 0.5.dp,
+                        color = AppTheme.colors.hairline,
+                    )
+                    SeasonalEffectsSetting(
+                        enabled = uiState.seasonalThemesEnabled,
+                        onEnabledChange = viewModel::setSeasonalThemesEnabled,
+                    )
                 }
             }
 
@@ -592,6 +604,26 @@ private fun ItemDivider() {
         modifier = Modifier.padding(start = 70.dp, end = 16.dp),
         thickness = 0.5.dp,
         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+    )
+}
+
+@Composable
+internal fun SeasonalEffectsSetting(
+    enabled: Boolean,
+    onEnabledChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    AppearanceSettingRow(
+        icon = Icons.Rounded.AutoAwesome,
+        iconTint = AppTheme.colors.warning,
+        title = stringResource(R.string.appearance_seasonal_themes_title),
+        subtitle = stringResource(R.string.appearance_seasonal_themes_desc),
+        modifier = modifier.toggleable(
+            value = enabled,
+            role = Role.Switch,
+            onValueChange = onEnabledChange,
+        ),
+        trailing = { Switch(checked = enabled, onCheckedChange = null) },
     )
 }
 

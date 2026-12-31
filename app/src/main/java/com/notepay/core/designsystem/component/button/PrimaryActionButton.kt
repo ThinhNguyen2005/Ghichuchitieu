@@ -19,11 +19,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.notepay.core.designsystem.theme.AppTheme
 import com.notepay.core.navigation.notePayPressScale
+
+internal const val SEASONAL_OVERLAY_TAG = "seasonal-cta-overlay"
 
 /**
  * Primary pill CTA button following NotePay v5 (`ink` / `onInk` defaults), resilient to
@@ -39,6 +42,8 @@ fun PrimaryActionButton(
     leadingIcon: ImageVector? = null,
     containerColor: Color = AppTheme.colors.ink,
     contentColor: Color = AppTheme.colors.onInk,
+    disabledContainerColor: Color = AppTheme.colors.surfaceSunken,
+    disabledContentColor: Color = AppTheme.colors.textMuted,
     accent: SeasonalAccent = LocalSeasonalAccent.current,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
@@ -56,6 +61,8 @@ fun PrimaryActionButton(
             colors = ButtonDefaults.buttonColors(
                 containerColor = containerColor,
                 contentColor = contentColor,
+                disabledContainerColor = disabledContainerColor,
+                disabledContentColor = disabledContentColor,
             ),
             contentPadding = PaddingValues(horizontal = 24.dp, vertical = 14.dp),
             modifier = Modifier
@@ -83,8 +90,11 @@ fun PrimaryActionButton(
             }
         }
 
-        if (enabled && accent is SeasonalAccent.SnowCap) {
-            SnowCapOverlay(modifier = Modifier.matchParentSize())
+        if (enabled && accent != SeasonalAccent.None) {
+            SeasonalAccentOverlay(
+                accent = accent,
+                modifier = Modifier.matchParentSize().testTag(SEASONAL_OVERLAY_TAG),
+            )
         }
     }
 }
