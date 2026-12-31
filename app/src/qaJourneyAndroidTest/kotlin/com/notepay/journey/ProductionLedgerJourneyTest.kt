@@ -14,10 +14,12 @@ import android.view.WindowManager
 import android.view.inspector.WindowInspector
 import androidx.annotation.StringRes
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
@@ -44,6 +46,7 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipe
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
 import androidx.compose.ui.unit.width
@@ -546,8 +549,8 @@ class ProductionLedgerJourneyTest {
     }
 
     private fun readTable(table: String): List<List<String?>> = readLedger { db ->
-        require(table in setOf("transactions", "bill_split_create_receipts"))
-        val order = if (table == "transactions") "id" else "request_id"
+        require(table in setOf("transactions", "wallets", "bill_split_create_receipts"))
+        val order = if (table == "bill_split_create_receipts") "request_id" else "id"
         db.rawQuery("SELECT * FROM $table ORDER BY $order", null).use { cursor ->
             buildList {
                 while (cursor.moveToNext()) add(
@@ -1148,6 +1151,110 @@ class ProductionLedgerJourneyTest {
         }
     }
 
+    private data class HistoryTextEvidence(
+        val visible: Boolean,
+        val bounds: Rect,
+        val fullyUnclipped: Boolean,
+        val fullLayout: Boolean,
+        val detail: String,
+    )
+
+    private fun historyTextEvidence(matcher: SemanticsMatcher): List<HistoryTextEvidence> {
+        val collection = compose.onAllNodes(matcher, useUnmergedTree = true)
+        return collection.fetchSemanticsNodes().mapIndexed { index, node ->
+            val layouts = mutableListOf<TextLayoutResult>()
+            val action = node.config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action
+            val obtained = action != null && compose.runOnIdle { action(layouts) }
+            val full = obtained && layouts.isNotEmpty() && layouts.all { layout ->
+                layout.lineCount > 0 && !layout.didOverflowHeight && !layout.didOverflowWidth &&
+                    !layout.multiParagraph.didExceedMaxLines &&
+                    (0 until layout.lineCount).none { layout.isLineEllipsized(it) }
+            }
+            val detail = layouts.map { layout ->
+                "lines=${layout.lineCount},size=${layout.size},overflowWidth=${layout.didOverflowWidth}," +
+                    "overflowHeight=${layout.didOverflowHeight},maxLines=${layout.multiParagraph.didExceedMaxLines}," +
+                    "ellipsized=${(0 until layout.lineCount).count { layout.isLineEllipsized(it) }}"
+            }
+            HistoryTextEvidence(
+                visible = collection[index].isDisplayed(),
+                bounds = node.boundsInRoot,
+                fullyUnclipped = node.boundsInRoot.width >= node.size.width - 2f &&
+                    node.boundsInRoot.height >= node.size.height - 2f,
+                fullLayout = full,
+                detail = "nodeSize=${node.size}, layout=$detail",
+            )
+        }
+    }
+
+    private fun verifyLinkedHistoryRow(incomeId: Long) {
+        val fixture = historyRows().single { it.note == "QA Link" }
+        assertEquals(incomeId, fixture.reconciliationId)
+        assertTrue(fixture.paid)
+        assertEquals(1_100_000L, fixture.cents)
+        val note = hasText("QA Link")
+        val locked = hasText(label(R.string.feedback_reconciliation_locked))
+        val amount = hasText(MoneyFormatter.format(Money(fixture.cents)))
+        val paid = hasText(label(R.string.debt_paid))
+        val fallback = hasText(label(R.string.debt_transaction_fallback))
+        val list = hasScrollAction()
+        val footer = clickText(R.string.action_confirm_payment)
+        val gutterPx = with(compose.density) { 8.dp.toPx() }
+        var sawNote = false
+        var sawLocked = false
+        var lastEvidence = "<not captured>"
+        try {
+            for (step in 0..8) {
+                val viewportNode = awaitDisplayed(list)
+                val viewport = viewportNode.fetchSemanticsNode().boundsInRoot
+                val footerBounds = awaitDisplayed(footer).fetchSemanticsNode().boundsInRoot
+                val visibleBottom = minOf(viewport.bottom, footerBounds.top)
+                val visibleHeight = visibleBottom - viewport.top
+                val noteEvidence = historyTextEvidence(note)
+                val lockedEvidence = historyTextEvidence(locked)
+                val amountEvidence = historyTextEvidence(amount)
+                val owner = hasAnyDescendant(note) and hasAnyDescendant(locked) and hasAnyDescendant(amount)
+                val rowOwners = historyActionGeometry(owner and !hasAnyDescendant(owner))
+                lastEvidence = "viewport=$viewport,footer=$footerBounds,bottom=$visibleBottom, " +
+                    "note=$noteEvidence,locked=$lockedEvidence,amount=$amountEvidence, " +
+                    "paid=${historyTextEvidence(paid)},fallback=${historyTextEvidence(fallback)},rowOwners=$rowOwners"
+                check(noteEvidence.size <= 1 && lockedEvidence.size <= 1) { "Ambiguous linked row text" }
+                fun usable(text: HistoryTextEvidence): Boolean =
+                    text.visible && text.fullyUnclipped && text.bounds.top >= viewport.top - 2f &&
+                        text.bounds.bottom <= visibleBottom + 2f
+                for ((kind, evidence) in listOf("note" to noteEvidence, "locked" to lockedEvidence)) {
+                    for (text in evidence.filter(::usable)) {
+                        assertTrue("Actual linked $kind text is truncated or lacks its layout: $text", text.fullLayout)
+                        assertTrue("Actual linked $kind has no width", text.bounds.width > 0f)
+                    }
+                }
+                sawNote = sawNote || noteEvidence.any { usable(it) && it.fullLayout }
+                sawLocked = sawLocked || lockedEvidence.any { usable(it) && it.fullLayout }
+                if (sawNote && sawLocked) return
+                if (step == 8) break
+                assertTrue("Actual list viewport cannot receive a safe scroll", visibleHeight >= with(compose.density) { 48.dp.toPx() })
+                val before = viewportNode.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value()
+                viewportNode.performTouchInput {
+                    swipe(
+                        Offset(gutterPx, visibleHeight * 0.8f),
+                        Offset(gutterPx, visibleHeight * 0.2f),
+                        durationMillis = 400,
+                    )
+                }
+                compose.waitForIdle()
+                val after = awaitDisplayed(list).fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value()
+                assertTrue("History list did not advance to linked row: $before to $after", after > before)
+            }
+            throw AssertionError("Actual linked note and locked status were not both visibly reachable")
+        } catch (failure: Throwable) {
+            throw AssertionError(
+                "Linked fixture id=${fixture.id},parent=${fixture.parentId},cents=${fixture.cents}," +
+                    "paid=${fixture.paid},reconciliationId=${fixture.reconciliationId}; " +
+                    "sawNote=$sawNote,sawLocked=$sawLocked; $lastEvidence",
+                failure,
+            )
+        }
+    }
+
     private fun verifyActualDebtorQrControl() {
         val beforeWallets = readTable("wallets")
         val qr = scrollTo(clickDescription(R.string.billsplit_setup_vietqr_short)).assertIsEnabled()
@@ -1256,8 +1363,7 @@ class ProductionLedgerJourneyTest {
 
             openBillSplit()
             openHistoryRoute()
-            scrollTo(hasText("QA Link")).assertIsDisplayed()
-            scrollTo(hasText(label(R.string.feedback_reconciliation_locked))).assertIsDisplayed()
+            verifyLinkedHistoryRow(incomeId)
             assertEquals("Linked row must not offer Delete", 0, count(locked))
             tapRouteBack(R.string.action_back, hasText(label(R.string.bill_split_title)))
             verifyActualDebtorQrControl()
