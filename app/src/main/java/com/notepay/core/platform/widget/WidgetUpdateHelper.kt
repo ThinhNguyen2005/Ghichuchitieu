@@ -124,7 +124,7 @@ object WidgetUpdateHelper {
             globalBudget
         }
 
-        val hidden = entryPoint.appSettingsDataStore().homeBalanceHidden.firstOrNull() ?: false
+        val hidden = entryPoint.appSettingsDataStore().homeBalanceHidden.firstOrNull() ?: true
         return SpentGlanceViewData(
             month = today.month.number,
             walletName = activeWallet?.name,
@@ -148,7 +148,7 @@ object WidgetUpdateHelper {
         val hidden: Boolean,
     )
 
-    private fun buildSpentGlanceViews(
+    internal fun buildSpentGlanceViews(
         context: Context,
         data: SpentGlanceViewData,
     ): RemoteViews {
@@ -222,6 +222,7 @@ object WidgetUpdateHelper {
                     R.id.tv_glance_budget,
                     context.getString(R.string.widget_spent_glance_budget_progress, mask, mask, progressPercent),
                 )
+                views.setTextViewText(R.id.tv_glance_remaining, "")
                 views.setViewVisibility(R.id.tv_glance_remaining, View.GONE)
             } else {
                 views.setTextViewText(
@@ -258,6 +259,7 @@ object WidgetUpdateHelper {
                     context.getString(R.string.widget_glance_top_category, data.topCategoryName),
                 )
             } else {
+                views.setTextViewText(R.id.tv_glance_remaining, "")
                 views.setViewVisibility(R.id.tv_glance_remaining, View.GONE)
             }
         }

@@ -837,6 +837,44 @@ class WidgetUpdateCoordinatorTest {
         }
     }
 
+    @Test
+    fun `absent privacy state never defaults to visible balances`() = runTest {
+        val context = mockk<Context>(relaxed = true)
+        every { context.applicationContext } returns context
+        val manager = mockk<AppWidgetManager>(relaxed = true)
+        val flags = mutableListOf<Boolean>()
+        val wallet = createWallet(1L, "Main")
+
+        val glance = WidgetUpdateHelper.updateSpentGlanceWidgetsNow(
+            context = context,
+            appWidgetManager = manager,
+            appWidgetIds = intArrayOf(52),
+            coordinator = WidgetUpdateCoordinator(),
+            entryPointProvider = {
+                createSpentGlanceEntryPoint(wallet, flowOf(createSummary(12, 100_00L)), flowOf())
+            },
+            viewFactory = { _, data ->
+                flags.add(data.hidden)
+                mockk(relaxed = true)
+            },
+        )
+        val pulse = DailyPulseWidgetUpdater.updateNow(
+            context = context,
+            appWidgetManager = manager,
+            ids = intArrayOf(53),
+            coordinator = WidgetUpdateCoordinator(),
+            entryPointProvider = { createDailyPulseEntryPoint(flowOf()) },
+            viewFactory = { _, _, hidden ->
+                flags.add(hidden)
+                mockk(relaxed = true)
+            },
+        )
+
+        assertThat(glance).isEqualTo(UpdateResult.COMMITTED)
+        assertThat(pulse).isEqualTo(UpdateResult.COMMITTED)
+        assertThat(flags).containsExactly(true, true)
+    }
+
     private fun createWallet(id: Long, name: String): Wallet = Wallet(
         id = id,
         name = name,
