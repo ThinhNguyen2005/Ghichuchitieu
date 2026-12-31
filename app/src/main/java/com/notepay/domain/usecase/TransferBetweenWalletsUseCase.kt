@@ -70,10 +70,7 @@ class TransferBetweenWalletsUseCase internal constructor(
             }
 
             requireTransferPermissions(fromWallet, toWallet)
-            if (fromWallet?.isShared == true || toWallet?.isShared == true ||
-                fromWallet?.remoteId != null || toWallet?.remoteId != null
-            ) throw SharedTransferUnsupportedException()
-            requireTransferPermissions(fromWallet, toWallet)
+            if (hasCloudIdentity(fromWallet) || hasCloudIdentity(toWallet)) throw SharedTransferUnsupportedException()
 
             val resolvedIncomingAmount = resolveIncomingAmount(
                 outgoingAmount = amount,
@@ -126,6 +123,9 @@ class TransferBetweenWalletsUseCase internal constructor(
     } catch (error: Throwable) {
         Result.failure(error)
     }
+
+    private fun hasCloudIdentity(wallet: Wallet?): Boolean =
+        wallet?.isShared == true || wallet?.remoteId != null
 
     private fun requireTransferPermissions(fromWallet: Wallet?, toWallet: Wallet?) {
         if (fromWallet != null && !SharedWalletPermissionGuard.canAddTransaction(fromWallet)) {

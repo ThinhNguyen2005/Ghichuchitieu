@@ -13,6 +13,7 @@ import com.notepay.domain.money.Money
 import com.notepay.domain.repository.TransactionRepository
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.verify
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
 import kotlin.time.Instant
@@ -69,6 +70,7 @@ class BudgetThresholdAlertCheckerTest {
 
         val result = BudgetThresholdAlertChecker.evaluate(context, txRepo, incomeTx, wallet)
         assertThat(result).isNull()
+        verify(exactly = 0) { txRepo.observeWalletStats(any(), any()) }
     }
 
     @Test

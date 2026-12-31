@@ -313,41 +313,7 @@ class SubscriptionViewModel internal constructor(
     fun renewSubscription(subscription: Subscription, recordExpense: Boolean = false) {
         viewModelScope.launch {
             try {
-                ledgerOrigin.run {
-                    val nextDue = subscription.nextDueDate.plus(
-                        subscription.repeatMonths, DateTimeUnit.MONTH, timeZone,
-                    )
-                    val authority = ledgerAuthority
-                    if (authority == null) {
-                        // Isolated UI fixtures; production always injects authority.
-                        if (recordExpense) recordRenewalExpenseIfPossible(subscription)
-                        subscriptionRepository.updateNextDueDate(subscription.id, nextDue)
-                    } else {
-                        val expense = if (recordExpense) renewalExpense(subscription, localOnly = true) else null
-                        val origin = ledgerOrigin.snapshot() ?: throw com.notepay.domain.model.StaleLedgerDraftException()
-                        authority.transact(origin) {
-                            val persisted = checkNotNull(subscriptionRepository.getById(subscription.id))
-                            check(persisted == subscription) { "Subscription changed; reopen renewal" }
-                            if (expense != null) {
-                                val wallet = checkNotNull(walletRepository?.getById(expense.walletId))
-                                check(!wallet.isShared && !wallet.isArchived && wallet.remoteId == null) {
-                                    "Local wallet required for renewal"
-                                }
-                                checkNotNull(addTransactionUseCase).invokeInTransaction(expense)
-                            }
-                            subscriptionRepository.updateNextDueDate(subscription.id, nextDue)
-                        }
-                        if (expense != null && ledgerOrigin.isCurrent()) {
-                            try {
-                                checkNotNull(addTransactionUseCase).afterTransactionCommitted(expense)
-                            } catch (cancelled: CancellationException) {
-                                throw cancelled
-                            } catch (_: Exception) {
-                                // The ledger renewal committed; notification failure must not request another payment.
-                            }
-                        }
-                    }
-                }
+                ledgerOrigin.run { renewWithinOrigin(subscription, recordExpense) }
                 if (!ledgerOrigin.isCurrent()) return@launch
                 _feedback.emit(
                     UiFeedback(
@@ -367,6 +333,43 @@ class SubscriptionViewModel internal constructor(
                         onAction = { renewSubscription(subscription, recordExpense) },
                     ),
                 )
+            }
+        }
+    }
+
+    /** Preserve the origin and the single Room commit across the renewal and optional expense. */
+    private suspend fun renewWithinOrigin(subscription: Subscription, recordExpense: Boolean) {
+        val nextDue = subscription.nextDueDate.plus(
+            subscription.repeatMonths, DateTimeUnit.MONTH, timeZone,
+        )
+        val authority = ledgerAuthority
+        if (authority == null) {
+            // Isolated UI fixtures; production always injects authority.
+            if (recordExpense) recordRenewalExpenseIfPossible(subscription)
+            subscriptionRepository.updateNextDueDate(subscription.id, nextDue)
+        } else {
+            val expense = if (recordExpense) renewalExpense(subscription, localOnly = true) else null
+            val origin = ledgerOrigin.snapshot() ?: throw com.notepay.domain.model.StaleLedgerDraftException()
+            authority.transact(origin) {
+                val persisted = checkNotNull(subscriptionRepository.getById(subscription.id))
+                check(persisted == subscription) { "Subscription changed; reopen renewal" }
+                if (expense != null) {
+                    val wallet = checkNotNull(walletRepository?.getById(expense.walletId))
+                    check(!wallet.isShared && !wallet.isArchived && wallet.remoteId == null) {
+                        "Local wallet required for renewal"
+                    }
+                    checkNotNull(addTransactionUseCase).invokeInTransaction(expense)
+                }
+                subscriptionRepository.updateNextDueDate(subscription.id, nextDue)
+            }
+            if (expense != null && ledgerOrigin.isCurrent()) {
+                try {
+                    checkNotNull(addTransactionUseCase).afterTransactionCommitted(expense)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // The ledger renewal committed; notification failure must not request another payment.
+                }
             }
         }
     }

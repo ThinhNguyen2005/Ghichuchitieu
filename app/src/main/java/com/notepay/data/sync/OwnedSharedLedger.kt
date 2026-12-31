@@ -179,8 +179,7 @@ class OwnedSharedLedger @Inject constructor(
         val author = UUID.fromString(checkNotNull(remote.createdBy)).toString()
         // Outstanding owned local changes remain queued; never let a pull retire the outbox.
         if (previous?.syncStatus in setOf("PENDING", "FAILED")) return
-        if (previous != null && (previous.updatedAtEpochMs > updatedAt ||
-            previous.updatedAtEpochMs == updatedAt && previous.deletedAtEpochMs != null && deletedAt == null)) return
+        if (previous != null && shouldKeepPrevious(previous, updatedAt, deletedAt)) return
         val row = TransactionEntity(
             id = previous?.id ?: 0L,
             amountCents = remote.amountMinor, type = remote.type, category = Category.safeValueOf(remote.categoryId).id,
@@ -192,6 +191,12 @@ class OwnedSharedLedger @Inject constructor(
             updatedAtEpochMs = updatedAt, deletedAtEpochMs = deletedAt, scopeKey = scope,
         )
         if (row.id == 0L) dao.insertTransaction(row) else check(dao.updateTransaction(row) == 1)
+    }
+
+    private fun shouldKeepPrevious(previous: TransactionEntity, updatedAt: Long, deletedAt: Long?): Boolean {
+        val wouldResurrectTombstone = previous.updatedAtEpochMs == updatedAt &&
+            previous.deletedAtEpochMs != null && deletedAt == null
+        return previous.updatedAtEpochMs > updatedAt || wouldResurrectTombstone
     }
 
     private fun parseTime(raw: String): Long = Instant.parse(raw).toEpochMilliseconds().also { require(it > 0L) }

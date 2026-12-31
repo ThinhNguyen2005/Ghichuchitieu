@@ -124,7 +124,7 @@ class AuthRepositoryImpl internal constructor(
             ledgerAuth?.permit?.collect { permit ->
                 if (permit?.accountScope != null) hadVerifiedActor = true
                 else if (permit != null && auth.currentUser != null &&
-                    (hadVerifiedActor || attemptedLocalEpoch != permit.epoch)
+                    shouldReverifyLocal(hadVerifiedActor, attemptedLocalEpoch, permit.epoch)
                 ) {
                     // Also re-verify after cold-start restoration resumes at a new durable epoch.
                     // Record the attempt before transition so offline LOCAL fallback does not loop.
@@ -227,6 +227,9 @@ class AuthRepositoryImpl internal constructor(
     // Failure/cancellation only recovers personal data on the *same* boundary.
     // Never create a new boundary here: a newer auth selection or restore owns admission.
     // Re-verification happens separately; do not reuse an old failed operation's cloud bearer.
+    private fun shouldReverifyLocal(hadVerifiedActor: Boolean, attemptedEpoch: String?, epoch: String): Boolean =
+        hadVerifiedActor || attemptedEpoch != epoch
+
     private suspend fun recoverLocalAfterAuthFailure(expected: LedgerAuthority.Boundary?) {
         val coordinator = ledgerAuth ?: return
         if (expected == null) return

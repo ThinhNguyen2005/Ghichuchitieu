@@ -96,8 +96,12 @@ class ScopedWalletAccess @Inject constructor(
         val current = checkNotNull(authority.permit.value) { "Ledger unavailable" }
         authority.transact(current) {
             checkNotNull(dao.getWallet(null, id)) { "Local wallet not found" }
-            // Deliberately do not cascade any existing financial history.
-            check(dao.deleteEmptyLocalWallet(id) == 1) { "Wallet contains financial history; archive instead" }
+            // Preserve typed reconciliation feedback and refuse every form of
+            // financial history rather than cascading rows on wallet removal.
+            if (database.billSplitDao().hasReconciliationForWallet(id)) {
+                throw com.notepay.domain.model.ReconciledTransactionException()
+            }
+            require(dao.deleteEmptyLocalWallet(id) == 1) { "Wallet contains financial history; archive instead" }
         }
     }
 }

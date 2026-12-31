@@ -123,7 +123,12 @@ class LedgerAuthAdmissionTest {
             entered.await()
             val newer = authority.open(authority.beginBoundary(), LedgerAuthority.VerifiedActor(b, "synthetic"))
             task.setException(failure)
-            assertSame(failure, done.await().exceptionOrNull())
+            val reported = checkNotNull(done.await().exceptionOrNull())
+            // Coroutine stacktrace recovery may copy the same failure to preserve
+            // asynchronous stack. Verify its type/message and original causal identity.
+            assertEquals(failure.javaClass, reported.javaClass)
+            assertEquals(failure.message, reported.message)
+            assertTrue(generateSequence(reported) { it.cause }.any { it === failure })
             old.join()
             assertSame(newer, authority.permit.value)
             assertEquals("ACCOUNT:$b", authority.permit.value?.accountScope)

@@ -212,8 +212,8 @@ class ExportReportViewModel @Inject constructor(
 
     private fun claimRequest(): ExportFilterSelection? {
         val selected = _selection.value
-        if (selected.isExporting || !state.value.isReady || state.value.format != selected.format ||
-            !ledger.isCurrent(origin)) return null
+        if (selected.isExporting) return null
+        if (!state.value.isReady || state.value.format != selected.format || !ledger.isCurrent(origin)) return null
         _selection.update { it.copy(isExporting = true) }
         return selected
     }

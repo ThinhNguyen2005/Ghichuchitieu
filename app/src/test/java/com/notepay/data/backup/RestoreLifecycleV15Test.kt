@@ -131,7 +131,9 @@ class RestoreLifecycleV15Test {
         assertThat(settings.readBackupSnapshot().themeMode).isEqualTo("dark")
         assertThat(categories.getCategories().map { it.id }).contains("restored-category")
         assertThat(platformCalls).isEqualTo(0)
-        assertFailsWith<RestoreBlockedException> { exporter.exportToJson() }
+        assertThat(authority.permit.value).isNull()
+        val blocked = assertFailsWith<RestoreBlockedException> { exporter.exportToJson() }
+        assertThat(blocked.reason).isEqualTo(RestoreBlockReason.RESTORE_PENDING)
         assertFailsWith<RestoreBlockedException> { importer.importFromJson(payload()) }
         reopen()
         assertThat(importer.status()).isEqualTo(restoredEpoch to RestorePhase.LEDGER_COMMITTED)
@@ -178,7 +180,10 @@ class RestoreLifecycleV15Test {
         )
         database.walletDao().upsert(foreign)
         assertFailsWith<RestoreBlockedException> { importer.importFromJson(payload()) }
-        assertFailsWith<RestoreBlockedException> { exporter.exportToJson() }
+        // A safe refusal must reopen LOCAL admission, not merely change the exception type.
+        assertThat(authority.permit.value?.epoch).isEqualTo(epoch)
+        val blocked = assertFailsWith<RestoreBlockedException> { exporter.exportToJson() }
+        assertThat(blocked.reason).isEqualTo(RestoreBlockReason.UNSAFE_LOCAL_SCOPE)
         assertThat(database.walletDao().getById(2L)).isEqualTo(foreign)
         assertThat(importer.status()).isEqualTo(epoch to RestorePhase.IDLE)
         // Delete only synthetic foreign fixture, then verify even confirmed unknown queue blocks.

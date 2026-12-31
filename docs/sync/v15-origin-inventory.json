@@ -5,6 +5,13 @@
     ],
     "sha256": "d1fd72b3b0335765eae92543969878e9895e183fee5c040351e4df5f55fb9fd7"
   },
+  "app/src/full/java/com/notepay/service/AutoCaptureFinancialActions.kt": {
+    "reason": [
+      "authority/restore/export",
+      "UI/OS ingress"
+    ],
+    "sha256": "16e862023f08b089658e3268bce152a9195ca3797a85b28059a4264c079e9914"
+  },
   "app/src/full/java/com/notepay/service/AutoCaptureNotificationInput.kt": {
     "reason": [
       "UI/OS ingress"
@@ -24,7 +31,7 @@
       "authority/restore/export",
       "UI/OS ingress"
     ],
-    "sha256": "b47798012a50bc8a7d1fe840758f90479a463a1779a607dff9c4efe8ecb76549"
+    "sha256": "0103c1df099566b060ebefdc6157ad2c7c0da9cc0faa19e7b801524cdb7f7395"
   },
   "app/src/full/java/com/notepay/service/NotificationActionReceiver.kt": {
     "reason": [
@@ -32,14 +39,14 @@
       "authority/restore/export",
       "UI/OS ingress"
     ],
-    "sha256": "72ff0b870625429880799a3e1b5b899e94433ce5be7ad766d001d16c824249ab"
+    "sha256": "d0f47245245ba5c9240d1ee184323ad5d8dab034e6a6aab44eb17153df7571a8"
   },
   "app/src/main/java/com/notepay/MainActivity.kt": {
     "reason": [
       "authority/restore/export",
       "UI/OS ingress"
     ],
-    "sha256": "f50eef3cba42c47830a59d3f3b8c5d27338f0bdd0c16d11b798cb4a2e3838e0d"
+    "sha256": "01dc12606216d8f4a2d8ac367c638d6aacac58847089792e83002cab10c9d8f1"
   },
   "app/src/main/java/com/notepay/core/navigation/MainViewModel.kt": {
     "reason": [
@@ -58,7 +65,7 @@
       "financial port",
       "restore-sensitive device settings"
     ],
-    "sha256": "5baa0b02dda7bc4623e1adc4d62a1968abc6e724ebe95bf0483739b92e424503"
+    "sha256": "d8f2d7db7c0819a883c85ba99ca9271abe1f7df2a0cae23f7c306ec3b8ed8347"
   },
   "app/src/main/java/com/notepay/core/platform/widget/DailyPulseWidgetUpdater.kt": {
     "reason": [
@@ -95,7 +102,7 @@
     "reason": [
       "authority/restore/export"
     ],
-    "sha256": "6310ddf7c1b96e2a6ffd16d30ab4b1b1af32ffdac437cab6285a8f51cbebbd3d"
+    "sha256": "c0569809da9729612cbc989ec568021b88f8b37861d22d0eab3591fabda97a09"
   },
   "app/src/main/java/com/notepay/feature/assets/main/AssetsScreen.kt": {
     "reason": [
@@ -203,7 +210,7 @@
       "financial port",
       "authority/restore/export"
     ],
-    "sha256": "67d18af424730d9ba08c64a198b8dba278669a1b9ed0a5ce2ee4064f9669ce82"
+    "sha256": "c20f29d42bea3e9dec16ab0b57b33440de49f38844a32fee08305a6b31b46ef6"
   },
   "app/src/main/java/com/notepay/feature/billsplit/main/detail/DebtorDetailScreen.kt": {
     "reason": [
@@ -374,6 +381,12 @@
     ],
     "sha256": "a8f4c0e6e4e305504cc34465b1db8a7cb86ae2eb477d8f3fb773f99ce7897cba"
   },
+  "app/src/main/java/com/notepay/feature/stats/main/StatsAdvisorController.kt": {
+    "reason": [
+      "authority/restore/export"
+    ],
+    "sha256": "2d9ea6624592e66ad64f68122253a7d27e8897ae675f470b805d2ecc19b8290e"
+  },
   "app/src/main/java/com/notepay/feature/stats/main/StatsScreen.kt": {
     "reason": [
       "user callback/sheet/navigation ownership"
@@ -392,7 +405,7 @@
       "financial port",
       "authority/restore/export"
     ],
-    "sha256": "a6533a457ba2efb45274391bab785c94157c20f8615b65ab4d8e731e19af7f00"
+    "sha256": "23d0e3409abd08241f36d319ddf1dd1cb479cf6a7215ceb42f1e2d6764f2c2a3"
   },
   "app/src/main/java/com/notepay/feature/subscription/main/SubscriptionScreen.kt": {
     "reason": [
@@ -405,7 +418,7 @@
       "financial port",
       "authority/restore/export"
     ],
-    "sha256": "12a94a92a9016979ea87d2a2b392c7dbb13088f90aa1460fe17fc104dc424414"
+    "sha256": "9ed26fa4f6f9a17c8a95a3521524b109dd8720d43f4f77ea6dfb9b14e52130b8"
   },
   "app/src/main/java/com/notepay/feature/subscription/main/sheet/AddSubscriptionBottomSheet.kt": {
     "reason": [
@@ -501,7 +514,7 @@
       "financial port",
       "authority/restore/export"
     ],
-    "sha256": "07fcdf4fb30cdfcfd73f9b603b026aa2bf696ea70d75e807e289513d5b96aded"
+    "sha256": "83e3de763bf6f72b5429aa26862a8aadc3e540f7ac4d1b7cd7a2ecdc557ec9a6"
   },
   "app/src/main/java/com/notepay/feature/utilities/UtilitiesScreen.kt": {
     "reason": [

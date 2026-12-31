@@ -182,6 +182,9 @@ class BackupResilienceTest {
             """{"version": ${BACKUP_VERSION + 1}, "data": {"wallets": [], "transactions": []}}""",
             """{"version": 999, "data": {"wallets": [], "transactions": []}}""",
             """{"version": "abc", "data": {"wallets": [], "transactions": []}}""",
+            """{"version": "4", "data": {"wallets": [], "transactions": []}}""",
+            """{"version": 4.5, "data": {"wallets": [], "transactions": []}}""",
+            """{"version": null, "data": {"wallets": [], "transactions": []}}""",
         )
 
         payloads.forEach { payload ->
@@ -602,6 +605,16 @@ class BackupResilienceTest {
     }
 
     private fun buildInvalidReferenceAndFieldPayloads(): List<String> = listOf(
+        """
+            {
+              "version": 1,
+              "data": {
+                "wallets": [{"id": 1, "name": "W", "initialBalanceCents": 0, "iconKey": "cash", "colorKey": "primary", "isActive": true, "createdAt": 1000}],
+                "transactions": [{"id": 1, "amountCents": -50, "type": "EXPENSE", "category": "FOOD", "note": "", "occurredAt": 1000, "walletId": 1, "createdAt": 1000}]
+              }
+            }
+        """.trimIndent(),
+        mutateValidPayload { it.getJSONArray("transactions").getJSONObject(0).put("amountCents", -50L) },
         mutateValidPayload { it.getJSONArray("transactions").getJSONObject(0).put("walletId", 999L) },
         mutateValidPayload { it.getJSONArray("billSplits").getJSONObject(0).put("transactionId", 999L) },
         mutateValidPayload { it.getJSONArray("debts").getJSONObject(0).put("walletId", 999L) },

@@ -98,21 +98,11 @@ class BudgetAlertNotifier internal constructor(
         val scopeKey = if (scopedWalletId != null) "$SCOPE_WALLET_PREFIX$scopedWalletId" else SCOPE_GLOBAL
         val lastNotifiedThreshold = appSettingsDataStore.getBudgetAlertThreshold(scopeKey, monthKey)
 
-        val totalExpense = if (local!=null) {
-            if (scopedWalletId!=null) GetMonthlySummaryUseCase.summarize(
-                year,month,local.transactions.filter { it.walletId==scopedWalletId },
-            ).totalExpense
-            else {
-                val activeWallets=local.wallets.filterNot { it.isArchived }
-                val currencies=activeWallets.associate { it.id to it.currencyCode }
-                val rates=currencyRateRepository?.let { repo ->
-                    suspendRunCatching { repo.getVndRatesOrFallback().rates }.getOrNull()
-                }
-                Money(local.transactions.filter { tx -> isIncludedGlobalExpense(tx,true,currencies.keys) }.sumOf { tx ->
-                    CurrencyConverter.convertToVndCents(tx.amount.amountInCents,currencies.getValue(tx.walletId),rates)
-                })
-            }
-        } else resolveMonthlyExpense(year,month,scopedWalletId)
+        val totalExpense = if (local != null) {
+            resolveLocalMonthlyExpense(local, year, month, scopedWalletId)
+        } else {
+            resolveMonthlyExpense(year, month, scopedWalletId)
+        }
 
         val spentCents = totalExpense.amountInCents
         val limitCents = effectiveBudget.amountInCents
@@ -123,6 +113,17 @@ class BudgetAlertNotifier internal constructor(
             PackageManager.PERMISSION_GRANTED
         if (!canNotify || localLedger!=null && localLedger.currentPermit()!==permit) return
 
+        notifyThreshold(scopeKey, monthKey, lastNotifiedThreshold, totalExpense, effectiveBudget, percent)
+    }
+
+    private suspend fun notifyThreshold(
+        scopeKey: String,
+        monthKey: String,
+        lastNotifiedThreshold: Int,
+        totalExpense: Money,
+        effectiveBudget: Money,
+        percent: Int,
+    ) {
         if (percent >= THRESHOLD_EXCEEDED && lastNotifiedThreshold < THRESHOLD_EXCEEDED) {
             NotificationHelper.sendBudgetAlert(
                 context = context,
@@ -142,6 +143,29 @@ class BudgetAlertNotifier internal constructor(
             )
             appSettingsDataStore.recordBudgetAlertNotification(scopeKey, monthKey, THRESHOLD_WARNING)
         }
+    }
+
+    private suspend fun resolveLocalMonthlyExpense(
+        snapshot: LocalWidgetLedger.Snapshot,
+        year: Int,
+        month: Int,
+        walletIdForScopedBudget: Long?,
+    ): Money {
+        if (walletIdForScopedBudget != null) {
+            return GetMonthlySummaryUseCase.summarize(
+                year, month, snapshot.transactions.filter { it.walletId == walletIdForScopedBudget },
+            ).totalExpense
+        }
+        val activeWallets = snapshot.wallets.filterNot { it.isArchived }
+        val currencies = activeWallets.associate { it.id to it.currencyCode }
+        val rates = currencyRateRepository?.let { repo ->
+            suspendRunCatching { repo.getVndRatesOrFallback().rates }.getOrNull()
+        }
+        return Money(snapshot.transactions
+            .filter { tx -> isIncludedGlobalExpense(tx, true, currencies.keys) }
+            .sumOf { tx ->
+                CurrencyConverter.convertToVndCents(tx.amount.amountInCents, currencies.getValue(tx.walletId), rates)
+            })
     }
 
     private suspend fun resolveMonthlyExpense(

@@ -5,6 +5,8 @@ import android.net.Uri
 import androidx.room.withTransaction
 import com.notepay.R
 import com.notepay.data.local.NotePayDatabase
+import com.notepay.data.local.dao.LedgerControlDao
+import com.notepay.data.local.entity.LedgerControlEntity
 import kotlinx.coroutines.CancellationException
 import com.notepay.data.local.entity.BillSplitEntity
 import com.notepay.data.local.entity.DebtEntity
@@ -43,15 +45,9 @@ class DataImporter @Inject constructor(
 
     /** Returns only durable safe status; never expose journal contents to UI. */
     suspend fun status(): Pair<String, RestorePhase> {
-        val state = database.ledgerControlDao().read()
-            ?: throw RestoreBlockedException(RestoreBlockReason.STORAGE_UNAVAILABLE)
-        if (state.epoch.isBlank()) throw RestoreBlockedException(RestoreBlockReason.STORAGE_UNAVAILABLE)
-        val phase = RestorePhase.entries.firstOrNull { it.name == state.phase }
-            ?: throw RestoreBlockedException(RestoreBlockReason.STORAGE_UNAVAILABLE)
-        if (phase == RestorePhase.IDLE && (state.restoreId != null || state.settingsPayload != null)) {
-            throw RestoreBlockedException(RestoreBlockReason.STORAGE_UNAVAILABLE)
-        }
-        if (phase != RestorePhase.IDLE && (state.restoreId.isNullOrBlank() || state.settingsPayload.isNullOrBlank())) {
+        val state = database.ledgerControlDao().read().requireKnownRestoreControl()
+        val phase = state.requireRestorePhase()
+        if (!state.hasConsistentRestoreMarker(phase)) {
             throw RestoreBlockedException(RestoreBlockReason.STORAGE_UNAVAILABLE)
         }
         return state.epoch to phase
@@ -68,7 +64,7 @@ class DataImporter @Inject constructor(
         val version = BackupFileBytes.requireVersion(root)
         require(version in 1..BACKUP_VERSION)
         val data = root.getJSONObject("data")
-        if (version < BACKUP_VERSION) return legacyPreview(version, data)
+        if (version < BACKUP_VERSION) return BackupFileBytes.legacyPreview(version, data)
         require(root.optString("scopePolicy") == BACKUP_LOCAL_SCOPE_POLICY)
         BackupPortableValidator(context).validate(data)
         val categories = parseCustomCategories(data)
@@ -76,33 +72,33 @@ class DataImporter @Inject constructor(
         val payload = RestoreSettingsJournal.encode(categories, preferences)
 
         return admission.restoreExclusive {
-            database.withTransaction {
-                val control = database.ledgerControlDao()
-                val state = control.read()
-                    ?: throw RestoreBlockedException(RestoreBlockReason.STORAGE_UNAVAILABLE)
-                if (state.phase != RestorePhase.IDLE.name || state.restoreId != null || state.settingsPayload != null) {
-                    throw RestoreBlockedException(RestoreBlockReason.RESTORE_PENDING)
-                }
-                if (state.epoch.isBlank()) throw RestoreBlockedException(RestoreBlockReason.STORAGE_UNAVAILABLE)
-                if (control.hasUnsafePortableData()) {
-                    throw RestoreBlockedException(RestoreBlockReason.UNSAFE_LOCAL_SCOPE)
-                }
-                // Validate and acquire the actor fence before entering this transaction.
-                // The epoch/marker and replacement commit together or all roll back.
-                val restoreId = UUID.randomUUID().toString()
-                val epoch = UUID.randomUUID().toString()
-                val envelope = RestoreSettingsJournal.seal(payload, epoch, restoreId, journalCipher)
-                clearExistingTables()
-                insertWallets(data.getJSONArray("wallets"))
-                insertTransactions(data.getJSONArray("transactions"))
-                if (data.has("billSplits")) insertBillSplits(data.getJSONArray("billSplits"))
-                if (data.has("subscriptions")) insertSubscriptions(data.getJSONArray("subscriptions"))
-                if (data.has("debts")) insertDebts(data.getJSONArray("debts"))
-                if (data.has("debtPayments")) insertDebtPayments(data.getJSONArray("debtPayments"))
-                check(control.markLedgerCommitted(state.epoch, epoch, restoreId, envelope) == 1)
-            }
+            persistPortableLedger(data, payload)
             finishPendingLocked()
         }
+    }
+
+    private suspend fun persistPortableLedger(data: JSONObject, payload: String) = database.withTransaction {
+        val control = database.ledgerControlDao()
+        val state = control.read() ?: throw RestoreBlockedException(RestoreBlockReason.STORAGE_UNAVAILABLE)
+        val reason = when {
+            !state.isIdleRestoreMarker() -> RestoreBlockReason.RESTORE_PENDING
+            state.epoch.isBlank() -> RestoreBlockReason.STORAGE_UNAVAILABLE
+            control.hasUnsafePortableData() -> RestoreBlockReason.UNSAFE_LOCAL_SCOPE
+            else -> null
+        }
+        if (reason != null) throw RestoreBlockedException(reason)
+        // The actor fence is already held; marker and replacement commit together or roll back.
+        val restoreId = UUID.randomUUID().toString()
+        val epoch = UUID.randomUUID().toString()
+        val envelope = RestoreSettingsJournal.seal(payload, epoch, restoreId, journalCipher)
+        clearExistingTables()
+        insertWallets(data.getJSONArray("wallets"))
+        insertTransactions(data.getJSONArray("transactions"))
+        if (data.has("billSplits")) insertBillSplits(data.getJSONArray("billSplits"))
+        if (data.has("subscriptions")) insertSubscriptions(data.getJSONArray("subscriptions"))
+        if (data.has("debts")) insertDebts(data.getJSONArray("debts"))
+        if (data.has("debtPayments")) insertDebtPayments(data.getJSONArray("debtPayments"))
+        check(control.markLedgerCommitted(state.epoch, epoch, restoreId, envelope) == 1)
     }
 
     suspend fun pendingJournalUnavailable(): Boolean =
@@ -113,15 +109,19 @@ class DataImporter @Inject constructor(
 
     private suspend fun finishPendingLocked(): RestoreOutcome {
         val control = database.ledgerControlDao()
-        val state = control.read() ?: throw RestoreBlockedException(RestoreBlockReason.STORAGE_UNAVAILABLE)
-        if (state.epoch.isBlank()) throw RestoreBlockedException(RestoreBlockReason.STORAGE_UNAVAILABLE)
+        val state = control.read().requireKnownRestoreControl()
         if (state.phase == RestorePhase.IDLE.name) {
             check(state.restoreId == null && state.settingsPayload == null)
             return RestoreOutcome.NoPending
         }
-        val phase = RestorePhase.entries.firstOrNull { it.name == state.phase }
-            ?: throw RestoreBlockedException(RestoreBlockReason.STORAGE_UNAVAILABLE)
+        val phase = state.requireRestorePhase()
         val restoreId = state.restoreId ?: throw RestoreBlockedException(RestoreBlockReason.STORAGE_UNAVAILABLE)
+        return applyPendingSettings(control, state, phase, restoreId)
+    }
+
+    private suspend fun applyPendingSettings(
+        control: LedgerControlDao, state: LedgerControlEntity, phase: RestorePhase, restoreId: String,
+    ): RestoreOutcome {
         try {
             val journal = RestoreSettingsJournal.open(checkNotNull(state.settingsPayload), state.epoch, restoreId, journalCipher)
             val preferences = journal.optJSONObject("preferences")
@@ -139,39 +139,33 @@ class DataImporter @Inject constructor(
             // Durable marker already says the ledger committed; restart can resume.
             throw cancelled
         } catch (error: Exception) {
-            // Never include exception messages, backup data or personal identifiers.
-            val observed = control.read()
-                ?: throw RestoreBlockedException(RestoreBlockReason.STORAGE_UNAVAILABLE)
-            if (observed.epoch != state.epoch || observed.restoreId != restoreId) {
-                throw RestoreBlockedException(RestoreBlockReason.STORAGE_UNAVAILABLE)
-            }
-            val pending = RestorePhase.entries.firstOrNull { it.name == observed.phase }
-                ?.takeUnless { it == RestorePhase.IDLE }
-                ?: throw RestoreBlockedException(RestoreBlockReason.STORAGE_UNAVAILABLE)
-            val code = when {
-                error is RestoreJournalUnreadableException -> "JOURNAL_UNAVAILABLE"
-                pending == RestorePhase.LEDGER_COMMITTED -> "SETTINGS_IO"
-                else -> "PLATFORM_RECONCILE"
-            }
-            // Failure annotation is diagnostic. A write failure must not make an
-            // already committed ledger look uncommitted or invite re-import.
-            try {
-                check(control.recordFailure(state.epoch, restoreId, code) == 1)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                // The original durable phase remains authoritative.
-            }
-            return RestoreOutcome.Pending(pending, code == "JOURNAL_UNAVAILABLE")
+            return recordPendingFailure(control, state, restoreId, error)
         }
     }
 
-    private fun legacyPreview(version: Int, data: JSONObject): RestoreOutcome.LegacyPreview {
-        fun count(name: String): Int = if (data.has(name)) data.getJSONArray(name).length() else 0
-        return RestoreOutcome.LegacyPreview(
-            version, data.getJSONArray("wallets").length(), data.getJSONArray("transactions").length(), count("billSplits"),
-            count("debts"), count("debtPayments"), count("subscriptions"),
-        )
+    private suspend fun recordPendingFailure(
+        control: LedgerControlDao, state: LedgerControlEntity, restoreId: String, error: Exception,
+    ): RestoreOutcome {
+        // Never include exception messages, backup data or personal identifiers.
+        val observed = control.read()
+        val pending = observed?.takeIf { it.epoch == state.epoch && it.restoreId == restoreId }
+            ?.let { marker -> RestorePhase.entries.firstOrNull { it.name == marker.phase } }
+            ?.takeUnless { it == RestorePhase.IDLE }
+            ?: throw RestoreBlockedException(RestoreBlockReason.STORAGE_UNAVAILABLE)
+        val code = when {
+            error is RestoreJournalUnreadableException -> "JOURNAL_UNAVAILABLE"
+            pending == RestorePhase.LEDGER_COMMITTED -> "SETTINGS_IO"
+            else -> "PLATFORM_RECONCILE"
+        }
+        // Failure annotation is diagnostic; the original durable phase remains authoritative.
+        try {
+            check(control.recordFailure(state.epoch, restoreId, code) == 1)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Do not make an already committed ledger look uncommitted or invite re-import.
+        }
+        return RestoreOutcome.Pending(pending, code == "JOURNAL_UNAVAILABLE")
     }
 
     private suspend fun clearExistingTables() {

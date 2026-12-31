@@ -148,6 +148,7 @@ class ScopedReportExportTest {
 
     @Test fun oldShareActionCannotGrantAfterDurableEpochChangeAndCachePathsAreUnique() = runTest {
         val prior = authority.open(authority.beginBoundary())
+        seed(prior, "LOCAL", "local")
         val vm = ExportReportViewModel(ledger, Dispatchers.IO, context)
         val first = createReportCacheFile(root, "notepay_baocao_20261231.csv").apply { writeText("first") }
         val second = createReportCacheFile(root, "notepay_baocao_20261231.csv").apply { writeText("second") }
@@ -162,7 +163,16 @@ class ScopedReportExportTest {
                 assertThat(dao.complete("new-epoch", "restore-test")).isEqualTo(1)
             }
         }
-        assertThat(ledger.currentPermit()?.epoch).isEqualTo("new-epoch")
+        val durable = checkNotNull(database.ledgerControlDao().read())
+        assertThat(durable.epoch).isEqualTo("new-epoch")
+        assertThat(durable.phase).isEqualTo("IDLE")
+        val reopened = checkNotNull(ledger.currentPermit()) { "committed replacement did not reopen LOCAL admission" }
+        assertThat(reopened.epoch).isEqualTo("new-epoch")
+        assertThat(reopened).isNotSameInstanceAs(prior)
+        assertThat(reopened.accountScope).isNull()
+        val currentReport = ledger.read(reopened)
+        assertThat(currentReport.transactions.map { it.note }).containsExactly("note_local")
+        assertThat(currentReport.wallets.map { it.name }).containsExactly("wallet_local")
         val outcome = CompletableDeferred<Boolean>()
         vm.launchShare(oldTicket, launch = { _, _ -> outcome.complete(true) }, onFailure = { outcome.complete(false) })
         assertThat(outcome.await()).isFalse()

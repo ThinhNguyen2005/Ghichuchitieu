@@ -56,42 +56,9 @@ class NotePayApp : Application(), Configuration.Provider {
         super.onCreate()
         LocaleHelper.initializeOnAppStart(this)
         if (!isRunningInRobolectric) {
-            // A single shared auth stream is observed for the whole process, including workers.
-            applicationScope.launch { authRepository.observeAuthState().collect {} }
-            applicationScope.launch(Dispatchers.IO) {
-                ledgerAuthority.permit.collectLatest { permit ->
-                    // Supersede any prior widget snapshot when auth/storage availability changes.
-                    WidgetUpdateHelper.notifyWidgetsDataChanged(applicationContext)
-                    try {
-                        if (permit?.accountScope != null) sharedWalletRealtime.startForJoinedWallets()
-                        else sharedWalletRealtime.stopAll()
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (_: Exception) { /* next verified sync can restore subscriptions */ }
-                }
-            }
-            applicationScope.launch(Dispatchers.IO) {
-                try {
-                    aiSettingsDataStore.migrateLegacyApiKeyIfNeeded()
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    // API-key migration is best-effort and must not block app startup.
-                }
-            }
-            applicationScope.launch {
-                try {
-                    delay(2_000L.milliseconds)
-                    SubscriptionReminderWorker.schedule(applicationContext)
-                    ReminderScheduler.scheduleDailyReminder(applicationContext)
-                    NotificationWatchdog.schedule(applicationContext)
-                    SharedWalletSyncWorker.schedulePeriodic(applicationContext)
-                } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                    throw cancelled
-                } catch (e: Throwable) {
-                    AppLogger.e(TAG, "Failed to schedule background workers", e)
-                }
-            }
+            observeLedgerSession()
+            migrateLegacyAiSettings()
+            scheduleBackgroundWorkers()
         }
         if (BuildConfig.DEBUG){
             StrictMode.setThreadPolicy(
@@ -102,6 +69,51 @@ class NotePayApp : Application(), Configuration.Provider {
                     .penaltyLog()
                     .build()
             )
+        }
+    }
+
+    private fun observeLedgerSession() {
+        // A single shared auth stream is observed for the whole process, including workers.
+        applicationScope.launch { authRepository.observeAuthState().collect {} }
+        applicationScope.launch(Dispatchers.IO) {
+            ledgerAuthority.permit.collectLatest { permit ->
+                // Supersede any prior widget snapshot when auth/storage availability changes.
+                WidgetUpdateHelper.notifyWidgetsDataChanged(applicationContext)
+                try {
+                    if (permit?.accountScope != null) sharedWalletRealtime.startForJoinedWallets()
+                    else sharedWalletRealtime.stopAll()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) { /* next verified sync can restore subscriptions */ }
+            }
+        }
+    }
+
+    private fun migrateLegacyAiSettings() {
+        applicationScope.launch(Dispatchers.IO) {
+            try {
+                aiSettingsDataStore.migrateLegacyApiKeyIfNeeded()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // API-key migration is best-effort and must not block app startup.
+            }
+        }
+    }
+
+    private fun scheduleBackgroundWorkers() {
+        applicationScope.launch {
+            try {
+                delay(2_000L.milliseconds)
+                SubscriptionReminderWorker.schedule(applicationContext)
+                ReminderScheduler.scheduleDailyReminder(applicationContext)
+                NotificationWatchdog.schedule(applicationContext)
+                SharedWalletSyncWorker.schedulePeriodic(applicationContext)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (e: Throwable) {
+                AppLogger.e(TAG, "Failed to schedule background workers", e)
+            }
         }
     }
 

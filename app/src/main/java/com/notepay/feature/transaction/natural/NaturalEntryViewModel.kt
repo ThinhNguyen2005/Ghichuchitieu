@@ -178,7 +178,8 @@ class NaturalEntryViewModel internal constructor(
     fun onAnalyzeWithAi() {
         val current = _state.value
         val inputSnapshot = current.rawInput.trim()
-        if (inputSnapshot.isBlank() || current.isAiLoading || !current.isAiAvailable || !ledgerOrigin.isCurrent()) return
+        if (inputSnapshot.isBlank() || current.isAiLoading || !current.isAiAvailable) return
+        if (!ledgerOrigin.isCurrent()) return
 
         val tier1Snapshot = NaturalParseResult(
             drafts = current.drafts,

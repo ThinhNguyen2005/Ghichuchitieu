@@ -85,3 +85,71 @@ remain release blockers. The no-secret v15 draft schema workflow runs
 independent uncached Full/Play compiler jobs, compares exact generated JSON,
 retains original schema1–14 bytes, uploads raw output, and never relaxes the
 existing Android CI schema drift gate. Do not commit fabricated schema output.
+
+## Diagnostic CI evidence and actual-failure follow-up (draft #165)
+
+Exact draft head `76cc429e770c73025c9f106b2717592a0f62cc53`:
+independent Full/Play KSP compiler run 52939723226 produced identical raw
+38,607-byte schema version 15, SHA-256
+`dbde5826d86e064a88d6fb9c40f74bd58e7c97999f8ea85afa6cc981d8340a66`.
+Both raw ZIP digests, CRCs, exact head and historical schema1–14 manifests
+were independently checked against the tracked blobs. Native SQLite 3.55
+executed the v14 schema and exact migration DDL; all ten table column/default,
+primary-key, foreign-key and index layouts match the actual generated v15
+schema. This is a complementary SQLite control, not a substitute for Room.
+
+Exact follow-up head `cb88cbcee5680d5877a9ad0b144239b21a87a286` tracks that
+unaltered compiler JSON. Both KSP jobs and comparison 52941254188 passed
+again. Ordinary Android CI 52941254117 passed schema drift, then failed Detekt
+(33 actual findings). Coverage 52941254119 executed 868 Full JVM tests with
+40 failures, zero skips/errors; the Play JVM test task did not execute after
+Full failed. Actual Room/Robolectric migration suite LedgerScopeV15MigrationTest
+passed all 5 cases, including v14 graph preservation, scoped indices, DDL
+rollback and reopen. LedgerDeferredUiOriginRoomTest passed atomic subscription
+renewal rollback/retry, old Home undo and queued member A/B controls; Natural
+Entry timed out. On the earlier exact 76cc429 head, Full and Play API34
+instrumentation each ran 60 standard + 1 viewport320 + 1 viewport840 cases,
+124 total, all passed. Emulator tests are not physical-device or hosted
+provider evidence.
+
+The current follow-up addresses the logged Detekt findings by named predicates,
+smaller components and DAO query facets (same 68 annotated method blocks).
+No Detekt policy, thresholds, exclusions, baseline, or workflow gate is
+relaxed. Actual compiled Kotlin source-slice/stub controls and inherited
+annotations show identical 56 SQL Query strings; only genuine KSP/Room can
+accept interface inheritance. The bounded 30-second authority drain/reopen
+uses the injected storage IO dispatcher to avoid racing real Room against
+a caller virtual test scheduler; no longer timeout, no fallback open on
+unknown/non-IDLE state. The five failed safe-refusal/restore reopen cases
+and other stale-origin tests retain strict positive new-permit checks.
+
+Failing synthetic fixtures explicitly identify verified LOCAL or verified
+synthetic account owner, not the default QUARANTINE. The shared debt tests
+use the production scoped coordinator and Room queue, recording only worker
+scheduling rather than performing a hosted request. Old mixed account/local
+debt graphs and account/legacy split reconciliation success are no longer
+valid contracts: new controls exercise zero side effects on mixed writes,
+independent local/account success, preservation on downgraded membership,
+hidden/quarantined rows unchanged and local manual matching. Existing
+reconciliation economic mutation/deletion protections remain. Same visible
+capture receipt replay to another wallet is explicitly rejected before
+writes; hidden other-account operation IDs remain independent. Actor retry,
+scope and stale callback controls are not skipped.
+
+Main QA #166 (29d275ea) is normally merged: no lost literal TTL, parser,
+memo, variant, sanitizer or corrected dispatcher/positive-negative controls.
+The duplicate small BackupExportImport version/negative-amount test is removed
+as on main; BackupResilience preserves the exact future version and both
+legacy/v4 negative amount payloads and checks complete live financial snapshot,
+preferences and categories after each refusal. Review-sensitive origin
+inventory now reflects only reviewed startup, capture/notification and VM
+extractions (including StatsAdvisorController and AutoCaptureFinancialActions)
+and their original authority contracts.
+
+**Release remains NO-GO:** the follow-up is unbuilt when this note is written.
+Re-run exact new Full/Play KSP/schema, Detekt/lint, both JVM suites, actual
+Room migration matrix and emulator gates; verify true tests, not previous
+green colors. Remaining restore-sensitive preference writers, non-destructive
+quarantine recovery, hosted/provider/physical-device and release acceptance
+remain outstanding. No production migration or merge is authorized by this
+diagnostic evidence.

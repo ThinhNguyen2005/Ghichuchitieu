@@ -53,7 +53,9 @@ class ScopedDebtAccess @Inject constructor(
 
     private suspend fun requireWritableWallet(id: Long): WalletEntity {
         val wallet = checkNotNull(dao.getWallet(scope(),id))
-        require(wallet.scopeKey=="LOCAL" || wallet.sharedRole in setOf("OWNER","EDITOR"))
+        if (wallet.scopeKey != "LOCAL" && wallet.sharedRole !in setOf("OWNER", "EDITOR")) {
+            throw com.notepay.domain.shared.SharedWalletPermissionDeniedException("Shared wallet permission denied")
+        }
         return wallet
     }
 

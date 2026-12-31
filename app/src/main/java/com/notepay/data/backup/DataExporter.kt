@@ -32,7 +32,15 @@ class DataExporter @Inject constructor(
     @param:ApplicationContext private val context: Context,
     private val admission: RestoreAdmission,
 ) {
-    suspend fun exportToJson(): String = admission.localPortableRead {
+    suspend fun exportToJson(): String {
+        // Metadata-only preflight gives a typed recovery blocker even when the
+        // durable marker intentionally keeps admission closed. No financial
+        // query runs before the exclusive snapshot gate.
+        assertPortableMarker()
+        return admission.localPortableRead { exportSnapshot() }
+    }
+
+    private suspend fun exportSnapshot(): String {
         database.withTransaction { assertPortableSource() }
         // SharedPreferences/DataStore are separate stores and cannot participate
         // in the Room transaction. Gather them outside its lock.
@@ -69,17 +77,20 @@ class DataExporter @Inject constructor(
         }
         // Ensure a backup produced here can fit the same bounded restore journal.
         RestoreSettingsJournal.encode(categories, preferencesStore.serializePreferences(preferences))
-        backupToJson(BackupPackage(exportedAt = dateFormat.format(Date()), data = data))
+        return backupToJson(BackupPackage(exportedAt = dateFormat.format(Date()), data = data))
+    }
+
+    private suspend fun assertPortableMarker() {
+        val state = database.ledgerControlDao().read().requireKnownRestoreControl()
+        if (!state.isIdleRestoreMarker()) throw RestoreBlockedException(RestoreBlockReason.RESTORE_PENDING)
     }
 
     private suspend fun assertPortableSource() {
-        val control = database.ledgerControlDao()
-        val state = control.read() ?: throw RestoreBlockedException(RestoreBlockReason.STORAGE_UNAVAILABLE)
-        if (state.epoch.isBlank()) throw RestoreBlockedException(RestoreBlockReason.STORAGE_UNAVAILABLE)
-        if (state.phase != RestorePhase.IDLE.name || state.restoreId != null || state.settingsPayload != null) {
-            throw RestoreBlockedException(RestoreBlockReason.RESTORE_PENDING)
+        // Revalidate marker and scope inside the exclusive Room snapshot.
+        assertPortableMarker()
+        if (database.ledgerControlDao().hasUnsafePortableData()) {
+            throw RestoreBlockedException(RestoreBlockReason.UNSAFE_LOCAL_SCOPE)
         }
-        if (control.hasUnsafePortableData()) throw RestoreBlockedException(RestoreBlockReason.UNSAFE_LOCAL_SCOPE)
     }
 
     suspend fun readFromFile(uri: Uri): String {

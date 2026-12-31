@@ -35,7 +35,7 @@ internal object BackupFileBytes {
     fun sha256(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes).toHexString()
 
     fun requireVersion(root: JSONObject): Int {
-        val value = root.get("version")
+        val value = root.opt("version")
         require(value is Int && value in 1..BACKUP_VERSION)
         return value
     }
@@ -45,7 +45,25 @@ internal object BackupFileBytes {
         val root = JSONObject(parseText(bytes))
         val version = requireVersion(root)
         require(version in 1..3)
-        val data = root.getJSONObject("data")
+        return legacyPreview(version, root.getJSONObject("data"))
+    }
+
+    fun legacyPreview(version: Int, data: JSONObject): RestoreOutcome.LegacyPreview {
+        require(version in 1..3)
+        val rows = data.getJSONArray("transactions")
+        for (index in 0 until rows.length()) {
+            val row = rows.optJSONObject(index) ?: continue
+            if (row.has("amountCents")) {
+                // Legacy previews preserve incomplete original records, but an
+                // explicitly invalid amount is not a valid financial preview.
+                val amount = row.opt("amountCents")
+                require(when (amount) {
+                    is Int -> amount >= 0
+                    is Long -> amount >= 0L
+                    else -> false
+                })
+            }
+        }
         fun count(name: String): Int = if (data.has(name)) data.getJSONArray(name).length() else 0
         return RestoreOutcome.LegacyPreview(
             version, data.getJSONArray("wallets").length(), data.getJSONArray("transactions").length(), count("billSplits"),

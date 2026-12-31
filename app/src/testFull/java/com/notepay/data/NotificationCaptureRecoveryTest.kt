@@ -302,7 +302,7 @@ class NotificationCaptureRecoveryTest {
     @Test
     fun oldPendingAfterLedgerReplacementCannotUseRecreatedNumericWalletOrLearn() = runTest {
         seedWallet()
-        val old = pending()
+        val old = pending().copy(fingerprint = UUID.randomUUID().toString())
         captureStore.savePending(old)
         val former = checkNotNull(authority.permit.value)
         // Actual Room transaction simulates a completed durable restore with
@@ -318,15 +318,29 @@ class NotificationCaptureRecoveryTest {
                 check(database.ledgerControlDao().complete(next, restore) == 1)
             }
         }
-        assertThat(authority.permit.value?.epoch).isNotEqualTo(former.epoch)
-        val decision = captureStore.processPendingDecision(old.id) { receiver.resolvePendingDecision(it, true) }
-        assertThat(decision?.approved).isNull()
+        // A safe restore must reopen the fresh LOCAL origin; a null permit is not a passing epoch change.
+        val restored = checkNotNull(authority.permit.value)
+        assertThat(restored.epoch).isNotEqualTo(former.epoch)
+        assertThat(restored.accountScope).isNull()
+        repeat(2) {
+            val decision = captureStore.processPendingDecision(old.id) { receiver.resolvePendingDecision(it, true) }
+            assertThat(decision?.approved).isNull()
+        }
+        assertThat(captureStore.processPendingDecision(old.id) { receiver.resolvePendingDecision(it, false) }?.approved).isNull()
         assertThat(database.transactionDao().getAll()).isEmpty()
         assertThat(captureStore.processPendingDecision(old.id) { null }?.pending).isEqualTo(old)
-        val fresh = pending()
-        captureStore.savePending(fresh)
+        assertThat(captureStore.learnedDecision(old.fingerprint)).isEqualTo(com.notepay.data.datastore.LearnedCaptureDecision.NONE)
+        val fresh = pending().copy(fingerprint = UUID.randomUUID().toString())
+        assertThat(fresh.ledgerEpoch).isEqualTo(restored.epoch)
+        assertThat(captureStore.savePending(fresh)).isTrue()
         assertThat(captureStore.processPendingDecision(fresh.id) { receiver.resolvePendingDecision(it, true) }?.approved).isTrue()
-        assertThat(database.transactionDao().getAll()).hasSize(1)
+        val saved = database.transactionDao().getAll().single()
+        assertThat(saved.walletId).isEqualTo(fresh.walletId)
+        assertThat(saved.scopeKey).isEqualTo("LOCAL")
+        assertThat(saved.amountCents).isEqualTo(fresh.amountCents)
+        assertThat(saved.operationId).isEqualTo(fresh.id)
+        assertThat(captureStore.processPendingDecision(fresh.id) { null }).isNull()
+        assertThat(captureStore.processPendingDecision(old.id) { null }?.pending).isEqualTo(old)
     }
 
     @Test

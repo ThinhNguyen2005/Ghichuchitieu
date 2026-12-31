@@ -49,28 +49,7 @@ class OwnedOutboxCommit @Inject constructor(
             Snapshot(item, transaction, payload)
         } ?: return false
         val p = snapshot.payload
-        val remote = try { transport.call(lease) { client ->
-            val request = UpsertSharedTransactionDto(
-                operationId = p.operationId, walletId = p.walletRemoteId,
-                createdByName = p.createdByName, type = p.type, amountMinor = p.amountMinor,
-                categoryId = p.categoryId, note = p.note,
-                occurredAt = Instant.fromEpochMilliseconds(p.occurredAtEpochMs).toString(),
-                updatedAt = Instant.fromEpochMilliseconds(p.updatedAtEpochMs).toString(),
-                deletedAt = p.deletedAtEpochMs?.let { Instant.fromEpochMilliseconds(it).toString() },
-            )
-            client.postgrest["shared_transactions"].upsert(request) {
-                onConflict = "operation_id"
-                select()
-            }.decodeSingle<RemoteSharedTransactionDto>()
-        } } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (error: Exception) {
-            val normalized = normalizeSharedWalletSyncError(error)
-            if (normalized is SharedWalletSessionRequiredException) throw normalized
-            markExactFailure(lease, snapshot, if (normalized is SharedWalletPermissionDeniedException)
-                SyncOutboxEntity.ERROR_PERMISSION_DENIED else SyncOutboxEntity.ERROR_PUSH_FAILED)
-            throw normalized
-        }
+        val remote = sendSnapshot(lease, snapshot)
         val remoteId = UUID.fromString(checkNotNull(remote.id)).toString()
         require(remote.walletId == p.walletRemoteId && remote.operationId == p.operationId)
         require(p.remoteId == null || p.remoteId == remoteId)
@@ -100,6 +79,37 @@ class OwnedOutboxCommit @Inject constructor(
             }
         } catch (_: Obsolete) {
             false
+        }
+    }
+
+    private suspend fun sendSnapshot(
+        lease: LedgerAuthority.Permit,
+        snapshot: Snapshot,
+    ): RemoteSharedTransactionDto {
+        val p = snapshot.payload
+        return try { transport.call(lease) { client ->
+            val request = UpsertSharedTransactionDto(
+                operationId = p.operationId, walletId = p.walletRemoteId,
+                createdByName = p.createdByName, type = p.type, amountMinor = p.amountMinor,
+                categoryId = p.categoryId, note = p.note,
+                occurredAt = Instant.fromEpochMilliseconds(p.occurredAtEpochMs).toString(),
+                updatedAt = Instant.fromEpochMilliseconds(p.updatedAtEpochMs).toString(),
+                deletedAt = p.deletedAtEpochMs?.let { Instant.fromEpochMilliseconds(it).toString() },
+            )
+            client.postgrest["shared_transactions"].upsert(request) {
+                onConflict = "operation_id"
+                select()
+            }.decodeSingle<RemoteSharedTransactionDto>()
+        } } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            val normalized = normalizeSharedWalletSyncError(error)
+            if (normalized !is SharedWalletSessionRequiredException) {
+                val code = if (normalized is SharedWalletPermissionDeniedException)
+                    SyncOutboxEntity.ERROR_PERMISSION_DENIED else SyncOutboxEntity.ERROR_PUSH_FAILED
+                markExactFailure(lease, snapshot, code)
+            }
+            throw normalized
         }
     }
 

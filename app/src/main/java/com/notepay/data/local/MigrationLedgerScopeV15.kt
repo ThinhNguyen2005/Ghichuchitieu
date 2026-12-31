@@ -1,5 +1,6 @@
 package com.notepay.data.local
 
+import android.database.Cursor
 import androidx.sqlite.db.SupportSQLiteDatabase
 import org.json.JSONException
 import org.json.JSONObject
@@ -121,9 +122,7 @@ internal object MigrationLedgerScopeV15 {
             while (cursor.moveToNext()) {
                 val node = Node(Table.WALLET, cursor.getLong(0))
                 if (!cursor.isNull(1)) refs.addWallet(cursor.getString(1), node)
-                if (!cursor.isNull(1) || cursor.getInt(2) != 0 ||
-                    cursor.getString(3) != "LOCAL_ONLY" || !cursor.isNull(4)
-                ) graph.mark(node)
+                if (hasWalletOwnershipMarkers(cursor)) graph.mark(node)
             }
         }
     }
@@ -139,17 +138,30 @@ internal object MigrationLedgerScopeV15 {
                 graph.link(node, Node(Table.WALLET, cursor.getLong(1)))
                 if (!cursor.isNull(2)) refs.transactionRemoteIds[cursor.getString(2)] = node
                 if (!cursor.isNull(3)) refs.transactionOps[cursor.getString(3)] = node
-                if (!cursor.isNull(2) || cursor.getString(4) != "LOCAL_ONLY" ||
-                    !cursor.isNull(5) || !cursor.isNull(6) || !cursor.isNull(7)
-                ) graph.mark(node)
-                if (!cursor.isNull(8)) {
-                    val group = cursor.getString(8)
-                    if (group.isNotBlank()) {
-                        transferFirst.putIfAbsent(group, node)?.let { graph.link(node, it) }
-                    }
-                }
+                if (hasTransactionOwnershipMarkers(cursor)) graph.mark(node)
+                linkTransferReference(cursor, node, graph, transferFirst)
             }
         }
+    }
+
+    private fun hasWalletOwnershipMarkers(cursor: Cursor): Boolean {
+        val remoteOrShared = !cursor.isNull(1) || cursor.getInt(2) != 0
+        val remoteStatusOrRole = cursor.getString(3) != "LOCAL_ONLY" || !cursor.isNull(4)
+        return remoteOrShared || remoteStatusOrRole
+    }
+
+    private fun hasTransactionOwnershipMarkers(cursor: Cursor): Boolean {
+        val remoteOrSyncStatus = !cursor.isNull(2) || cursor.getString(4) != "LOCAL_ONLY"
+        val authorMetadata = !cursor.isNull(5) || !cursor.isNull(6)
+        return remoteOrSyncStatus || authorMetadata || !cursor.isNull(7)
+    }
+
+    private fun linkTransferReference(
+        cursor: Cursor, node: Node, graph: Graph, firstByGroup: MutableMap<String, Node>,
+    ) {
+        if (cursor.isNull(8)) return
+        val group = cursor.getString(8)
+        if (group.isNotBlank()) firstByGroup.putIfAbsent(group, node)?.let { graph.link(node, it) }
     }
 
     private fun linkFinancialRelations(db: SupportSQLiteDatabase, graph: Graph) {

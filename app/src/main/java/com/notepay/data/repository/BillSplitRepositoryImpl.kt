@@ -69,19 +69,15 @@ class BillSplitRepositoryImpl @Inject constructor(
         amountsByDebtor: List<Pair<String, Long>>,
     ): Boolean {
         require(requestId.isNotBlank() && amountsByDebtor.isNotEmpty())
-        if (expectedEpoch.isBlank()) throw StaleLedgerDraftException()
+        requireKnownDraftEpoch(expectedEpoch)
         require(amountsByDebtor.all { (name, amount) -> name.isNotBlank() && amount > 0L })
         val totalCents = amountsByDebtor.fold(0L) { total, (_, amount) -> Math.addExact(total, amount) }
         val payloadHash = createPayloadHash(amountsByDebtor)
-        val lease = authority.permit.value ?: throw StaleLedgerDraftException()
-        if (lease.epoch != expectedEpoch) throw StaleLedgerDraftException()
+        val lease = requireDraftPermit(expectedEpoch)
         return withContext(dispatcher) {
             authority.transact(lease) {
                 // Epoch fence is first; no receipt or numeric parent lookup before it.
-                val control = database.ledgerControlDao().read()
-                if (control == null || control.phase != "IDLE" || control.restoreId != null || control.epoch != expectedEpoch) {
-                    throw StaleLedgerDraftException()
-                }
+                requireDraftControl(expectedEpoch)
                 // Mixed shared/local split semantics remain unapproved. Only a
                 // visible personal parent can be used in this first-stage adapter.
                 val transaction = requireNotNull(database.scopedLedgerDao().getTransaction(null, transactionId))
@@ -108,6 +104,23 @@ class BillSplitRepositoryImpl @Inject constructor(
                 })
                 true
             }
+        }
+    }
+
+    private fun requireKnownDraftEpoch(expectedEpoch: String) {
+        if (expectedEpoch.isBlank()) throw StaleLedgerDraftException()
+    }
+
+    private fun requireDraftPermit(expectedEpoch: String): LedgerAuthority.Permit {
+        val lease = authority.permit.value
+        if (lease == null || lease.epoch != expectedEpoch) throw StaleLedgerDraftException()
+        return lease
+    }
+
+    private suspend fun requireDraftControl(expectedEpoch: String) {
+        val control = database.ledgerControlDao().read() ?: throw StaleLedgerDraftException()
+        if (control.phase != "IDLE" || control.restoreId != null || control.epoch != expectedEpoch) {
+            throw StaleLedgerDraftException()
         }
     }
 

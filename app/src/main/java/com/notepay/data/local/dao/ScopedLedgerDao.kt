@@ -20,7 +20,15 @@ import kotlinx.coroutines.flow.Flow
  * Raw legacy DAO paths must be removed or made inaccessible before registration.
  */
 @Dao
-interface ScopedLedgerDao {
+interface ScopedLedgerDao :
+    ScopedQuarantineQueries,
+    ScopedWalletQueries,
+    ScopedTransactionQueries,
+    ScopedDebtQueries,
+    ScopedBillSplitQueries,
+    ScopedSyncQueries
+
+interface ScopedQuarantineQueries {
     @Query(
         """SELECT (SELECT COUNT(*) FROM wallets WHERE scope_key='QUARANTINE') AS wallets,
             (SELECT COUNT(*) FROM transactions WHERE scope_key='QUARANTINE') AS transactions,
@@ -31,6 +39,9 @@ interface ScopedLedgerDao {
     )
     fun observeQuarantine(): Flow<QuarantineSummary>
 
+}
+
+interface ScopedWalletQueries {
     @Query("SELECT w.* FROM wallets w WHERE " + LedgerVisibleSql.WALLET + " ORDER BY w.created_at,w.id")
     fun observeWallets(accountScope: String?): Flow<List<WalletEntity>>
 
@@ -75,6 +86,9 @@ interface ScopedLedgerDao {
     @Query("SELECT * FROM wallets WHERE scope_key=:scope AND remote_id=:remoteId")
     suspend fun getOwnedWalletCandidates(scope: String, remoteId: String): List<WalletEntity>
 
+}
+
+interface ScopedTransactionQueries {
     @Query("SELECT t.*" + LedgerVisibleSql.TRANSACTIONS +
         " AND t.occurred_at BETWEEN :startMillis AND :endMillis ORDER BY t.occurred_at DESC,t.id DESC")
     suspend fun getTransactionsInRange(accountScope: String?, startMillis: Long, endMillis: Long): List<TransactionEntity>
@@ -171,6 +185,9 @@ interface ScopedLedgerDao {
     @Query("SELECT * FROM transactions WHERE scope_key=:scope AND transfer_group_id=:groupId")
     suspend fun getOwnedTransfer(scope: String, groupId: String): List<TransactionEntity>
 
+}
+
+interface ScopedDebtQueries {
     @Query("SELECT d.* FROM debts d WHERE " + LedgerVisibleSql.DEBT + " ORDER BY d.is_settled,d.created_at DESC")
     fun observeDebts(accountScope: String?): Flow<List<DebtEntity>>
 
@@ -210,6 +227,9 @@ interface ScopedLedgerDao {
     @Query("SELECT p.* FROM debt_payments p WHERE " + LedgerVisibleSql.LOCAL_PAYMENT + " ORDER BY p.paid_at DESC")
     fun observeLocalPayments(): Flow<List<DebtPaymentEntity>>
 
+}
+
+interface ScopedBillSplitQueries {
     @Query("SELECT s.* " + LedgerVisibleSql.LOCAL_SPLIT + " AND s.id=:id")
     suspend fun getLocalSplit(id: Long): BillSplitEntity?
 
@@ -245,6 +265,9 @@ interface ScopedLedgerDao {
     @Query("SELECT s.* " + LedgerVisibleSql.LOCAL_SPLIT + " ORDER BY s.created_at DESC")
     fun observeLocalSplits(): Flow<List<BillSplitEntity>>
 
+}
+
+interface ScopedSyncQueries {
     @Query(
         """SELECT o.* FROM sync_outbox o JOIN wallets w ON w.scope_key=o.scope_key AND w.remote_id=o.wallet_remote_id
            JOIN transactions t ON t.scope_key=o.scope_key AND t.wallet_id=w.id AND CAST(t.id AS TEXT)=o.entity_id

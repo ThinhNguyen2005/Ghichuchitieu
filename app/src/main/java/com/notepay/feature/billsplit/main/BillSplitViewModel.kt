@@ -112,11 +112,8 @@ class BillSplitViewModel @Inject constructor(
         requestId: String, expectedEpoch: String, transactionId: Long, amounts: List<Pair<String, Long>>,
     ) {
         val current = _createSubmission.value
-        if (current?.status == BillSplitCreateStatus.Saving ||
-            (current?.requestId == requestId && current.epoch == expectedEpoch && current.status == BillSplitCreateStatus.Saved)
-        ) {
-            return
-        }
+        if (current?.status == BillSplitCreateStatus.Saving) return
+        if (current?.requestId == requestId && current.epoch == expectedEpoch && current.status == BillSplitCreateStatus.Saved) return
         _createSubmission.value = BillSplitCreateSubmission(requestId, expectedEpoch, BillSplitCreateStatus.Saving)
         val snapshot = amounts.toList()
         viewModelScope.launch {

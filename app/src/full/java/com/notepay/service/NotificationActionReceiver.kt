@@ -86,8 +86,11 @@ class NotificationActionReceiver : BroadcastReceiver() {
             ledgerAuthority.permitForOrigin(it, pending.originAccountScope)
         },
     ): Boolean? {
-        if (!databaseReadiness.ensureReady() || ingress == null || pending.ledgerEpoch != ingress.epoch ||
-            pending.originAccountScope != ingress.accountScope || ledgerAuthority.permit.value !== ingress
+        if (!databaseReadiness.ensureReady()) return null
+        if (ingress == null) return null
+        if (pending.ledgerEpoch != ingress.epoch ||
+            pending.originAccountScope != ingress.accountScope ||
+            ledgerAuthority.permit.value !== ingress
         ) return null
         return ledgerAuthority.withOrigin(ingress) {
             // Validate the origin before checking an operation receipt or numeric wallet ID.

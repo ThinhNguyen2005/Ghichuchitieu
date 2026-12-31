@@ -137,8 +137,24 @@ class TransferValidationTest {
         val toViewer = validateTransfer(3, 1, "50000", list) as TransferValidation.Invalid
         assertThat(toViewer.permissionError).isEqualTo(TransferError.PermissionDenied)
 
-        val fromEditor = validateTransfer(2, 3, "50000", list)
-        assertThat(fromEditor).isInstanceOf(TransferValidation.Valid::class.java)
+        val fromEditor = validateTransfer(2, 3, "50000", list) as TransferValidation.Invalid
+        assertThat(fromEditor.permissionError).isEqualTo(TransferError.SharedTransferUnsupported)
+    }
+
+    @Test
+    fun `only local transfers are admitted until shared pair writes are atomic`() {
+        val personal = asset(id = 1, name = "Personal", balanceVnd = 500_000)
+        val secondPersonal = asset(id = 2, name = "Local target", balanceVnd = 500_000)
+        val editor = asset(id = 3, name = "Editor", balanceVnd = 500_000, isShared = true, sharedRole = SharedWalletRole.EDITOR)
+        val owner = asset(id = 4, name = "Owner", balanceVnd = 500_000, isShared = true, sharedRole = SharedWalletRole.OWNER)
+        val formerlyRemote = asset(id = 5, name = "Legacy remote", balanceVnd = 500_000, remoteId = "legacy-remote")
+        val list = listOf(personal, secondPersonal, editor, owner, formerlyRemote)
+
+        assertThat(validateTransfer(1, 2, "50000", list)).isInstanceOf(TransferValidation.Valid::class.java)
+        for ((from, to) in listOf(3L to 1L, 1L to 3L, 4L to 1L, 1L to 4L, 3L to 4L, 5L to 1L, 1L to 5L)) {
+            val rejected = validateTransfer(from, to, "50000", list) as TransferValidation.Invalid
+            assertThat(rejected.permissionError).isEqualTo(TransferError.SharedTransferUnsupported)
+        }
     }
 
     private fun asset(
@@ -148,6 +164,7 @@ class TransferValidationTest {
         currencyCode: String = "VND",
         isShared: Boolean = false,
         sharedRole: SharedWalletRole? = null,
+        remoteId: String? = null,
     ): WalletAssetItem = WalletAssetItem(
         wallet = Wallet(
             id = id,
@@ -158,6 +175,7 @@ class TransferValidationTest {
             currencyCode = currencyCode,
             isShared = isShared,
             sharedRole = sharedRole,
+            remoteId = remoteId,
         ),
         balance = Money(balanceVnd * 100L),
         monthlyIncome = Money.ZERO,

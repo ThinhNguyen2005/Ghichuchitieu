@@ -237,9 +237,11 @@ class SharedWalletRepositoryImpl @Inject constructor(
                     throw cancelled
                 } catch (error: Exception) {
                     authority.requireCurrent(permit)
+                    if (error is SharedWalletSessionRequiredException) throw error
+                    com.notepay.core.common.AppLogger.w("SharedLedgerSync", "Owned push failed: ${error.javaClass.simpleName}")
                     failed++
                     // Keep unresolved row and its existing revision for exact response recovery.
-                    // Dedicated failure CAS must be added before reporting production retry semantics.
+                    // OwnedOutboxCommit performs exact failure CAS when a remote call fails.
                 }
             }
             var pulled = 0

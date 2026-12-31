@@ -61,10 +61,10 @@ class NotificationCaptureStoreTest {
 
         assertThat(store.tryReserveDedupeKey("bank-key-1")).isTrue()
 
-        now += NotificationCaptureStore.DEDUPE_TTL_MILLIS - 1_000L
+        now += 24L * 60 * 60 * 1_000 - 1
         assertThat(store.tryReserveDedupeKey("bank-key-1")).isFalse()
 
-        now += 1_000L
+        now += 1L
         assertThat(store.tryReserveDedupeKey("bank-key-1")).isTrue()
     }
 
@@ -80,9 +80,11 @@ class NotificationCaptureStoreTest {
         }
 
         val rawSet = dataStore.data.first()[NotificationCaptureStore.DEDUPE_KEY].orEmpty()
-        assertThat(rawSet).hasSize(NotificationCaptureStore.MAX_DEDUPE_ENTRIES)
+        assertThat(rawSet).hasSize(200)
         // Oldest keys (0..19) were evicted while newest keys (20..219) remain reserved.
         assertThat(store.tryReserveDedupeKey("key-219")).isFalse()
+        assertThat(store.tryReserveDedupeKey("key-20")).isFalse()
+        assertThat(store.tryReserveDedupeKey("key-19")).isTrue()
         assertThat(store.tryReserveDedupeKey("key-0")).isTrue()
     }
 
@@ -95,8 +97,10 @@ class NotificationCaptureStoreTest {
         val expiring = pendingItem(id = "old-1", dedupeKey = "dedupe-old-1", createdAt = now)
         assertThat(store.savePending(expiring)).isTrue()
 
-        now += NotificationCaptureStore.PENDING_TTL_MILLIS + 1_000L
-        assertThat(store.processPendingDecision("old-1") { true }).isNull()
+        now += 7L * 24 * 60 * 60 * 1_000 - 1
+        assertThat(store.processPendingDecision("old-1") { null }?.pending).isEqualTo(expiring)
+        now += 1L
+        assertThat(store.processPendingDecision("old-1") { error("Expired pending capture processed") }).isNull()
         assertThat(dataStore.data.first()[NotificationCaptureStore.PENDING_KEY].orEmpty()).isEmpty()
 
         repeat(115) { index ->
@@ -109,8 +113,10 @@ class NotificationCaptureStoreTest {
         }
 
         val rawPending = dataStore.data.first()[NotificationCaptureStore.PENDING_KEY].orEmpty()
-        assertThat(rawPending).hasSize(NotificationCaptureStore.MAX_PENDING_ENTRIES)
-        assertThat(store.processPendingDecision("p-0") { true }).isNull()
+        assertThat(rawPending).hasSize(100)
+        assertThat(store.processPendingDecision("p-0") { error("Evicted capture processed") }).isNull()
+        assertThat(store.processPendingDecision("p-14") { error("Evicted capture processed") }).isNull()
+        assertThat(store.processPendingDecision("p-15") { null }?.pending?.id).isEqualTo("p-15")
         assertThat(store.processPendingDecision("p-114") { true }?.approved).isTrue()
     }
 
@@ -133,8 +139,10 @@ class NotificationCaptureStoreTest {
         }
 
         val rawLearning = dataStore.data.first()[NotificationCaptureStore.LEARNING_KEY].orEmpty()
-        assertThat(rawLearning).hasSize(NotificationCaptureStore.MAX_LEARNING_ENTRIES)
+        assertThat(rawLearning).hasSize(100)
         assertThat(store.learnedDecision("fp-0")).isEqualTo(LearnedCaptureDecision.NONE)
+        assertThat(store.learnedDecision("fp-9")).isEqualTo(LearnedCaptureDecision.NONE)
+        assertThat(store.learnedDecision("fp-10")).isEqualTo(LearnedCaptureDecision.REJECTED)
         assertThat(store.learnedDecision("fp-109")).isEqualTo(LearnedCaptureDecision.REJECTED)
     }
 

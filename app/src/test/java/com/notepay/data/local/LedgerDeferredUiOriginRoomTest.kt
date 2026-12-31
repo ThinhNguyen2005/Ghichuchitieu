@@ -48,6 +48,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.datetime.LocalDate
 import kotlinx.serialization.json.Json
 import org.junit.After
@@ -105,10 +107,12 @@ class LedgerDeferredUiOriginRoomTest {
     fun teardown() = database.close()
 
     private suspend fun replaceLedgerWithSameWallet() {
+        val prior = checkNotNull(authority.permit.value) { "fixture must begin with an admitted ledger" }
+        val next = UUID.randomUUID().toString()
         authority.withRestoreExclusive {
             database.withTransaction {
                 val marker = checkNotNull(database.ledgerControlDao().read())
-                val next = UUID.randomUUID().toString()
+                assertThat(marker.epoch).isEqualTo(prior.epoch)
                 val operation = UUID.randomUUID().toString()
                 database.transactionDao().deleteAll()
                 database.openHelper.writableDatabase.execSQL("UPDATE wallets SET name='Synthetic replacement' WHERE id=1")
@@ -116,6 +120,21 @@ class LedgerDeferredUiOriginRoomTest {
                 check(database.ledgerControlDao().markSettingsApplied(next, operation) == 1)
                 check(database.ledgerControlDao().complete(next, operation) == 1)
             }
+        }
+        val durable = checkNotNull(database.ledgerControlDao().read())
+        assertThat(durable.epoch).isEqualTo(next)
+        assertThat(durable.phase).isEqualTo("IDLE")
+        val reopened = checkNotNull(authority.permit.value) { "committed replacement did not reopen LOCAL admission" }
+        assertThat(reopened.epoch).isEqualTo(next)
+        assertThat(reopened).isNotSameInstanceAs(prior)
+        assertThat(reopened.accountScope).isNull()
+        assertThat(walletRepo.getById(1L)?.name).isEqualTo("Synthetic replacement")
+    }
+
+    private suspend fun awaitNaturalWallets(vm: NaturalEntryViewModel) {
+        // Room uses real IO; bound each positive readiness stage on a real clock.
+        withContext(Dispatchers.IO) {
+            withTimeout(10_000L) { vm.state.first { it.availableWallets.isNotEmpty() } }
         }
     }
 
@@ -225,7 +244,7 @@ class LedgerDeferredUiOriginRoomTest {
         var replay: NaturalEntryViewModel? = null
         var stale: NaturalEntryViewModel? = null
         try {
-            vm.state.first { it.availableWallets.isNotEmpty() }
+            awaitNaturalWallets(vm)
             vm.onInputChanged("synthetic two expenses")
             database.openHelper.writableDatabase.execSQL(
                 "CREATE TRIGGER abort_natural BEFORE INSERT ON transactions WHEN NEW.note='two' " +
@@ -249,7 +268,7 @@ class LedgerDeferredUiOriginRoomTest {
             assertThat(database.transactionDao().getAll()).hasSize(2)
             val replayVm = natural(SavedStateHandle(saved))
             replay = replayVm
-            replayVm.state.first { it.availableWallets.isNotEmpty() }
+            awaitNaturalWallets(replayVm)
             replayVm.feedback.test {
                 replayVm.onSaveAllDrafts()
                 assertThat(awaitItem().type).isEqualTo(FeedbackType.Success)
@@ -259,10 +278,15 @@ class LedgerDeferredUiOriginRoomTest {
             replaceLedgerWithSameWallet()
             val staleVm = natural(SavedStateHandle(saved))
             stale = staleVm
-            staleVm.state.first { it.availableWallets.isNotEmpty() }
+            // The replacement wallet with the reused numeric ID has already been proved visible via the
+            // new permit. Do not require a stale draft to load/display the replacement's wallet list.
+            assertThat(staleVm.state.value.drafts).hasSize(2)
+            assertThat(staleVm.state.value.selectedWalletId).isEqualTo(1L)
             staleVm.feedback.test {
                 staleVm.onSaveAllDrafts()
-                assertThat(awaitItem().type).isEqualTo(FeedbackType.Error)
+                val rejected = awaitItem()
+                assertThat(rejected.type).isEqualTo(FeedbackType.Error)
+                assertThat(rejected.message).isEqualTo(context.getString(com.notepay.R.string.ledger_action_stale))
                 cancelAndIgnoreRemainingEvents()
             }
             assertThat(database.transactionDao().getAll()).isEmpty()

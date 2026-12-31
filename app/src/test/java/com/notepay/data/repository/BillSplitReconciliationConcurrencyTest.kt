@@ -60,6 +60,7 @@ class BillSplitReconciliationConcurrencyTest {
     val mainDispatcherRule = MainDispatcherRule()
 
     private lateinit var database: NotePayDatabase
+    private lateinit var authority: LedgerAuthority
     private lateinit var repository: BillSplitRepositoryImpl
     private lateinit var settle: SettleBillSplitsUseCase
 
@@ -69,7 +70,7 @@ class BillSplitReconciliationConcurrencyTest {
             .allowMainThreadQueries()
             .addCallback(NotePayDatabase.LEDGER_CONTROL_CREATE_CALLBACK)
             .build()
-        val authority = LedgerAuthority(database, Dispatchers.IO)
+        authority = LedgerAuthority(database, Dispatchers.IO)
         runBlocking { authority.open(authority.beginBoundary()) }
         repository = BillSplitRepositoryImpl(com.notepay.data.local.ScopedBillSplitAccess(database,authority), BillSplitMapper(), database, Dispatchers.IO, authority)
         settle = SettleBillSplitsUseCase(repository)
@@ -201,6 +202,7 @@ class BillSplitReconciliationConcurrencyTest {
             addTransaction = addTransaction,
             settleBillSplitsUseCase = settle,
             vietQrBankRepository = banks,
+            ledgerAuthority = authority,
         )
 
         val settlements = Channel<UiFeedback>(Channel.UNLIMITED)
@@ -239,7 +241,7 @@ class BillSplitReconciliationConcurrencyTest {
 
     private suspend fun seed(): Fixture {
         database.walletDao().upsert(
-            WalletEntity(1L, "Test wallet", 0L, "wallet", "primary", createdAt = 1_000L),
+            WalletEntity(1L, "Test wallet", 0L, "wallet", "primary", createdAt = 1_000L, scopeKey = "LOCAL"),
         )
         val expenseId = database.transactionDao().upsert(
             TransactionEntity(
@@ -278,6 +280,11 @@ class BillSplitReconciliationConcurrencyTest {
                 )
             },
         )
+        // The scoped reader, not merely raw DAO, must see the exact fixture graph.
+        val scoped = database.scopedLedgerDao()
+        assertThat(scoped.getWallet(null, 1L)?.scopeKey).isEqualTo("LOCAL")
+        assertThat(scoped.getTransaction(null, incomeId)?.walletId).isEqualTo(1L)
+        assertThat(scoped.getTransaction(null, expenseId)?.walletId).isEqualTo(1L)
         return Fixture(expenseId, incomeId, database.transactionDao().getAll().sortedBy { it.id })
     }
 

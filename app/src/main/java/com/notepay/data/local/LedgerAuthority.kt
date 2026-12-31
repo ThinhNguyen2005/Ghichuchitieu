@@ -31,7 +31,7 @@ import kotlinx.coroutines.withTimeout
 @Singleton
 class LedgerAuthority @Inject constructor(
     private val database: NotePayDatabase,
-    @IoDispatcher dispatcher: CoroutineDispatcher,
+    @IoDispatcher private val dispatcher: CoroutineDispatcher,
 ) {
     internal class VerifiedActor(val subject: UUID, internal val bearer: String) {
         val scopeKey: String get() = "ACCOUNT:$subject"
@@ -122,7 +122,9 @@ class LedgerAuthority @Inject constructor(
             requests.toList()
         }
         snapshot.forEach { it.cancel() }
-        withTimeout(DRAIN_TIMEOUT_MS) { snapshot.joinAll() }
+        // The actor jobs are real IO work. Keep the timeout on the same
+        // dispatcher, not the UI caller's scheduler (including virtual test time).
+        withContext(dispatcher) { withTimeout(DRAIN_TIMEOUT_MS) { snapshot.joinAll() } }
         checkBoundary(expected)
     }
 
@@ -276,8 +278,10 @@ class LedgerAuthority @Inject constructor(
         } finally {
             // A safe pre-commit refusal must not strand the user's personal offline data.
             // Preserve the original exception on failure; unknown marker stays closed.
-            withContext(NonCancellable) {
+            withContext(NonCancellable + dispatcher) {
                 try {
+                    // Bound the actual Room reopen on the IO dispatcher. A
+                    // caller's virtual/main clock cannot race ahead of storage.
                     withTimeout(DRAIN_TIMEOUT_MS) {
                         if (synchronized(monitor) { boundary === expected }) {
                             openUnderTransition(expected, actor = null)

@@ -108,19 +108,19 @@ class RestoreCoordinator @Inject constructor(
 
     fun dismissNotice() {
         synchronized(lock) {
-            if (mutableState.value is RestoreUiStatus.Complete ||
-                mutableState.value is RestoreUiStatus.Legacy ||
-                mutableState.value is RestoreUiStatus.Rejected ||
-                mutableState.value is RestoreUiStatus.Quarantined ||
-                mutableState.value is RestoreUiStatus.QuarantineLibrary ||
-                mutableState.value is RestoreUiStatus.OriginalExported ||
-                mutableState.value == RestoreUiStatus.QuarantineFailed
-            ) {
+            if (canDismissNotice(mutableState.value)) {
                 clearLegacyBytesLocked()
                 pendingCredential = null
                 mutableState.value = RestoreUiStatus.Ready
             }
         }
+    }
+
+    private fun canDismissNotice(status: RestoreUiStatus): Boolean = when (status) {
+        is RestoreUiStatus.Complete, is RestoreUiStatus.Legacy, is RestoreUiStatus.Rejected,
+        is RestoreUiStatus.Quarantined, is RestoreUiStatus.QuarantineLibrary,
+        is RestoreUiStatus.OriginalExported, RestoreUiStatus.QuarantineFailed -> true
+        else -> false
     }
 
     private suspend fun refreshStatus() {
@@ -142,58 +142,12 @@ class RestoreCoordinator @Inject constructor(
                 var beforeEpoch: String? = null
                 val next = try {
                     beforeEpoch = importer.status().first
-                    val outcome = action()
-                    when (outcome) {
-                        RestoreOutcome.Complete -> {
-                            // Fence has reopened. This requests a widget refresh only;
-                            // no claim that a launcher has rendered it yet.
-                            val failed = try {
-                                WidgetUpdateHelper.notifyWidgetsDataChanged(context)
-                                false
-                            } catch (cancelled: CancellationException) {
-                                throw cancelled
-                            } catch (_: Exception) {
-                                true
-                            }
-                            RestoreUiStatus.Complete(failed)
-                        }
-                        RestoreOutcome.NoPending -> RestoreUiStatus.Ready
-                        is RestoreOutcome.Pending -> RestoreUiStatus.Pending(outcome.phase, outcome.journalUnavailable)
-                        is RestoreOutcome.LegacyPreview -> synchronized(lock) {
-                            val bytes = checkNotNull(pendingLegacyBytes)
-                            RestoreUiStatus.Legacy(outcome, bytes.size, BackupFileBytes.sha256(bytes))
-                        }
-                    }
+                    outcomeStatus(action())
                 } catch (cancelled: CancellationException) {
-                    withContext(NonCancellable + dispatcher) {
-                        val recovered = try {
-                            val (_, phase) = importer.status()
-                            if (phase == RestorePhase.IDLE) RestoreUiStatus.Unknown else RestoreUiStatus.Pending(phase, importer.pendingJournalUnavailable())
-                        } catch (_: Exception) {
-                            RestoreUiStatus.Unknown
-                        }
-                        synchronized(lock) {
-                            active = null
-                            mutableState.value = recovered
-                        }
-                    }
+                    recoverCancelledAction()
                     throw cancelled
                 } catch (error: Exception) {
-                    // Only claim rejection if reread proves the epoch did not change.
-                    try {
-                        val (epoch, phase) = importer.status()
-                        when {
-                            phase != RestorePhase.IDLE -> RestoreUiStatus.Pending(phase, importer.pendingJournalUnavailable())
-                            beforeEpoch != null && epoch == beforeEpoch -> RestoreUiStatus.Rejected(
-                                (error as? RestoreBlockedException)?.reason ?: RestoreBlockReason.INVALID_BACKUP,
-                            )
-                            else -> RestoreUiStatus.Unknown
-                        }
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (_: Exception) {
-                        RestoreUiStatus.Unknown
-                    }
+                    failureStatus(beforeEpoch, error)
                 }
                 synchronized(lock) {
                     active = null
@@ -204,6 +158,57 @@ class RestoreCoordinator @Inject constructor(
             job.start()
         }
     }
+
+    private fun outcomeStatus(outcome: RestoreOutcome): RestoreUiStatus = when (outcome) {
+        RestoreOutcome.Complete -> RestoreUiStatus.Complete(requestWidgetRefreshFailed())
+        RestoreOutcome.NoPending -> RestoreUiStatus.Ready
+        is RestoreOutcome.Pending -> RestoreUiStatus.Pending(outcome.phase, outcome.journalUnavailable)
+        is RestoreOutcome.LegacyPreview -> synchronized(lock) {
+            val bytes = checkNotNull(pendingLegacyBytes)
+            RestoreUiStatus.Legacy(outcome, bytes.size, BackupFileBytes.sha256(bytes))
+        }
+    }
+
+    private fun requestWidgetRefreshFailed(): Boolean = try {
+        // Fence has reopened; a refresh request is not proof of launcher rendering.
+        WidgetUpdateHelper.notifyWidgetsDataChanged(context)
+        false
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        true
+    }
+
+    private suspend fun recoverCancelledAction() = withContext(NonCancellable + dispatcher) {
+        val recovered = try {
+            val (_, phase) = importer.status()
+            if (phase == RestorePhase.IDLE) RestoreUiStatus.Unknown
+            else RestoreUiStatus.Pending(phase, importer.pendingJournalUnavailable())
+        } catch (_: Exception) {
+            RestoreUiStatus.Unknown
+        }
+        synchronized(lock) {
+            active = null
+            mutableState.value = recovered
+        }
+    }
+
+    private suspend fun failureStatus(beforeEpoch: String?, error: Exception): RestoreUiStatus = try {
+        // Only claim rejection if reread proves the epoch did not change.
+        val (epoch, phase) = importer.status()
+        when {
+            phase != RestorePhase.IDLE -> RestoreUiStatus.Pending(phase, importer.pendingJournalUnavailable())
+            beforeEpoch != null && epoch == beforeEpoch -> RestoreUiStatus.Rejected(
+                (error as? RestoreBlockedException)?.reason ?: RestoreBlockReason.INVALID_BACKUP,
+            )
+            else -> RestoreUiStatus.Unknown
+        }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        RestoreUiStatus.Unknown
+    }
+
     /**
      * Explicit local-device authorization. The OS owns PIN/pattern/password UI;
      * no credentials are captured. This proves device presence, not provenance
@@ -229,9 +234,8 @@ class RestoreCoordinator @Inject constructor(
             val request = pendingCredential ?: return
             if (request.nonce != nonce) return
             pendingCredential = null // exactly one result; never persist proof
-            if (resultCode != Activity.RESULT_OK || SystemClock.elapsedRealtime() > request.deadline ||
-                active?.isActive == true || !validLegacyActionLocked(request.action)
-            ) return
+            if (resultCode != Activity.RESULT_OK || SystemClock.elapsedRealtime() > request.deadline) return
+            if (active?.isActive == true || !validLegacyActionLocked(request.action)) return
             val action = request.action
             val preview = mutableState.value as? RestoreUiStatus.Legacy
             val original = if (action == LegacyVaultAction.ArchivePreview) pendingLegacyBytes else null

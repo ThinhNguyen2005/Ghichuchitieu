@@ -93,8 +93,9 @@ class SharedWalletSyncCoordinator @Inject constructor(
     override suspend fun saveSharedTransferPair(
         fromWallet: Wallet, toWallet: Wallet, writePair: suspend () -> Pair<Long, Long>,
     ): Pair<Long, Long> {
-        if (!fromWallet.isShared && !toWallet.isShared && fromWallet.remoteId==null && toWallet.remoteId==null)
-            return writePair()
+        val fromLocal = !fromWallet.isShared && fromWallet.remoteId == null
+        val toLocal = !toWallet.isShared && toWallet.remoteId == null
+        if (fromLocal && toLocal) return writePair()
         // Server has no atomic pair RPC or persisted transfer group. Reject before callback/outbox.
         throw com.notepay.domain.model.SharedTransferUnsupportedException()
     }

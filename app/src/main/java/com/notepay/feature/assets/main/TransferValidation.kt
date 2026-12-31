@@ -70,9 +70,9 @@ fun validateTransfer(
     }
     val hasValidPair = from != null && to != null && walletError == null
     val permissionError = when {
+        hasValidPair && !canTransferBetween(from, to) -> TransferError.PermissionDenied
         hasValidPair && (from.wallet.isShared || to.wallet.isShared ||
-            from.wallet.remoteId!=null || to.wallet.remoteId!=null) -> TransferError.SharedTransferUnsupported
-        hasValidPair && !canTransferBetween(from,to) -> TransferError.PermissionDenied
+            from.wallet.remoteId != null || to.wallet.remoteId != null) -> TransferError.SharedTransferUnsupported
         else -> null
     }
 

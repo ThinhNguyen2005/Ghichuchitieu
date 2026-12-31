@@ -119,9 +119,14 @@ class TransactionRepositoryImpl @Inject constructor(
                 "Transfers can only be created as a pair"
             }
             if (deduplicatePendingCapture && transaction.id == 0L && !transaction.operationId.isNullOrBlank()) {
-                dao.getOperationForWallet(transaction.operationId, transaction.walletId)?.takeIf {
-                    it.isAutoCapture && it.walletId == transaction.walletId
-                }?.let { return@write it.id }
+                // A pending capture receipt is unique across the current actor's visible
+                // local and shared ledger. Never reinterpret a receipt against another wallet.
+                dao.getByOperationId(transaction.operationId)?.let { existing ->
+                    require(existing.isAutoCapture && existing.walletId == transaction.walletId) {
+                        "Pending capture operation belongs to another transaction"
+                    }
+                    return@write existing.id
+                }
             }
             if (transaction.id != 0L) {
                 val existing = dao.getById(transaction.id)

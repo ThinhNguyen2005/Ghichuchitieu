@@ -8,6 +8,7 @@ import com.notepay.data.local.ScopedBillSplitAccess
 import com.notepay.data.local.ScopedTransactionAccess
 import com.notepay.data.local.ScopedWalletAccess
 import com.notepay.data.sync.OwnedOutboxQueue
+import com.notepay.data.sync.SharedWalletSyncCoordinator
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import com.notepay.data.local.entity.BillSplitEntity
@@ -24,16 +25,10 @@ import com.notepay.domain.model.Category
 import com.notepay.domain.model.SharedWalletRole
 import com.notepay.domain.model.Transaction
 import com.notepay.domain.model.TransactionType
+import com.notepay.domain.model.Wallet
 import com.notepay.domain.money.Money
 import com.notepay.domain.shared.SharedTransactionSyncPort
 import com.notepay.domain.usecase.AddTransactionUseCase
-import io.mockk.Runs
-import io.mockk.coEvery
-import io.mockk.coVerify
-import io.mockk.every
-import io.mockk.just
-import io.mockk.mockk
-import io.mockk.verify
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.test.runTest
 import org.junit.After
@@ -43,6 +38,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import java.util.UUID
 import kotlin.test.assertFailsWith
 import kotlin.time.Instant
 
@@ -50,6 +46,10 @@ import kotlin.time.Instant
 @Config(sdk = [34], manifest = Config.NONE)
 class AutoCaptureIntegrityRoomTest {
     private lateinit var database: NotePayDatabase
+    private lateinit var authority: LedgerAuthority
+    private val actor = LedgerAuthority.VerifiedActor(
+        UUID.fromString("11111111-1111-4111-8111-111111111111"), "synthetic-actor",
+    )
     private lateinit var billSplitRepository: BillSplitRepositoryImpl
     private lateinit var transactionRepository: TransactionRepositoryImpl
     private lateinit var walletRepository: WalletRepositoryImpl
@@ -62,8 +62,8 @@ class AutoCaptureIntegrityRoomTest {
             .allowMainThreadQueries()
             .addCallback(NotePayDatabase.LEDGER_CONTROL_CREATE_CALLBACK)
             .build()
-        val authority=LedgerAuthority(database,Dispatchers.IO)
-        runBlocking { authority.open(authority.beginBoundary()) }
+        authority = LedgerAuthority(database, Dispatchers.IO)
+        runBlocking { authority.open(authority.beginBoundary(), actor) }
         billSplitRepository = BillSplitRepositoryImpl(
             dao = ScopedBillSplitAccess(database,authority),
             mapper = BillSplitMapper(),
@@ -207,29 +207,16 @@ class AutoCaptureIntegrityRoomTest {
         val parentTxId = seedExpenseTransaction(walletId = 1L, amountCents = 50_000_00L)
         seedSplit(id = 10L, transactionId = parentTxId, amountCents = 25_000_00L, isPaid = false)
 
-        val syncPort = mockk<SharedTransactionSyncPort>(relaxed = true)
-        every { syncPort.prepareTransactionForUpsert(any(), any(), isNull(), any()) } answers { secondArg() }
-        coEvery { syncPort.enqueueSharedTransactionInTransaction(any(), any()) } throws
-            IllegalStateException("outbox failure")
-
+        val syncPort = recordingSharedPort(failAfterEnqueue = true)
         val sharedAddTransaction = AddTransactionUseCase(
             transactionRepo = transactionRepository,
             walletRepo = walletRepository,
             dispatcher = Dispatchers.IO,
             sharedWalletCoordinator = syncPort,
         )
-        val refundTx = Transaction(
-            id = 0L,
-            amount = Money(25_000_00L),
-            type = TransactionType.INCOME,
-            category = Category.FOOD,
-            note = "Ban A repaid (NP15 BAN A)",
-            occurredAt = Instant.fromEpochMilliseconds(20_000L),
-            walletId = 2L,
-            isAutoCapture = true,
-        )
+        val refundTx = sharedRefund()
 
-        assertFailsWith<IllegalStateException> {
+        val failure = assertFailsWith<IllegalStateException> {
             billSplitRepository.markSplitsPaidAtomically(
                 splitIds = listOf(10L),
                 paidAt = Instant.fromEpochMilliseconds(20_000L),
@@ -238,10 +225,14 @@ class AutoCaptureIntegrityRoomTest {
             }
         }
 
+        // Prove the actual shared write and queue ran before the deliberate failing seam.
+        assertThat(failure.message).isEqualTo("synthetic outbox failure")
+        assertThat(syncPort.enqueuedIds).hasSize(1)
         assertThat(database.billSplitDao().getById(10L)?.isPaid).isFalse()
         assertThat(database.billSplitDao().getById(10L)?.paidAt).isNull()
-        assertThat(database.transactionDao().getAll()).hasSize(1)
-        verify(exactly = 0) { syncPort.scheduleSync() }
+        assertThat(database.transactionDao().getAll().single().id).isEqualTo(parentTxId)
+        assertThat(database.syncOutboxDao().getAll()).isEmpty()
+        assertThat(syncPort.scheduleCount).isEqualTo(0)
     }
 
     @Test
@@ -253,44 +244,106 @@ class AutoCaptureIntegrityRoomTest {
             remoteId = "remote-wallet-2",
             sharedRole = SharedWalletRole.OWNER.name,
         )
-        val parentTxId = seedExpenseTransaction(walletId = 2L, amountCents = 50_000_00L)
-        seedSplit(id = 10L, transactionId = parentTxId, amountCents = 25_000_00L, isPaid = false)
-
-        val syncPort = mockk<SharedTransactionSyncPort>(relaxed = true)
-        every { syncPort.prepareTransactionForUpsert(any(), any(), isNull(), any()) } answers { secondArg() }
-        coEvery { syncPort.enqueueSharedTransactionInTransaction(any(), any()) } just Runs
-
+        val syncPort = recordingSharedPort()
         val sharedAddTransaction = AddTransactionUseCase(
             transactionRepo = transactionRepository,
             walletRepo = walletRepository,
             dispatcher = Dispatchers.IO,
             sharedWalletCoordinator = syncPort,
         )
-        val refundTx = Transaction(
-            id = 0L,
-            amount = Money(25_000_00L),
-            type = TransactionType.INCOME,
-            category = Category.FOOD,
-            note = "Ban A repaid (NP15 BAN A)",
-            occurredAt = Instant.fromEpochMilliseconds(20_000L),
-            walletId = 2L,
-            isAutoCapture = true,
-        )
-
-        val savedId = billSplitRepository.markSplitsPaidAtomically(
-            splitIds = listOf(10L),
-            paidAt = Instant.fromEpochMilliseconds(20_000L),
-        ) {
-            sharedAddTransaction.invokeInTransaction(refundTx)
+        val refundTx = sharedRefund()
+        val permit = requireNotNull(authority.permit.value)
+        val savedId = authority.transact(permit) {
+            val id = sharedAddTransaction.invokeInTransaction(refundTx)
+            val queued = database.syncOutboxDao().getAll().single()
+            assertThat(queued.entityId).isEqualTo(id.toString())
+            assertThat(queued.scopeKey).isEqualTo(actor.scopeKey)
+            assertThat(queued.walletRemoteId).isEqualTo("remote-wallet-2")
+            assertThat(syncPort.scheduleCount).isEqualTo(0)
+            id
         }
 
-        assertThat(savedId).isNotNull()
-        coVerify(exactly = 1) { syncPort.enqueueSharedTransactionInTransaction(any(), requireNotNull(savedId)) }
-        verify(exactly = 0) { syncPort.scheduleSync() }
+        val saved = requireNotNull(database.transactionDao().getById(savedId))
+        assertThat(saved.scopeKey).isEqualTo(actor.scopeKey)
+        assertThat(saved.walletId).isEqualTo(2L)
+        assertThat(saved.createdByUserId).isEqualTo(actor.subject.toString())
+        assertThat(saved.amountCents).isEqualTo(refundTx.amount.amountInCents)
+        assertThat(saved.syncStatus).isEqualTo("PENDING")
+        assertThat(database.syncOutboxDao().getAll().single().operationId).isEqualTo(saved.operationId)
+        assertThat(syncPort.enqueuedIds).containsExactly(savedId)
+        assertThat(syncPort.scheduleCount).isEqualTo(0)
 
         val sharedWallet = requireNotNull(walletRepository.getById(2L))
         sharedAddTransaction.scheduleSharedSyncIfNeeded(sharedWallet)
-        verify(exactly = 1) { syncPort.scheduleSync() }
+        assertThat(syncPort.scheduleCount).isEqualTo(1)
+    }
+
+    @Test
+    fun localSplitCannotBeSettledBySharedIncomeEvenWhenSharedEnqueueSucceeds() = runTest {
+        seedWallet(id = 1L, name = "Personal")
+        seedWallet(2L, "Shared", true, "remote-wallet-2", SharedWalletRole.OWNER.name)
+        val parentTxId = seedExpenseTransaction(1L, 50_000_00L)
+        seedSplit(10L, parentTxId, 25_000_00L, false)
+        val syncPort = recordingSharedPort()
+        val sharedAddTransaction = AddTransactionUseCase(
+            transactionRepository, walletRepository, Dispatchers.IO, sharedWalletCoordinator = syncPort,
+        )
+
+        val failure = assertFailsWith<IllegalStateException> {
+            billSplitRepository.markSplitsPaidAtomically(
+                listOf(10L), Instant.fromEpochMilliseconds(20_000L),
+            ) { sharedAddTransaction.invokeInTransaction(sharedRefund()) }
+        }
+
+        assertThat(failure.message).isEqualTo("Settlement requires local income")
+        assertThat(syncPort.enqueuedIds).hasSize(1)
+        assertThat(database.billSplitDao().getById(10L)?.isPaid).isFalse()
+        assertThat(database.billSplitDao().getById(10L)?.paidAt).isNull()
+        assertThat(database.transactionDao().getAll().single().id).isEqualTo(parentTxId)
+        assertThat(database.syncOutboxDao().getAll()).isEmpty()
+        assertThat(syncPort.scheduleCount).isEqualTo(0)
+    }
+
+    private fun sharedRefund() = Transaction(
+        id = 0L,
+        amount = Money(25_000_00L),
+        type = TransactionType.INCOME,
+        category = Category.FOOD,
+        note = "Synthetic repayment",
+        occurredAt = Instant.fromEpochMilliseconds(20_000L),
+        walletId = 2L,
+        isAutoCapture = true,
+    )
+
+    private fun recordingSharedPort(failAfterEnqueue: Boolean = false) = RecordingSharedPort(
+        SharedWalletSyncCoordinator(
+            context = RuntimeEnvironment.getApplication(),
+            authority = authority,
+            queue = OwnedOutboxQueue(database, authority, Json),
+            transactionMapper = TransactionMapper(),
+            database = database,
+        ),
+        failAfterEnqueue,
+    )
+
+    private class RecordingSharedPort(
+        private val delegate: SharedTransactionSyncPort,
+        private val failAfterEnqueue: Boolean,
+    ) : SharedTransactionSyncPort by delegate {
+        val enqueuedIds = mutableListOf<Long>()
+        var scheduleCount = 0
+            private set
+
+        override suspend fun enqueueSharedTransactionInTransaction(wallet: Wallet, transactionId: Long) {
+            delegate.enqueueSharedTransactionInTransaction(wallet, transactionId)
+            enqueuedIds += transactionId
+            if (failAfterEnqueue) error("synthetic outbox failure")
+        }
+
+        // Only the external WorkManager scheduling boundary is replaced.
+        override fun scheduleSync() {
+            scheduleCount++
+        }
     }
 
     @Test
@@ -340,9 +393,10 @@ class AutoCaptureIntegrityRoomTest {
                 colorKey = "primary",
                 createdAt = 1_000L,
                 isShared = isShared,
-                scopeKey = if (isShared) "QUARANTINE" else "LOCAL",
+                scopeKey = if (isShared) actor.scopeKey else "LOCAL",
                 remoteId = remoteId,
                 sharedRole = sharedRole,
+                syncStatus = if (isShared) "SYNCED" else "LOCAL_ONLY",
             ),
         )
     }

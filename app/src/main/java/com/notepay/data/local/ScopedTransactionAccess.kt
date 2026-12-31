@@ -1,6 +1,7 @@
 package com.notepay.data.local
 
 import com.notepay.data.local.entity.TransactionEntity
+import com.notepay.data.local.entity.WalletEntity
 import com.notepay.data.local.model.WalletStatsProjection
 import com.notepay.data.sync.OwnedOutboxQueue
 import javax.inject.Inject
@@ -60,7 +61,7 @@ class ScopedTransactionAccess @Inject constructor(
         return authority.transact(permit) { dao.findLocalSimilar(null, keyword, start, end) }
     }
 
-    // All following methods are local-only and are invoked inside write().
+    // All following methods require the exact active transaction permit.
     suspend fun <T> write(block: suspend () -> T): T =
         authority.transact(checkNotNull(authority.permit.value) { "Ledger unavailable" }, block)
 
@@ -75,11 +76,6 @@ class ScopedTransactionAccess @Inject constructor(
         }
         check(local==null || shared==null) { "Ambiguous operation identity" }
         return local ?: shared
-    }
-
-    suspend fun getOperationForWallet(op: String, walletId: Long): TransactionEntity? {
-        val wallet=checkNotNull(dao.getWallet(authority.transactionPermit().accountScope,walletId))
-        return dao.getOwnedOperation(wallet.scopeKey,op)?.takeIf { it.walletId==walletId }
     }
 
     suspend fun getByTransferGroupId(groupId: String): List<TransactionEntity> {
@@ -106,16 +102,7 @@ class ScopedTransactionAccess @Inject constructor(
             require(incoming.remoteId == null && incoming.syncStatus == "LOCAL_ONLY" &&
                 incoming.createdByUserId == null && incoming.createdByName == null && incoming.deletedAtEpochMs == null)
         } else {
-            val actor = checkNotNull(permit.actor)
-            require(wallet.scopeKey == actor.scopeKey && incoming.syncStatus == "PENDING" &&
-                incoming.operationId?.isNotBlank() == true && incoming.updatedAtEpochMs > 0 &&
-                incoming.deletedAtEpochMs == null &&
-                (wallet.sharedRole == "OWNER" ||
-                    (wallet.sharedRole == "EDITOR" &&
-                        (existing?.createdByUserId ?: incoming.createdByUserId) == actor.subject.toString())))
-            require(existing == null || existing.remoteId == incoming.remoteId &&
-                existing.createdByUserId == incoming.createdByUserId && existing.operationId == incoming.operationId)
-            if (existing == null) require(incoming.remoteId == null && incoming.createdByUserId == actor.subject.toString())
+            validateSharedWrite(checkNotNull(permit.actor), wallet, incoming, existing)
         }
         val owned = incoming.copy(scopeKey = wallet.scopeKey)
         val id = if (owned.id == 0L) dao.insertTransaction(owned) else {
@@ -124,6 +111,23 @@ class ScopedTransactionAccess @Inject constructor(
         }
         if (owned.scopeKey != "LOCAL") queue.enqueue(owned.copy(id = id))
         return id
+    }
+
+    private fun validateSharedWrite(
+        actor: LedgerAuthority.VerifiedActor,
+        wallet: WalletEntity,
+        incoming: TransactionEntity,
+        existing: TransactionEntity?,
+    ) {
+        require(wallet.scopeKey == actor.scopeKey && incoming.syncStatus == "PENDING" &&
+            incoming.operationId?.isNotBlank() == true && incoming.updatedAtEpochMs > 0 &&
+            incoming.deletedAtEpochMs == null &&
+            (wallet.sharedRole == "OWNER" ||
+                (wallet.sharedRole == "EDITOR" &&
+                    (existing?.createdByUserId ?: incoming.createdByUserId) == actor.subject.toString())))
+        require(existing == null || existing.remoteId == incoming.remoteId &&
+            existing.createdByUserId == incoming.createdByUserId && existing.operationId == incoming.operationId)
+        if (existing == null) require(incoming.remoteId == null && incoming.createdByUserId == actor.subject.toString())
     }
 
     suspend fun delete(id: Long) {

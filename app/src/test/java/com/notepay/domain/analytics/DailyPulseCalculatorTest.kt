@@ -2,7 +2,6 @@ package com.notepay.domain.analytics
 
 import com.google.common.truth.Truth.assertThat
 import com.notepay.domain.model.Category
-import com.notepay.domain.model.CurrencyConverter
 import com.notepay.domain.model.Transaction
 import com.notepay.domain.model.TransactionType
 import com.notepay.domain.money.Money
@@ -171,11 +170,9 @@ class DailyPulseCalculatorTest {
     fun calculate_convertsForeignWalletExpenseToVnd_withRates() {
         val usdRates = mapOf("USD" to BigDecimal("0.00004"))
         val usdExpenseCents = 10_00L
-        val expectedVndCents = CurrencyConverter.convertToVndCents(
-            amountCents = usdExpenseCents,
-            fromCurrency = "USD",
-            rates = usdRates,
-        )
+        // 10 USD / 0.00004 USD per VND = 250,000 VND = 25,000,000 cents.
+        // Use an independent expected value, not the converter used by the SUT.
+        val expectedVndCents = 25_000_000L
 
         val pulse = DailyPulseCalculator.calculate(
             occurredAt = listOf(instantOn(today)),

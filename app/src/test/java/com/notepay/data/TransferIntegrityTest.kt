@@ -71,7 +71,9 @@ class TransferIntegrityTest {
     ) {
         val currencies = mapOf(1L to wallet1Currency, 2L to wallet2Currency)
         for (id in 1L..2L) {
+            // These fixtures are explicitly device-owned personal wallets.
             database.walletDao().upsert(WalletEntity(
+                scopeKey = "LOCAL",
                 id = id,
                 name = "Wallet $id",
                 initialBalanceCents = 0,
@@ -290,6 +292,8 @@ class TransferIntegrityTest {
     fun unlinkedLegacyTransferCannotBeDeletedOrOrphanedByWalletDeletion() = runTest {
         seedWallets()
         val id = database.transactionDao().upsert(TransactionEntity(
+            // Unlinked synthetic personal legacy transfer: known local owner, invalid pair.
+            scopeKey = "LOCAL",
             amountCents = 12_345,
             type = "EXPENSE",
             category = "OTHER",

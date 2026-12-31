@@ -117,10 +117,14 @@ internal object RestoreSettingsJournal {
                 put(key, value)
             }
         }
+        copyLearningSettings(input, this)
+    }
+
+    private fun copyLearningSettings(input: JSONObject, output: JSONObject) {
         integerMaps.forEach { name ->
             if (input.has(name) && !input.isNull(name)) {
                 val objectValue = input.getJSONObject(name)
-                put(name, JSONObject().apply {
+                output.put(name, JSONObject().apply {
                     for (key in objectValue.keys()) {
                         val value = wholeNumber(objectValue.get(key))
                         require(key.isNotBlank() && value in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong())
@@ -131,7 +135,7 @@ internal object RestoreSettingsJournal {
         }
         if (input.has("categoryHabitStrings") && !input.isNull("categoryHabitStrings")) {
             val source = input.getJSONObject("categoryHabitStrings")
-            put("categoryHabitStrings", JSONObject().apply {
+            output.put("categoryHabitStrings", JSONObject().apply {
                 for (key in source.keys()) {
                     val value = source.get(key)
                     require(key.isNotBlank() && value is String)
@@ -141,7 +145,7 @@ internal object RestoreSettingsJournal {
         }
         if (input.has("categoryHabitStringSets") && !input.isNull("categoryHabitStringSets")) {
             val source = input.getJSONObject("categoryHabitStringSets")
-            put("categoryHabitStringSets", JSONObject().apply {
+            output.put("categoryHabitStringSets", JSONObject().apply {
                 for (key in source.keys()) {
                     require(key.isNotBlank())
                     put(key, stringArray(source.getJSONArray(key)))
@@ -149,7 +153,7 @@ internal object RestoreSettingsJournal {
             })
         }
         if (input.has("enabledPackages") && !input.isNull("enabledPackages")) {
-            put("enabledPackages", stringArray(input.getJSONArray("enabledPackages")))
+            output.put("enabledPackages", stringArray(input.getJSONArray("enabledPackages")))
         }
     }
 

@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -46,6 +47,8 @@ import com.notepay.data.local.DatabaseReadiness
 import com.notepay.data.local.LedgerAuthority
 import com.notepay.domain.repository.AuthRepository
 import com.notepay.data.local.QuarantineStatus
+import com.notepay.data.local.dao.QuarantineSummary
+import com.notepay.domain.model.AuthUser
 import com.notepay.core.navigation.QuarantineNotice
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
@@ -87,146 +90,159 @@ class MainActivity : ComponentActivity() {
                 (viewModel.startDestination.value == null || viewModel.initialAppearance.value == null)
         }
 
-        setContent {
-            if (startup != Startup.READY) {
-                NotePayTheme {
-                    DatabaseRecoveryScreen(
-                        checking = startup == Startup.CHECKING,
-                        onRetry = { checkDatabase(retry = true) },
-                    )
-                }
-                return@setContent
+        setContent { RootContent() }
+    }
+
+    @Composable
+    private fun RootContent() {
+        if (startup != Startup.READY) {
+            NotePayTheme {
+                DatabaseRecoveryScreen(
+                    checking = startup == Startup.CHECKING,
+                    onRetry = { checkDatabase(retry = true) },
+                )
             }
-            // Keep auth selection/token observation alive even while the financial NavHost is absent.
-            val authUser by viewModel.authUser.collectAsStateWithLifecycle()
-            val permit by ledgerAuthority.permit.collectAsStateWithLifecycle()
-            val quarantine by quarantineStatus.summary.collectAsStateWithLifecycle(initialValue = null)
-            val restoreStatus by restoreCoordinator.state.collectAsStateWithLifecycle()
-            if (restoreStatus != RestoreUiStatus.Ready) {
-                NotePayTheme {
-                    RestoreRecoveryScreen(
-                        state = restoreStatus,
-                        onRetryPending = restoreCoordinator::retryPending,
-                        onRetryStatus = restoreCoordinator::retryStatus,
-                        onDismiss = restoreCoordinator::dismissNotice,
-                        requestCredential = restoreCoordinator::requestLegacyCredential,
-                        finishCredential = restoreCoordinator::finishLegacyCredential,
-                    )
-                }
-                return@setContent
+            return
+        }
+        // Keep auth selection/token observation alive even while the financial NavHost is absent.
+        val authUser by viewModel.authUser.collectAsStateWithLifecycle()
+        val permit by ledgerAuthority.permit.collectAsStateWithLifecycle()
+        val quarantine by quarantineStatus.summary.collectAsStateWithLifecycle(initialValue = null)
+        val restoreStatus by restoreCoordinator.state.collectAsStateWithLifecycle()
+        if (restoreStatus != RestoreUiStatus.Ready) {
+            NotePayTheme {
+                RestoreRecoveryScreen(
+                    state = restoreStatus,
+                    onRetryPending = restoreCoordinator::retryPending,
+                    onRetryStatus = restoreCoordinator::retryStatus,
+                    onDismiss = restoreCoordinator::dismissNotice,
+                    requestCredential = restoreCoordinator::requestLegacyCredential,
+                    finishCredential = restoreCoordinator::finishLegacyCredential,
+                )
             }
-            var admissionWaiting by remember { mutableStateOf(true) }
-            var admissionRetrying by remember { mutableStateOf(false) }
-            LaunchedEffect(permit) {
-                if (permit == null) {
-                    viewModel.onRouteHandled()
-                    admissionWaiting = true
-                    delay(4_000L)
-                    admissionWaiting = false
-                } else {
-                    admissionWaiting = false
-                    handlePendingIntent()
-                }
-            }
+            return
+        }
+        var admissionWaiting by remember { mutableStateOf(true) }
+        var admissionRetrying by remember { mutableStateOf(false) }
+        LaunchedEffect(permit) {
             if (permit == null) {
-                NotePayTheme {
-                    DatabaseRecoveryScreen(
-                        checking = admissionWaiting || admissionRetrying,
-                        onRetry = {
-                            if (!admissionRetrying) {
-                                admissionRetrying = true
-                                lifecycleScope.launch {
-                                    try {
-                                        authRepository.retryLedgerAdmission()
-                                    } catch (cancelled: CancellationException) {
-                                        throw cancelled
-                                    } catch (_: Exception) {
-                                        // The safe closed state remains; retry is still available.
-                                    } finally {
-                                        admissionRetrying = false
-                                    }
+                viewModel.onRouteHandled()
+                admissionWaiting = true
+                delay(4_000L)
+                admissionWaiting = false
+            } else {
+                admissionWaiting = false
+                handlePendingIntent()
+            }
+        }
+        val admittedPermit = permit
+        if (admittedPermit == null) {
+            NotePayTheme {
+                DatabaseRecoveryScreen(
+                    checking = admissionWaiting || admissionRetrying,
+                    onRetry = {
+                        if (!admissionRetrying) {
+                            admissionRetrying = true
+                            lifecycleScope.launch {
+                                try {
+                                    authRepository.retryLedgerAdmission()
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (_: Exception) {
+                                    // The safe closed state remains; retry is still available.
+                                } finally {
+                                    admissionRetrying = false
                                 }
                             }
-                        },
+                        }
+                    },
+                )
+            }
+            return
+        }
+        AdmittedContent(authUser, admittedPermit, quarantine)
+    }
+
+    @Composable
+    private fun AdmittedContent(
+        authUser: AuthUser?,
+        permit: LedgerAuthority.Permit,
+        quarantine: QuarantineSummary?,
+    ) {
+        val appearance by viewModel.initialAppearance.collectAsStateWithLifecycle()
+        val glassEnabled by viewModel.liquidGlassEnabled.collectAsStateWithLifecycle()
+        val hapticEnabled by viewModel.hapticFeedbackEnabled.collectAsStateWithLifecycle()
+        val targetRoute by viewModel.pendingRoute.collectAsStateWithLifecycle()
+        val startDestination by viewModel.startDestination.collectAsStateWithLifecycle()
+        val backgroundConfig by viewModel.appBackgroundConfig.collectAsStateWithLifecycle()
+
+        if (startDestination != null && appearance != null) {
+            val settings = appearance ?: return
+            val systemDark = isSystemInDarkTheme()
+            val darkTheme = when (settings.themeMode) {
+                "light" -> false
+                "dark" -> true
+                else -> systemDark
+            }
+            val reduceMotion = rememberNotePayReducedMotion()
+            val seasonalEnabled = settings.seasonalThemesEnabled
+            val seasonalFlow = remember(seasonalEnabled) {
+                if (seasonalEnabled) {
+                    observeSeasonalDates(applicationContext).map { SeasonalEvent.on(it).resolveAccent(true) }
+                } else {
+                    flowOf(SeasonalAccent.None)
+                }
+            }
+            val seasonalAccent by seasonalFlow.collectAsStateWithLifecycle(
+                initialValue = SeasonalAccent.None,
+            )
+
+            DisposableEffect(darkTheme) {
+                val barStyle = if (darkTheme) {
+                    SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+                } else {
+                    SystemBarStyle.light(
+                        android.graphics.Color.TRANSPARENT,
+                        android.graphics.Color.TRANSPARENT,
                     )
                 }
-                return@setContent
+                enableEdgeToEdge(statusBarStyle = barStyle, navigationBarStyle = barStyle)
+                onDispose { }
             }
-            val appearance by viewModel.initialAppearance.collectAsStateWithLifecycle()
-            val glassEnabled by viewModel.liquidGlassEnabled.collectAsStateWithLifecycle()
-            val hapticEnabled by viewModel.hapticFeedbackEnabled.collectAsStateWithLifecycle()
-            val targetRoute by viewModel.pendingRoute.collectAsStateWithLifecycle()
-            val startDestination by viewModel.startDestination.collectAsStateWithLifecycle()
-            val backgroundConfig by viewModel.appBackgroundConfig.collectAsStateWithLifecycle()
 
-            if (startDestination != null && appearance != null) {
-                val settings = appearance ?: return@setContent
-                val systemDark = isSystemInDarkTheme()
-                val darkTheme = when (settings.themeMode) {
-                    "light" -> false
-                    "dark" -> true
-                    else -> systemDark
-                }
-                val reduceMotion = rememberNotePayReducedMotion()
-                val seasonalEnabled = settings.seasonalThemesEnabled
-                val seasonalFlow = remember(seasonalEnabled) {
-                    if (seasonalEnabled) {
-                        observeSeasonalDates(applicationContext).map { SeasonalEvent.on(it).resolveAccent(true) }
-                    } else {
-                        flowOf(SeasonalAccent.None)
-                    }
-                }
-                val seasonalAccent by seasonalFlow.collectAsStateWithLifecycle(
-                    initialValue = SeasonalAccent.None,
-                )
-
-                DisposableEffect(darkTheme) {
-                    val barStyle = if (darkTheme) {
-                        SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
-                    } else {
-                        SystemBarStyle.light(
-                            android.graphics.Color.TRANSPARENT,
-                            android.graphics.Color.TRANSPARENT,
-                        )
-                    }
-                    enableEdgeToEdge(statusBarStyle = barStyle, navigationBarStyle = barStyle)
-                    onDispose { }
-                }
-
-                ProvideWindowLayout {
-                    NotePayTheme(
-                        themeMode = settings.themeMode,
-                        themeColor = settings.themeColor,
-                        appLanguage = settings.appLanguage,
-                        reduceMotion = reduceMotion,
-                        seasonalAccent = if (seasonalEnabled) seasonalAccent else SeasonalAccent.None,
-                    ) {
-                        CompositionLocalProvider(LocalAppAtmosphericBackground provides backgroundConfig) {
-                            ProvideAmbientMotionState {
-                                Column(Modifier.fillMaxSize()) {
-                                    quarantine?.let { QuarantineNotice(it, viewModel::openBackupRecovery) }
-                                    Box(Modifier.weight(1f)) {
-                                        key(permit) {
-                                            NotePayNavHost(
-                                                authUser = authUser,
-                                                startDestination = startDestination ?: Route.Home.path,
-                                                liquidGlassEnabled = glassEnabled,
-                                                hapticFeedbackEnabled = hapticEnabled,
-                                                pendingRoute = targetRoute,
-                                                onRouteHandled = viewModel::onRouteHandled,
-                                                onCompleteWelcome = viewModel::completeWelcome,
-                                            )
-                                        }
+            ProvideWindowLayout {
+                NotePayTheme(
+                    themeMode = settings.themeMode,
+                    themeColor = settings.themeColor,
+                    appLanguage = settings.appLanguage,
+                    reduceMotion = reduceMotion,
+                    seasonalAccent = if (seasonalEnabled) seasonalAccent else SeasonalAccent.None,
+                ) {
+                    CompositionLocalProvider(LocalAppAtmosphericBackground provides backgroundConfig) {
+                        ProvideAmbientMotionState {
+                            Column(Modifier.fillMaxSize()) {
+                                quarantine?.let { QuarantineNotice(it, viewModel::openBackupRecovery) }
+                                Box(Modifier.weight(1f)) {
+                                    key(permit) {
+                                        NotePayNavHost(
+                                            authUser = authUser,
+                                            startDestination = startDestination ?: Route.Home.path,
+                                            liquidGlassEnabled = glassEnabled,
+                                            hapticFeedbackEnabled = hapticEnabled,
+                                            pendingRoute = targetRoute,
+                                            onRouteHandled = viewModel::onRouteHandled,
+                                            onCompleteWelcome = viewModel::completeWelcome,
+                                        )
                                     }
                                 }
                             }
                         }
                     }
                 }
-            } else {
-                NotePayTheme {
-                    DatabaseRecoveryScreen(checking = true, onRetry = {})
-                }
+            }
+        } else {
+            NotePayTheme {
+                DatabaseRecoveryScreen(checking = true, onRetry = {})
             }
         }
     }

@@ -217,10 +217,16 @@ class AssetsViewModelTest {
         viewModel.submitAdjustBalance(walletId = 55L, newBalanceCents = 12_000_000_00L)
         advanceUntilIdle()
 
-        coVerify {
-            walletRepository.upsert(
-                match { it.id == 55L && it.initialBalance == Money(12_000_000_00L) }
-            )
+        coVerify(exactly = 1) {
+            walletRepository.upsert(investmentWallet.copy(initialBalance = Money(12_000_000_00L)))
+        }
+        coVerify(exactly = 1) { walletRepository.upsert(any()) }
+        coVerify(exactly = 0) {
+            transactionRepository.upsert(any())
+            transactionRepository.upsertPendingAutoCapture(any())
+            transactionRepository.upsertTransferPair(any(), any())
+            transactionRepository.linkAsInternalTransferPair(any(), any())
+            transactionRepository.delete(any())
         }
     }
 

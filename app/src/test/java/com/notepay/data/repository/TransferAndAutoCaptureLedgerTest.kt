@@ -43,6 +43,7 @@ import kotlin.time.Instant
 class TransferAndAutoCaptureLedgerTest {
 
     private lateinit var database: NotePayDatabase
+    private lateinit var authority: LedgerAuthority
     private lateinit var transactionRepository: TransactionRepositoryImpl
     private lateinit var walletRepository: WalletRepositoryImpl
     private lateinit var syncCoordinator: SharedWalletSyncCoordinator
@@ -66,7 +67,7 @@ class TransferAndAutoCaptureLedgerTest {
             .addCallback(NotePayDatabase.LEDGER_CONTROL_CREATE_CALLBACK)
             .build()
 
-        val authority = LedgerAuthority(database, Dispatchers.IO)
+        authority = LedgerAuthority(database, Dispatchers.IO)
         runBlocking { authority.open(authority.beginBoundary(),LedgerAuthority.VerifiedActor(actorId,"synthetic")) }
         transactionRepository = TransactionRepositoryImpl(
             dao = ScopedTransactionAccess(database, authority, com.notepay.data.sync.OwnedOutboxQueue(database, authority, kotlinx.serialization.json.Json)),
@@ -315,14 +316,18 @@ class TransferAndAutoCaptureLedgerTest {
         val directRetryId = transactionRepository.upsertPendingAutoCapture(sharedCapture)
         assertThat(directRetryId).isEqualTo(firstSharedId)
 
-        // Same operationId targeting a different wallet skips dedup (walletId differs) and hits
-        // TransactionDao.upsert (@Upsert). On Room 2.8.5, @Upsert swallows the UNIQUE conflict on
-        // operation_id, runs UPDATE WHERE id = 0 (0 rows), leaves the existing row untouched, and
-        // returns -1L. Documented as follow-up after PR #103 (Room 3.1+ native ON CONFLICT throws).
-        val collisionId = transactionRepository.upsertPendingAutoCapture(
-            sharedCapture.copy(walletId = personal.id, note = "Cross-wallet collision"),
-        )
-        assertThat(collisionId).isEqualTo(-1L)
+        // Scoped uniqueness must not allow a visible shared receipt to be replayed into LOCAL.
+        val rowsBefore = database.transactionDao().getAll()
+        val outboxBefore = database.syncOutboxDao().getAll()
+        val collision = sharedCapture.copy(walletId = personal.id, note = "Cross-wallet collision")
+        assertFailsWith<IllegalArgumentException> {
+            transactionRepository.upsertPendingAutoCapture(collision)
+        }
+        assertThat(addTransactionUseCase.addPendingAutoCapture(collision).isFailure).isTrue()
+        val reverseCollision = personalCapture.copy(walletId = shared.id, note = "Reverse collision")
+        assertThat(addTransactionUseCase.addPendingAutoCapture(reverseCollision).isFailure).isTrue()
+        assertThat(database.transactionDao().getAll()).containsExactlyElementsIn(rowsBefore)
+        assertThat(database.syncOutboxDao().getAll()).containsExactlyElementsIn(outboxBefore)
         assertThat(database.transactionDao().getById(firstSharedId)?.walletId).isEqualTo(shared.id)
         assertThat(database.transactionDao().getById(firstSharedId)?.note).isEqualTo("Shared card alert")
         assertThat(database.transactionDao().getAll()).hasSize(2)
@@ -333,6 +338,44 @@ class TransferAndAutoCaptureLedgerTest {
         assertThat(stats.getValue(personal.id).txCount).isEqualTo(1)
         assertThat(stats.getValue(shared.id).allTimeExpense).isEqualTo(Money(75_000_00L))
         assertThat(stats.getValue(shared.id).txCount).isEqualTo(1)
+    }
+
+    @Test
+    fun pendingCaptureOperationIdentityIsScopedToVerifiedActorAndRejectsStaleOrigin() = runTest {
+        val a = requireNotNull(authority.permit.value)
+        val walletA = seedWallet(10L, "Actor A", 0L, "VND", true, "remote-a", SharedWalletRole.OWNER)
+        val capture = sampleTx(10L, 42_000L, TransactionType.EXPENSE, "Synthetic A", Instant.fromEpochMilliseconds(fixedTimeMs))
+            .copy(isAutoCapture = true, operationId = "test-shared-operation")
+        val preparedA = syncCoordinator.prepareTransactionForUpsert(walletA, capture, existing = null)
+        val idA = authority.withOrigin(a) { transactionRepository.upsertPendingAutoCapture(preparedA) }
+        val rowA = requireNotNull(database.transactionDao().getById(idA))
+
+        val actorB = LedgerAuthority.VerifiedActor(
+            java.util.UUID.fromString("22222222-2222-4222-8222-222222222222"), "synthetic-b",
+        )
+        val b = authority.open(authority.beginBoundary(), actorB)
+        val walletB = seedWallet(20L, "Actor B", 0L, "VND", true, "remote-b", SharedWalletRole.OWNER)
+        assertThat(transactionRepository.getByOperationId("test-shared-operation")).isNull()
+        assertFailsWith<com.notepay.domain.model.StaleLedgerDraftException> {
+            authority.withOrigin(a) { transactionRepository.upsertPendingAutoCapture(preparedA) }
+        }
+        assertThat(database.transactionDao().getAll()).containsExactly(rowA)
+
+        val preparedB = syncCoordinator.prepareTransactionForUpsert(
+            walletB, capture.copy(walletId = 20L, note = "Synthetic B"), existing = null,
+        )
+        val idB = authority.withOrigin(b) { transactionRepository.upsertPendingAutoCapture(preparedB) }
+        assertThat(idB).isNotEqualTo(idA)
+        assertThat(transactionRepository.getByOperationId("test-shared-operation")?.id).isEqualTo(idB)
+        val rowB = requireNotNull(database.transactionDao().getById(idB))
+        assertThat(rowB.scopeKey).isEqualTo(actorB.scopeKey)
+        assertThat(database.transactionDao().getById(idA)).isEqualTo(rowA)
+        assertThat(database.syncOutboxDao().getAll().map { it.scopeKey }).containsExactly(a.accountScope, b.accountScope)
+
+        authority.open(authority.beginBoundary(), requireNotNull(a.actor))
+        assertThat(transactionRepository.getByOperationId("test-shared-operation")?.id).isEqualTo(idA)
+        assertThat(transactionRepository.getById(idB)).isNull()
+        assertThat(database.transactionDao().getAll()).containsExactly(rowA, rowB)
     }
 
     @Test
@@ -394,7 +437,7 @@ class TransferAndAutoCaptureLedgerTest {
         role: SharedWalletRole? = null,
     ): Wallet {
         val entity = WalletEntity(
-            scopeKey = if(isShared) "ACCOUNT:$actorId" else "LOCAL",
+            scopeKey = if (isShared) requireNotNull(authority.permit.value?.accountScope) else "LOCAL",
             id = id,
             name = name,
             initialBalanceCents = initialBalanceCents,
