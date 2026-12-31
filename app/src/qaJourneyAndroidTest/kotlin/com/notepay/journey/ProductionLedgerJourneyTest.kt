@@ -918,6 +918,32 @@ class ProductionLedgerJourneyTest {
         }
     }
 
+    private fun tapRouteBack(@StringRes backId: Int, expectedRoute: SemanticsMatcher) {
+        val back = clickDescription(backId)
+        // The setup route exposes its own production Back button. A closing
+        // Dialog must no longer be visible before a real pointer enters it.
+        // Do not ask Espresso to select an unfocused platform window.
+        compose.waitUntil(TIMEOUT) {
+            val visibleApplicationDialogs = compose.runOnIdle {
+                WindowInspector.getGlobalWindowViews().count { view ->
+                    view.isAttachedToWindow && view.isShown &&
+                        (view.layoutParams as? WindowManager.LayoutParams)?.type == WindowManager.LayoutParams.TYPE_APPLICATION
+                }
+            }
+            visibleApplicationDialogs == 0 && displayedIndices(isDialog()).isEmpty() &&
+                displayedIndices(back).size == 1
+        }
+        val target = awaitDisplayed(back).assertIsEnabled()
+        val bounds = target.getUnclippedBoundsInRoot()
+        val semantic = target.fetchSemanticsNode()
+        assertTrue("Back target width: $bounds", bounds.width >= 48.dp)
+        assertTrue("Back target height: $bounds", bounds.height >= 48.dp)
+        assertTrue("Back target clipped horizontally", semantic.boundsInRoot.width >= semantic.size.width - 2f)
+        assertTrue("Back target clipped vertically", semantic.boundsInRoot.height >= semantic.size.height - 2f)
+        target.performTouchInput { click() }
+        awaitDisplayed(expectedRoute)
+    }
+
     private fun splitOne(note: String) {
         openBillSplit()
         scrollAndClick(clickText(R.string.billsplit_create_cta))
@@ -934,8 +960,7 @@ class ProductionLedgerJourneyTest {
         awaitDisplayed(hasText(label(R.string.feedback_bill_split_created)))
         compose.waitUntil(TIMEOUT) { historyRows().count { it.note == note } == 1 }
         awaitDisplayed(hasText(label(R.string.bill_split_title)))
-        pressBack()
-        awaitDisplayed(clickDescription(R.string.nav_home))
+        tapRouteBack(R.string.billsplit_cd_back, clickDescription(R.string.nav_home))
     }
 
     private val keyboardFocused =
@@ -1137,8 +1162,7 @@ class ProductionLedgerJourneyTest {
                 historyRows().singleOrNull()?.let { it.paid && it.reconciliationId == incomeId } == true
             }
             awaitDisplayed(hasText(label(R.string.bill_split_title)))
-            pressBack()
-            awaitDisplayed(clickDescription(R.string.nav_home))
+            tapRouteBack(R.string.billsplit_cd_back, clickDescription(R.string.nav_home))
 
             createLedgerTransaction("QA Second", 22_000, income = false)
             splitOne("QA Second")
@@ -1163,8 +1187,7 @@ class ProductionLedgerJourneyTest {
             scrollTo(hasText("QA Link")).assertIsDisplayed()
             scrollTo(hasText(label(R.string.feedback_reconciliation_locked))).assertIsDisplayed()
             assertEquals("Linked row must not offer Delete", 0, count(locked))
-            pressBack()
-            awaitDisplayed(hasText(label(R.string.bill_split_title)))
+            tapRouteBack(R.string.action_back, hasText(label(R.string.bill_split_title)))
             openHistoryRoute()
 
             // After route entry no touch or SemanticsAction used at all.
