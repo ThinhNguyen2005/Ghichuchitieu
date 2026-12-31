@@ -1,0 +1,153 @@
+stable class Category {
+  stable val id: String
+  stable val displayName: String
+  stable val colorArgb: Long
+  stable val isIncome: Boolean
+  stable val isCustom: Boolean
+  stable val iconId: String
+  stable val type: CategoryType
+  <runtime stability> = Stable
+}
+stable class SmartTipWalletSnapshot {
+  stable val name: String
+  stable val balance: Money
+  stable val budgetLimit: Money?
+}
+stable class SmartTipInput {
+  unstable val transactions: List<Transaction>
+  unstable val wallets: List<SmartTipWalletSnapshot>
+  stable val streakDays: Int
+  stable val dueRemindersCount: Int
+  stable val epochDay: Long
+}
+stable class SmartTipItem {
+  stable val kind: SmartTipKind
+  stable val domain: SmartTipDomain
+  stable val category: Category?
+  stable val primaryInt: Int
+  stable val secondaryText: String
+  stable val primaryMoney: Money
+}
+unstable class HomeSmartTipGenerator {
+  stable val TOP_CATEGORY_SHARE_THRESHOLD: Float
+  stable val HIGH_SAVINGS_RATE_THRESHOLD: Double
+  stable val SMALL_EXPENSE_THRESHOLD_CENTS: Long
+  stable val SMALL_EXPENSE_MIN_COUNT: Int
+  stable val STREAK_MIN_DAYS: Int
+  stable val CONCENTRATED_WALLET_SHARE_THRESHOLD: Double
+  unstable val evergreenTemplates: List<SmartTipItem>
+  <runtime stability> = Unstable
+}
+stable class WalletSummary {
+  unstable val wallet: Wallet
+  stable val balance: Money
+  stable val monthlyIncome: Money
+  stable val monthlyExpense: Money
+}
+stable class BudgetProjection {
+  stable val dailyAverage: Money
+  stable val projectedSpend: Money
+  stable val isProjectedToExceed: Boolean
+  stable val exhaustionDateLabel: String?
+  stable val safeDailyLimit: Money
+  stable val spentPercentage: Float
+  stable val spentThisWallet: Money
+}
+stable class HomeUiState {
+  stable val selectedWalletId: Long?
+  unstable val activeWallet: Wallet?
+  unstable val wallets: List<Wallet>
+  unstable val walletsSummary: List<WalletSummary>
+  stable val currentBalance: Money
+  stable val monthlyIncome: Money
+  stable val monthlyExpense: Money
+  unstable val recentTransactions: List<Transaction>
+  stable val monthLabel: String
+  stable val selectedMonth: Int
+  stable val selectedYear: Int
+  stable val isLoading: Boolean
+  stable val budgetProjection: BudgetProjection?
+  stable val dueRemindersCount: Int
+  stable val streakDays: Int
+  stable val isSmartInsightsDismissed: Boolean
+  unstable val smartTips: List<SmartTipItem>
+  stable val activeSmartTipIndex: Int
+  stable val backgroundPreset: HomeBackgroundPreset
+  stable val customBackgroundPath: String?
+  stable val backgroundBlurEnabled: Boolean
+  stable val isBalanceHidden: Boolean
+  stable val currentUserId: String?
+}
+stable class SharedWalletMember {
+  stable val walletRemoteId: String
+  stable val userId: String
+  stable val displayName: String
+  stable val role: SharedWalletRole
+  stable val spendingLimitMinor: Long?
+  stable val joinedAtEpochMs: Long
+}
+stable class SharedWalletInvite {
+  stable val code: String
+  stable val walletRemoteId: String
+  stable val role: SharedWalletRole
+  stable val expiresAtEpochMs: Long
+  stable val maxUses: Int
+  stable val usedCount: Int
+  stable val revokedAtEpochMs: Long?
+}
+stable class SyncSummary {
+  stable val pushedCount: Int
+  stable val failedPushCount: Int
+  stable val pulledTransactionsCount: Int
+  stable val pulledWalletsCount: Int
+}
+unstable class Transaction {
+  stable val id: Long
+  stable val amount: Money
+  stable val type: TransactionType
+  stable val category: Category
+  stable val note: String
+  unstable val occurredAt: Instant
+  stable val walletId: Long
+  stable val isAutoCapture: Boolean
+  stable val isInternalTransfer: Boolean
+  unstable val createdAt: Instant
+  stable val transferGroupId: String?
+  stable val remoteId: String?
+  stable val operationId: String?
+  stable val syncStatus: SyncStatus
+  stable val createdByUserId: String?
+  stable val createdByName: String?
+  stable val updatedAtEpochMs: Long
+  stable val deletedAtEpochMs: Long?
+  <runtime stability> = Unstable
+}
+unstable class Wallet {
+  stable val id: Long
+  stable val name: String
+  stable val initialBalance: Money
+  stable val iconKey: String
+  stable val colorKey: String
+  stable val isActive: Boolean
+  stable val budgetLimit: Money?
+  stable val linkedPackageName: String?
+  stable val bankBin: String?
+  stable val accountNumber: String?
+  stable val accountName: String?
+  unstable val createdAt: Instant
+  stable val type: WalletType
+  stable val nature: AccountNature
+  stable val currencyCode: String
+  stable val creditLimit: Money?
+  stable val isArchived: Boolean
+  stable val purpose: WalletPurpose
+  stable val targetAmount: Money?
+  stable val targetDateEpochDay: Long?
+  stable val includeInTotalBalance: Boolean
+  stable val remoteId: String?
+  stable val isShared: Boolean
+  stable val syncStatus: SyncStatus
+  stable val sharedRole: SharedWalletRole?
+  stable val updatedAtEpochMs: Long
+  <runtime stability> = Unstable
+}

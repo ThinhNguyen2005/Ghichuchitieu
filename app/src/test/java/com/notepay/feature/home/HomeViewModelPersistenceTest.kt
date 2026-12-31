@@ -204,11 +204,19 @@ class HomeViewModelPersistenceTest {
             var current = awaitItem()
             while (current.isLoading) current = awaitItem()
             val firstIndex = current.activeSmartTipIndex
+            val snapshotTips = current.smartTips
 
             viewModel.nextSmartTip()
             current = awaitItem()
             assertThat(current.smartTips.size).isAtLeast(8)
             assertThat(current.activeSmartTipIndex).isNotEqualTo(firstIndex)
+            assertThat(current.activeSmartTip).isEqualTo(snapshotTips[current.activeSmartTipIndex])
+            assertThat(current.smartTips).isSameInstanceAs(snapshotTips)
+
+            presetFlow.value = HomeBackgroundPreset.OCEAN_MIST.id
+            current = awaitItem()
+            assertThat(current.backgroundPreset).isEqualTo(HomeBackgroundPreset.OCEAN_MIST)
+            assertThat(current.smartTips).isSameInstanceAs(snapshotTips)
             cancelAndIgnoreRemainingEvents()
         }
 
