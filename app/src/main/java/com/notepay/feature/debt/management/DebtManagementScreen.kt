@@ -72,8 +72,6 @@ import com.notepay.domain.usecase.debt.DebtSummary
 import com.notepay.core.designsystem.adaptive.LocalWindowLayout
 import com.notepay.core.designsystem.adaptive.WindowLayout
 import com.notepay.core.designsystem.adaptive.DetailPaneEmptyState
-import com.notepay.core.designsystem.feedback.FeedbackDuration
-import com.notepay.core.designsystem.feedback.FeedbackType
 import com.notepay.core.designsystem.feedback.UiFeedback
 import com.notepay.feature.debt.management.sheet.CreateDebtBottomSheet
 import com.notepay.feature.debt.detail.DebtDetailScreen
@@ -96,10 +94,6 @@ fun DebtManagementScreen(
     viewModel: DebtViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-    val coroutineScope = rememberCoroutineScope()
-    val debtCreatedMsg = stringResource(R.string.debt_create_success)
-    val viewDebtLabel = stringResource(R.string.action_view_debt)
-
     var showCreateSheet by rememberSaveable { mutableStateOf(false) }
     var isSearchActive by remember { mutableStateOf(false) }
 
@@ -130,32 +124,13 @@ fun DebtManagementScreen(
         selectedDebtId = null
     }
 
-    LaunchedEffect(viewModel) {
-        viewModel.events.collect { event ->
-            when (event) {
-                is DebtUiEvent.DebtCreated -> {
-                    showCreateSheet = false
-                    coroutineScope.launch {
-                        onFeedback(
-                            UiFeedback(
-                                message = debtCreatedMsg,
-                                actionLabel = viewDebtLabel,
-                                type = FeedbackType.Success,
-                                duration = FeedbackDuration.Long,
-                                onAction = {
-                                    if (isTwoPane) {
-                                        selectedDebtId = event.debtId
-                                    } else {
-                                        onDebtClick(event.debtId)
-                                    }
-                                },
-                            ),
-                        )
-                    }
-                }
-            }
-        }
-    }
+    ObserveDebtCreationOutcome(
+        outcomes = viewModel.events,
+        onAcknowledge = viewModel::acknowledgeDebtCreated,
+        onDismissDraft = { showCreateSheet = false },
+        onViewDebt = { id -> if (isTwoPane) selectedDebtId = id else onDebtClick(id) },
+        onFeedback = onFeedback,
+    )
 
     LaunchedEffect(viewModel, onFeedback) {
         viewModel.feedback.collect { feedback ->

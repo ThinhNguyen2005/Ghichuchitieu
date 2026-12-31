@@ -25,6 +25,7 @@ import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
@@ -372,5 +373,59 @@ class DebtViewModelTest {
         advanceUntilIdle()
 
         coVerify(exactly = 2) { debtRepository.markSettled(5L, false) }
+    }
+
+    @Test
+    fun `committed creation survives detached collector and blocks restored draft until acknowledged`() = runTest {
+        val viewModel = createViewModel()
+        val result = CompletableDeferred<Result<Long>>()
+        coEvery { createDebtUseCase(any(), any(), any()) } coAnswers { result.await() }
+        val seen = mutableListOf<DebtUiEvent>()
+        val observer = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.events.collect { seen += it }
+        }
+        fun submitDraft() = viewModel.createDebt(
+            personName = "Synthetic debtor",
+            phoneNumber = null,
+            type = DebtType.LEND,
+            amount = Money(50_000L),
+            walletId = null,
+            dueDate = null,
+            note = "Synthetic draft",
+            syncWithWallet = false,
+        )
+
+        submitDraft()
+        observer.cancelAndJoin()
+        result.complete(Result.success(301L))
+        advanceUntilIdle()
+        assertThat(seen).isEmpty()
+
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.events.collect { seen += it }
+        }
+        advanceUntilIdle()
+        assertThat(seen).containsExactly(DebtUiEvent.DebtCreated(301L))
+
+        submitDraft()
+        coVerify(exactly = 1) { createDebtUseCase(any(), any(), any()) }
+        assertThat(viewModel.acknowledgeDebtCreated(999L)).isFalse()
+        assertThat(viewModel.acknowledgeDebtCreated(301L)).isTrue()
+        assertThat(viewModel.acknowledgeDebtCreated(301L)).isFalse()
+
+        val reattached = mutableListOf<DebtUiEvent>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.events.collect { reattached += it }
+        }
+        advanceUntilIdle()
+        assertThat(reattached).isEmpty()
+
+        coEvery { createDebtUseCase(any(), any(), any()) } returns Result.success(302L)
+        submitDraft()
+        advanceUntilIdle()
+        assertThat(reattached).containsExactly(DebtUiEvent.DebtCreated(302L))
+        assertThat(viewModel.acknowledgeDebtCreated(301L)).isFalse()
+        assertThat(viewModel.acknowledgeDebtCreated(302L)).isTrue()
+        coVerify(exactly = 2) { createDebtUseCase(any(), any(), any()) }
     }
 }

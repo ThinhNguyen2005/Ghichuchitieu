@@ -29,6 +29,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlin.time.Clock
@@ -56,8 +57,13 @@ class DebtViewModel @Inject constructor(
     private val _searchQuery = MutableStateFlow("")
     private val _isSubmitting = MutableStateFlow(false)
 
-    private val _events = MutableSharedFlow<DebtUiEvent>()
-    val events = _events.asSharedFlow()
+    // A committed creation is state, not a disposable snackbar. Keep its outcome
+    // across collector detachment until the visible UI has dismissed the draft.
+    private val pendingCreated = MutableStateFlow<DebtUiEvent.DebtCreated?>(null)
+    val events = pendingCreated.filterNotNull()
+
+    fun acknowledgeDebtCreated(debtId: Long): Boolean =
+        pendingCreated.compareAndSet(DebtUiEvent.DebtCreated(debtId), null)
 
     private val _feedback = MutableSharedFlow<UiFeedback>(extraBufferCapacity = 1)
     val feedback = _feedback.asSharedFlow()
@@ -129,7 +135,7 @@ class DebtViewModel @Inject constructor(
         note: String,
         syncWithWallet: Boolean,
     ) {
-        if (!_isSubmitting.compareAndSet(false, true)) return
+        if (pendingCreated.value != null || !_isSubmitting.compareAndSet(false, true)) return
         viewModelScope.launch {
             try {
                 val trimmedName = personName.trim()
@@ -151,10 +157,10 @@ class DebtViewModel @Inject constructor(
                 } else ""
 
                 val result = createDebtUseCase(debt, syncWithWallet, transactionNote)
-                _isSubmitting.value = false
                 result.onSuccess { debtId ->
-                    _events.emit(DebtUiEvent.DebtCreated(debtId))
+                    pendingCreated.value = DebtUiEvent.DebtCreated(debtId)
                 }.onFailure {
+                    _isSubmitting.value = false
                     _createSheetFeedback.emit(
                         UiFeedback(
                             message = context.getString(R.string.debt_create_failed),
