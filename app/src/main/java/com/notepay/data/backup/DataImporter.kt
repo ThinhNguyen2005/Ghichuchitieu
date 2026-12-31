@@ -63,6 +63,11 @@ class DataImporter @Inject constructor(
         val customCategories = parseCustomCategories(data)
 
         database.withTransaction {
+            // Check inside the same transaction as the destructive replacement;
+            // an otherwise valid local-only backup must not discard queued edits.
+            check(!database.syncOutboxDao().hasUnresolvedForRestore() &&
+                !database.transactionDao().hasUnresolvedForRestore()
+            ) { context.getString(R.string.backup_restore_pending_sync_error) }
             clearExistingTables()
             insertWallets(data.getJSONArray("wallets"))
             insertTransactions(data.getJSONArray("transactions"))

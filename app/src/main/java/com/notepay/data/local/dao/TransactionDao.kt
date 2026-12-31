@@ -13,6 +13,10 @@ interface TransactionDao {
     @Query("SELECT * FROM transactions WHERE deleted_at_epoch_ms IS NULL")
     suspend fun getAll(): List<TransactionEntity>
 
+    // Include tombstones and a pending/failed row even if its outbox item is lost.
+    @Query("SELECT EXISTS(SELECT 1 FROM transactions WHERE sync_status NOT IN ('LOCAL_ONLY', 'SYNCED'))")
+    suspend fun hasUnresolvedForRestore(): Boolean
+
     @Query("DELETE FROM transactions")
     suspend fun deleteAll()
 

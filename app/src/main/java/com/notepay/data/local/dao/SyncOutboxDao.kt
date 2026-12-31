@@ -50,6 +50,10 @@ interface SyncOutboxDao {
     @Query("DELETE FROM sync_outbox WHERE status = 'SYNCED'")
     suspend fun purgeSynced()
 
+    // Unknown, failed, exhausted and future quarantine states are unresolved.
+    @Query("SELECT EXISTS(SELECT 1 FROM sync_outbox WHERE status != 'SYNCED')")
+    suspend fun hasUnresolvedForRestore(): Boolean
+
     @Query("DELETE FROM sync_outbox")
     suspend fun deleteAll()
 
