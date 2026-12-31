@@ -4,7 +4,6 @@ import android.content.ClipData
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,12 +12,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Payments
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -38,6 +39,7 @@ import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -64,7 +66,7 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun DebtorHistoryItemCard(
     item: BillSplitItemState,
-    onLongClick: () -> Unit,
+    onDelete: () -> Unit,
 ) {
     val parentTx = item.parentTransaction
     val note = parentTx?.note ?: stringResource(R.string.debt_transaction_fallback)
@@ -72,9 +74,7 @@ internal fun DebtorHistoryItemCard(
     val shape = AppTheme.shapes.corner16
 
     AppSurfaceCard(
-        modifier = Modifier
-            .fillMaxWidth()
-            .combinedClickable(onClick = {}, onLongClick = onLongClick),
+        modifier = Modifier.fillMaxWidth(),
         containerColor = AppTheme.colors.surface,
         shape = shape,
         useShadow = true,
@@ -121,12 +121,25 @@ internal fun DebtorHistoryItemCard(
                 Text(text = dateSubtext, style = MaterialTheme.typography.bodySmall, color = AppTheme.colors.textSecondary)
             }
 
-            Text(
-                text = MoneyFormatter.format(item.split.amount),
-                style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
-                fontWeight = FontWeight.Bold,
-                color = if (isPaid) AppTheme.colors.success else AppTheme.colors.warning,
-            )
+            Column(horizontalAlignment = Alignment.End) {
+                val amount = MoneyFormatter.format(item.split.amount)
+                Text(
+                    text = amount,
+                    style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
+                    fontWeight = FontWeight.Bold,
+                    color = if (isPaid) AppTheme.colors.success else AppTheme.colors.warning,
+                )
+                IconButton(
+                    onClick = onDelete,
+                    modifier = Modifier.size(AppTheme.dimensions.minTouchTarget),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DeleteOutline,
+                        contentDescription = stringResource(R.string.billsplit_history_delete_format, note, amount),
+                        tint = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
         }
     }
 }
@@ -304,10 +317,12 @@ private fun CopyableDetailRow(
     valueColor: Color = MaterialTheme.colorScheme.onSurface,
     onCopy: () -> Unit,
 ) {
+    val copyLabel = stringResource(R.string.copy_field_action_format, label)
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onCopy)
+            .heightIn(min = AppTheme.dimensions.minTouchTarget)
+            .clickable(role = Role.Button, onClickLabel = copyLabel, onClick = onCopy)
             .padding(vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -328,10 +343,13 @@ private fun CopyableDetailRow(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        IconButton(onClick = onCopy, modifier = Modifier.size(AppTheme.dimensions.minTouchTarget)) {
+        Box(
+            modifier = Modifier.size(AppTheme.dimensions.minTouchTarget),
+            contentAlignment = Alignment.Center,
+        ) {
             Icon(
                 imageVector = Icons.Rounded.ContentCopy,
-                contentDescription = stringResource(R.string.content_description_copy),
+                contentDescription = null,
                 tint = MaterialTheme.colorScheme.outline,
                 modifier = Modifier.size(18.dp),
             )

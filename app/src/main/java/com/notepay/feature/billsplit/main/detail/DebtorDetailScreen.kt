@@ -288,27 +288,28 @@ fun DebtorDetailScreen(
                         }
 
                         item {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text(text = stringResource(R.string.debt_reconciliation_history), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                                    Text(
-                                        text = stringResource(R.string.debt_reconciliation_summary_format, unpaidDebtorSplits.size, paidDebtorSplits.size),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = AppTheme.colors.textSecondary,
-                                    )
-                                }
-                                Text(text = stringResource(R.string.debt_hold_to_delete), style = MaterialTheme.typography.labelSmall, color = AppTheme.colors.textSecondary)
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = stringResource(R.string.debt_reconciliation_history),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Text(
+                                    text = stringResource(
+                                        R.string.debt_reconciliation_summary_format,
+                                        unpaidDebtorSplits.size,
+                                        paidDebtorSplits.size,
+                                    ),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = AppTheme.colors.textSecondary,
+                                )
                             }
                         }
 
                         items(allDebtorSplits, key = { it.split.id }) { item ->
                             DebtorHistoryItemCard(
                                 item = item,
-                                onLongClick = { pendingDeleteBill = item },
+                                onDelete = { pendingDeleteBill = item },
                             )
                         }
                     }
@@ -349,12 +350,19 @@ fun DebtorDetailScreen(
     }
 
     pendingDeleteBill?.let { item ->
+        val note = item.parentTransaction?.note ?: stringResource(R.string.debt_transaction_fallback)
         ConfirmDeleteDialog(
             title = stringResource(R.string.confirm_delete_bill_title),
-            itemName = "${item.split.debtorName} • ${MoneyFormatter.format(item.split.amount)}",
-            message = stringResource(R.string.debt_delete_message),
-            onConfirm = { viewModel.deleteBillSplit(item.split.id) },
-            onDismiss = { pendingDeleteBill = null },
+            itemName = "$note • ${MoneyFormatter.format(item.split.amount)}",
+            onConfirm = {
+                if (pendingDeleteBill?.split?.id == item.split.id) {
+                    pendingDeleteBill = null
+                    viewModel.deleteBillSplit(item.split.id)
+                }
+            },
+            onDismiss = {
+                if (pendingDeleteBill?.split?.id == item.split.id) pendingDeleteBill = null
+            },
         )
     }
 

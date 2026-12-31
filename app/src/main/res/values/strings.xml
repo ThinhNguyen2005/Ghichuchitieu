@@ -259,14 +259,12 @@
     <string name="action_configure_vietqr">Cấu hình VietQR ngay</string>
     <string name="debt_reconciliation_history">Lịch sử đối soát</string>
     <string name="debt_reconciliation_summary_format">%1$d cần thu · %2$d đã thanh toán</string>
-    <string name="debt_hold_to_delete">Nhấn giữ để xóa</string>
     <string name="debt_transaction_fallback">Giao dịch chia tiền</string>
     <string name="debt_paid">Đã trả</string>
     <string name="debt_pending_collection">Chờ thu</string>
     <string name="debt_dates_paid_format">Mượn: %1$s • Trả: %2$s</string>
     <string name="debt_dates_pending_format">Mượn: %1$s • Chờ thanh toán</string>
     <string name="feedback_vietqr_configured">Đã cấu hình VietQR thành công!</string>
-    <string name="debt_delete_message">Khoản nợ lẻ này sẽ bị xóa vĩnh viễn và không thể khôi phục.</string>
     <string name="debt_settled_with_format">Đã đối soát với %1$s</string>
     <string name="debt_collect_from_format">Khoản cần thu từ %1$s</string>
     <string name="debt_no_pending">Không còn khoản chờ thu</string>
@@ -433,6 +431,8 @@
     <string name="dialog_delete_confirm_format">Bạn có chắc chắn muốn xóa "%1$s"? Hành động này không thể hoàn tác.</string>
     <string name="content_description_close_suggestion">Đóng gợi ý</string>
     <string name="content_description_backspace">Xóa ký tự cuối</string>
+    <string name="copy_field_action_format">Sao chép %1$s</string>
+    <string name="billsplit_history_delete_format">Xóa khoản %1$s, %2$s</string>
     <string name="content_description_copy">Sao chép</string>
     <string name="content_description_share">Chia sẻ</string>
     <string name="content_description_clear_text">Xóa nội dung</string>
