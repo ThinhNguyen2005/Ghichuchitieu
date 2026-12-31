@@ -41,11 +41,19 @@ jobs:
       - uses: gradle/actions/setup-gradle@v6
         with:
           cache-read-only: true
-      - name: Install pinned official build-tools and bundletool
+      - name: Fetch verified official zipalign and bundletool
         shell: bash
         run: |
           set -euo pipefail
-          sdkmanager 'build-tools;35.0.0'
+          # Exact Google Build-Tools 35.0.0 Linux archive, verified against Google's SDK catalog.
+          curl --fail --silent --show-error --location --retry 3 \
+            'https://dl.google.com/android/repository/build-tools_r35_linux.zip' \
+            --output "$RUNNER_TEMP/notepay-build-tools.zip"
+          echo "bd3a4966912eb8b30ed0d00b0cda6b6543b949d5ffe00bea54c04c81e1561d88  $RUNNER_TEMP/notepay-build-tools.zip" \
+            | sha256sum --check
+          unzip -oq "$RUNNER_TEMP/notepay-build-tools.zip" \
+            android-15/zipalign android-15/lib64/libc++.so -d "$RUNNER_TEMP/notepay-build-tools"
+          test -x "$RUNNER_TEMP/notepay-build-tools/android-15/zipalign"
           curl --fail --silent --show-error --location --retry 3 \
             'https://github.com/google/bundletool/releases/download/1.18.2/bundletool-all-1.18.2.jar' \
             --output "$RUNNER_TEMP/bundletool.jar"
@@ -55,7 +63,7 @@ jobs:
         env:
           PYTHONDONTWRITEBYTECODE: '1'
         run: |
-          export ZIPALIGN="$ANDROID_HOME/build-tools/35.0.0/zipalign"
+          export ZIPALIGN="$RUNNER_TEMP/notepay-build-tools/android-15/zipalign"
           python3 -m unittest discover -s scripts -p test_verify_page_size.py -v
       - name: Build unsigned release inputs and inventory resolved dependencies
         env:
@@ -91,7 +99,7 @@ jobs:
           java -jar "$RUNNER_TEMP/bundletool.jar" build-apks --bundle="$aab" --output="$scratch/play.apks" \
             --ks="$scratch/ci-only.p12" --ks-key-alias=ci-only --ks-pass=pass:ci-only --key-pass=pass:ci-only
           python3 scripts/verify_page_size.py \
-            --zipalign "$ANDROID_HOME/build-tools/35.0.0/zipalign" \
+            --zipalign "$RUNNER_TEMP/notepay-build-tools/android-15/zipalign" \
             --origins "$RUNNER_TEMP/notepay-page-size-origins.tsv" \
             --full-apk app/build/outputs/apk/full/release/app-full-release-unsigned.apk \
             --play-apk app/build/outputs/apk/play/release/app-play-release-unsigned.apk \
