@@ -1,5 +1,6 @@
 package com.notepay.feature.transaction.form
 
+import com.notepay.domain.model.ReconciledTransactionException
 import android.content.Context
 import android.net.Uri
 import com.notepay.R
@@ -220,6 +221,9 @@ internal class TransactionFormPersistenceDelegate(
             } catch (_: SharedWalletPermissionDeniedException) {
                 state.update { it.copy(isSaving = false) }
                 emitFeedback(UiFeedback(context.getString(R.string.shared_wallet_viewer_cannot_write), type = FeedbackType.Error))
+            } catch (_: ReconciledTransactionException) {
+                state.update { it.copy(isSaving = false) }
+                emitFeedback(UiFeedback(context.getString(R.string.feedback_reconciliation_locked), type = FeedbackType.Error))
             } catch (_: Exception) {
                 state.update { it.copy(isSaving = false) }
                 emitFeedback(

@@ -41,3 +41,5 @@ replay_pid*.log
 # Firebase configuration credentials — KHÔNG commit vào git.
 /app/google-services.json
 **/google-services.json
+# Google Services 4.6+ consumes local App Check debug tokens; never track them.
+**/firebase-appcheck.json

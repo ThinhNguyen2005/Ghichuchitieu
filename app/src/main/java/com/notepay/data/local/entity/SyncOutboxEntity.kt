@@ -31,5 +31,7 @@ data class SyncOutboxEntity(
         const val STATUS_PENDING = "PENDING"
         const val STATUS_FAILED = "FAILED"
         const val STATUS_SYNCED = "SYNCED"
+        const val ERROR_PERMISSION_DENIED = "PERMISSION_DENIED"
+        const val ERROR_PUSH_FAILED = "PUSH_FAILED"
     }
 }

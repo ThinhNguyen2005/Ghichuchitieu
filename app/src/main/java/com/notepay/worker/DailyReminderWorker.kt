@@ -3,6 +3,8 @@ package com.notepay.worker
 import android.Manifest
 import android.app.PendingIntent
 import android.content.Context
+import androidx.work.workDataOf
+import com.notepay.data.local.DatabaseReadiness
 import android.content.Intent
 import androidx.annotation.RequiresPermission
 import androidx.core.app.NotificationCompat
@@ -39,11 +41,13 @@ class DailyReminderWorker @AssistedInject constructor(
     @Assisted workerParams: WorkerParameters,
     private val appSettingsDataStore: AppSettingsDataStore,
     private val transactionRepository: TransactionRepository,
+    private val databaseReadiness: DatabaseReadiness,
 ) : CoroutineWorker(context, workerParams) {
 
     override suspend fun doWork(): Result {
         val enabled = appSettingsDataStore.dailyReminderEnabled.first()
         if (!enabled) return Result.success()
+        if (!databaseReadiness.ensureReady()) return Result.failure(workDataOf("reason" to "storage_unavailable"))
 
         val zone = TimeZone.currentSystemDefault()
         val today = Clock.System.now().toLocalDateTime(zone).date

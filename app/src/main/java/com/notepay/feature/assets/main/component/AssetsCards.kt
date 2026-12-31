@@ -49,6 +49,8 @@ import com.notepay.core.designsystem.util.tintOnSurface
 import com.notepay.core.navigation.rememberNotePayHaptic
 import com.notepay.domain.model.CurrencyConverter
 import com.notepay.domain.model.SharedWalletRole
+import com.notepay.domain.model.SyncStatus
+import com.notepay.domain.model.WalletType
 import com.notepay.domain.shared.SharedWalletPermissionGuard
 import com.notepay.feature.assets.main.WalletAssetItem
 import com.notepay.feature.assets.shared.RoleBadge
@@ -81,7 +83,8 @@ internal fun WalletAssetCard(
 
     val canEdit = !wallet.isShared || SharedWalletPermissionGuard.canManageMembers(wallet)
     val canPayCard = wallet.type.isCreditCardOrLine && item.balance.amountInCents < 0L && onPayCard != null
-    val canAdjustBalance = (wallet.type.isInvestment || wallet.type.name == "SAVINGS") && onAdjustBalance != null
+    val canAdjustBalance = !wallet.isShared && wallet.remoteId == null && wallet.syncStatus == SyncStatus.LOCAL_ONLY &&
+        (wallet.type.isInvestment || wallet.type == WalletType.SAVINGS) && onAdjustBalance != null
     val canShowMembers = wallet.isShared && onManageMembers != null
     val canSetDefault = !wallet.isActive && !wallet.isArchived
     val hasMenuActions = canEdit || canShowMembers || canPayCard || canAdjustBalance || canSetDefault

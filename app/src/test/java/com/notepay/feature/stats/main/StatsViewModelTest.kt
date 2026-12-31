@@ -9,6 +9,8 @@ import com.notepay.ai.OnDeviceBudgetAdvisor
 import com.notepay.data.datastore.AdvisorFeedbackStore
 import com.notepay.domain.TestData
 import com.notepay.domain.analytics.AdvisorAvailability
+import com.notepay.domain.analytics.AdvisorProvider
+import com.notepay.domain.analytics.BudgetAdvisorResult
 import com.notepay.domain.analytics.PeriodBarBucketKind
 import com.notepay.domain.analytics.StatsRange
 import com.notepay.domain.model.Category
@@ -20,13 +22,17 @@ import com.notepay.domain.repository.SubscriptionRepository
 import com.notepay.domain.repository.TransactionRepository
 import com.notepay.domain.repository.WalletRepository
 import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.LocalDateTime
@@ -119,6 +125,7 @@ class StatsViewModelTest {
             vm.selectRange(StatsRange.WEEK)
             var weekState = awaitItem()
             while (
+                weekState.isLoading ||
                 weekState.currentPeriod?.range != StatsRange.WEEK ||
                 weekState.selectedCategory != null
             ) {
@@ -256,7 +263,7 @@ class StatsViewModelTest {
             vm.refreshDateAnchor()
 
             var updated = awaitItem()
-            while (!updated.periodExpenseBars[15].isCurrentBucket) {
+            while (updated.isLoading || !updated.periodExpenseBars[15].isCurrentBucket) {
                 updated = awaitItem()
             }
             assertThat(updated.periodExpenseBars[14].isCurrentBucket).isFalse()
@@ -299,10 +306,12 @@ class StatsViewModelTest {
             vm.refreshDateAnchor()
 
             var updated = awaitItem()
-            while (updated.currentPeriod?.start != LocalDate(2026, 10, 1)) {
+            while (updated.isLoading || updated.currentPeriod?.start != LocalDate(2026, 10, 1)) {
                 updated = awaitItem()
             }
             assertThat(updated.isCurrentMonth).isTrue()
+            assertThat(updated.totalExpense).isEqualTo(Money.ZERO)
+            assertThat(updated.hasAnyTransactions).isTrue()
 
             cancelAndIgnoreRemainingEvents()
         }
@@ -320,9 +329,22 @@ class StatsViewModelTest {
             occurredAt = FIXED_NOW,
             walletId = 1L,
         )
+        val older = TestData.transaction(
+            id = 2L,
+            amount = Money(25_000_00L),
+            type = TransactionType.EXPENSE,
+            category = Category.FOOD,
+            occurredAt = Instant.parse("2022-05-15T10:00:00Z"),
+            walletId = 1L,
+        )
+        val allStarted = CompletableDeferred<Unit>()
+        val allRows = CompletableDeferred<List<Transaction>>()
         val txRepo = mockk<TransactionRepository> {
             every { observeByRange(any(), any()) } returns flowOf(listOf(tx))
-            every { observeAll() } returns flowOf(listOf(tx))
+            every { observeAll() } returns flow {
+                allStarted.complete(Unit)
+                emit(allRows.await())
+            }
         }
         val vm = createViewModel(
             transactions = listOf(tx),
@@ -344,8 +366,177 @@ class StatsViewModelTest {
             while (allState.currentPeriod?.range != StatsRange.ALL) {
                 allState = awaitItem()
             }
+            // The expanded query is genuinely suspended here. The new period
+            // must not be presented as a completed total using the monthly rows.
+            assertThat(allState.isLoading).isTrue()
+            assertThat(allState.transactions).isEmpty()
+            allStarted.await()
             verify(atLeast = 1) { txRepo.observeAll() }
+            allRows.complete(listOf(tx, older))
 
+            var loaded = awaitItem()
+            while (loaded.isLoading || loaded.currentPeriod?.range != StatsRange.ALL) {
+                loaded = awaitItem()
+            }
+            assertThat(loaded.totalExpense).isEqualTo(Money(100_000_00L))
+            assertThat(loaded.transactions.map { it.id }).containsExactly(1L, 2L)
+
+            vm.selectRange(StatsRange.MONTH)
+            var monthly = awaitItem()
+            while (monthly.isLoading || monthly.currentPeriod?.range != StatsRange.MONTH) {
+                monthly = awaitItem()
+            }
+            assertThat(monthly.totalExpense).isEqualTo(Money(75_000_00L))
+            assertThat(monthly.transactions.map { it.id }).containsExactly(1L)
+
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun `bounded empty history does not prevent older transactions from appearing in ALL`() = runTest {
+        val older = TestData.transaction(
+            id = 2L,
+            amount = Money(25_000_00L),
+            type = TransactionType.EXPENSE,
+            occurredAt = Instant.parse("2022-05-15T10:00:00Z"),
+            walletId = 1L,
+        )
+        val repo = mockk<TransactionRepository> {
+            every { observeByRange(any(), any()) } returns flowOf(emptyList())
+            every { observeAll() } returns flowOf(listOf(older))
+        }
+        val vm = createViewModel(emptyList(), listOf(TestData.wallet(id = 1L)), transactionRepoOverride = repo)
+        vm.state.test {
+            var state = awaitItem()
+            while (state.isLoading) state = awaitItem()
+            assertThat(state.currentPeriod?.range).isEqualTo(StatsRange.MONTH)
+            assertThat(state.hasAnyTransactions).isFalse()
+            assertThat(state.totalExpense).isEqualTo(Money.ZERO)
+
+            vm.selectRange(StatsRange.ALL)
+            state = awaitItem()
+            while (state.isLoading || state.currentPeriod?.range != StatsRange.ALL) state = awaitItem()
+            assertThat(state.hasAnyTransactions).isTrue()
+            assertThat(state.totalExpense).isEqualTo(Money(25_000_00L))
+            assertThat(state.transactions.map { it.id }).containsExactly(2L)
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun `switching back while all time query is suspended rejects its late rows`() = runTest {
+        val tx = TestData.transaction(
+            id = 1L,
+            amount = Money(75_000_00L),
+            type = TransactionType.EXPENSE,
+            occurredAt = FIXED_NOW,
+            walletId = 1L,
+        )
+        val older = tx.copy(id = 2L, amount = Money(25_000_00L), occurredAt = Instant.parse("2022-05-15T10:00:00Z"))
+        val allStarted = CompletableDeferred<Unit>()
+        val cancelled = CompletableDeferred<Unit>()
+        val allRows = CompletableDeferred<List<Transaction>>()
+        val repo = mockk<TransactionRepository> {
+            every { observeByRange(any(), any()) } returns flowOf(listOf(tx))
+            every { observeAll() } returns flow {
+                try {
+                    allStarted.complete(Unit)
+                    emit(allRows.await())
+                } finally {
+                    cancelled.complete(Unit)
+                }
+            }
+        }
+        val vm = createViewModel(listOf(tx), listOf(TestData.wallet(id = 1L)), transactionRepoOverride = repo)
+
+        vm.state.test {
+            var monthly = awaitItem()
+            while (monthly.isLoading) monthly = awaitItem()
+            assertThat(monthly.totalExpense).isEqualTo(Money(75_000_00L))
+
+            vm.selectRange(StatsRange.ALL)
+            var pending = awaitItem()
+            while (pending.currentPeriod?.range != StatsRange.ALL) pending = awaitItem()
+            assertThat(pending.isLoading).isTrue()
+            allStarted.await()
+
+            vm.selectRange(StatsRange.MONTH)
+            cancelled.await()
+            allRows.complete(listOf(tx, older))
+            monthly = awaitItem()
+            while (monthly.isLoading || monthly.currentPeriod?.range != StatsRange.MONTH) monthly = awaitItem()
+            assertThat(monthly.totalExpense).isEqualTo(Money(75_000_00L))
+            assertThat(monthly.transactions.map { it.id }).containsExactly(1L)
+            verify(atLeast = 2) { repo.observeByRange(any(), Long.MAX_VALUE) }
+
+            vm.selectRange(StatsRange.ALL)
+            var loaded = awaitItem()
+            while (loaded.isLoading || loaded.currentPeriod?.range != StatsRange.ALL) loaded = awaitItem()
+            assertThat(loaded.totalExpense).isEqualTo(Money(100_000_00L))
+            assertThat(loaded.transactions.map { it.id }).containsExactly(1L, 2L)
+            verify(exactly = 2) { repo.observeAll() }
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun `advice from old period session cannot replace fresh advice for identical monthly input`() = runTest {
+        val tx = TestData.transaction(
+            id = 1L,
+            amount = Money(75_000_00L),
+            type = TransactionType.EXPENSE,
+            category = Category.FOOD,
+            occurredAt = FIXED_NOW,
+            walletId = 1L,
+        )
+        val firstStarted = CompletableDeferred<Unit>()
+        val firstResult = CompletableDeferred<BudgetAdvisorResult>()
+        val fresh = BudgetAdvisorResult("New advice", "Fresh result", AdvisorProvider.STATISTICAL_FALLBACK)
+        val stale = fresh.copy(title = "Old advice")
+        var calls = 0
+        val advisor = mockk<OnDeviceBudgetAdvisor> {
+            coEvery { availability() } returns AdvisorAvailability.STATISTICAL_ONLY
+            coEvery { generate(any()) } coAnswers {
+                calls++
+                if (calls == 1) {
+                    firstStarted.complete(Unit)
+                    firstResult.await()
+                } else {
+                    fresh
+                }
+            }
+        }
+        val vm = createViewModel(listOf(tx), listOf(TestData.wallet(id = 1L)), budgetAdvisorOverride = advisor)
+
+        vm.state.test {
+            var monthly = awaitItem()
+            while (monthly.isLoading) monthly = awaitItem()
+            assertThat(monthly.isCurrentMonth).isTrue()
+            vm.generateLocalAdvice()
+            firstStarted.await()
+
+            vm.selectRange(StatsRange.ALL)
+            var all = awaitItem()
+            while (all.currentPeriod?.range != StatsRange.ALL || all.isLoading) all = awaitItem()
+            assertThat(all.localAdvisor.status).isEqualTo(LocalAdvisorStatus.NOT_REQUESTED)
+            assertThat(all.localAdvisor.result).isNull()
+
+            vm.selectRange(StatsRange.MONTH)
+            monthly = awaitItem()
+            while (monthly.currentPeriod?.range != StatsRange.MONTH || monthly.isLoading) monthly = awaitItem()
+            assertThat(monthly.localAdvisor.status).isEqualTo(LocalAdvisorStatus.NOT_REQUESTED)
+            vm.generateLocalAdvice()
+            var ready = awaitItem()
+            while (ready.localAdvisor.status != LocalAdvisorStatus.READY) ready = awaitItem()
+            assertThat(ready.localAdvisor.result).isEqualTo(fresh)
+            coVerify(exactly = 2) { advisor.generate(any()) }
+
+            firstResult.complete(stale)
+            // Both advisor continuations run on the test Main dispatcher.
+            runCurrent()
+            assertThat(vm.state.value.localAdvisor.result).isEqualTo(fresh)
+            expectNoEvents()
             cancelAndIgnoreRemainingEvents()
         }
     }
@@ -355,6 +546,7 @@ class StatsViewModelTest {
         wallets: List<Wallet>,
         clock: Clock = MutableClock(FIXED_NOW),
         transactionRepoOverride: TransactionRepository? = null,
+        budgetAdvisorOverride: OnDeviceBudgetAdvisor? = null,
     ): StatsViewModel {
         val txRepo = transactionRepoOverride ?: mockk<TransactionRepository> {
             every { observeByRange(any(), any()) } returns flowOf(transactions)
@@ -369,7 +561,7 @@ class StatsViewModelTest {
         val feedbackStore = mockk<AdvisorFeedbackStore> {
             every { feedbacks } returns flowOf(emptyMap())
         }
-        val budgetAdvisor = mockk<OnDeviceBudgetAdvisor> {
+        val budgetAdvisor = budgetAdvisorOverride ?: mockk<OnDeviceBudgetAdvisor> {
             coEvery { availability() } returns AdvisorAvailability.STATISTICAL_ONLY
         }
         val context = mockk<Context>(relaxed = true)

@@ -111,6 +111,10 @@ class CurrencyConverterViewModelTest {
         assertThat(vm.uiState.value.isLoading).isFalse()
         assertThat(vm.uiState.value.refreshFailed).isTrue()
         assertThat(vm.uiState.value.rates.isOfflineFallback).isTrue()
-        assertThat(vm.convertedAmount()).isGreaterThan(BigDecimal.ZERO)
+        vm.setAmount("1000000")
+        vm.selectSourceCurrency("VND")
+        vm.selectTargetCurrency("USD")
+        // Explicit fixture rate 0.0000392 USD/VND, not a live exchange quote.
+        assertThat(vm.convertedAmount()).isEqualTo(BigDecimal("39.20"))
     }
 }

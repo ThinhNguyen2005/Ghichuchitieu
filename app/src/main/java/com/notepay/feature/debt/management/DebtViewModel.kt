@@ -1,5 +1,6 @@
 package com.notepay.feature.debt.management
 
+import com.notepay.domain.model.ReconciledTransactionException
 import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -319,6 +320,10 @@ class DebtViewModel @Inject constructor(
                         ),
                     )
                 }.onFailure {
+                    if (it is ReconciledTransactionException) {
+                        _feedback.emit(UiFeedback(context.getString(R.string.feedback_reconciliation_locked), type = FeedbackType.Error))
+                        return@onFailure
+                    }
                     _feedback.emit(
                         UiFeedback(
                             message = context.getString(R.string.debt_delete_failed),

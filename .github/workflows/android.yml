@@ -53,6 +53,12 @@ jobs:
       - name: Grant Execute Permission for Gradlew
         run: chmod +x gradlew
 
+      - name: Verify Diagnostic Artifact Redaction and JUnit Staging
+        shell: bash
+        run: |
+          python3 -m unittest discover -s scripts -p 'test_notepay_ci_diagnostics.py'
+          python3 -m unittest discover -s scripts -p 'test_stage_notepay_junit.py'
+
       - name: Repo Hygiene & Vibe-Code Guard (Fast Fail)
         shell: bash
         run: |
@@ -134,6 +140,18 @@ jobs:
             exit 1
           fi
 
+      - name: Verify Room schema history
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./gradlew :app:kspFullDebugKotlin :app:kspPlayDebugKotlin --max-workers=1 --no-build-cache --rerun-tasks --stacktrace
+          schema_changes="$(git status --porcelain --untracked-files=all -- app/schemas)"
+          if [[ -n "$schema_changes" ]]; then
+            echo "ERROR: Room compiler generated missing or changed schema history. Commit the compiler-generated JSON."
+            printf '%s\n' "$schema_changes"
+            exit 1
+          fi
+
       - name: Static Analysis (Detekt & Android Lint)
         run: ./gradlew detekt :app:lintFullDebug :app:lintPlayDebug --stacktrace
 
@@ -147,6 +165,9 @@ jobs:
             app/build/reports/lint-results-*.html
             app/build/reports/lint-results-*.xml
           retention-days: 7
+
+      - name: Set up Robolectric API 34
+        uses: ./.github/actions/setup-robolectric
 
       - name: Run Unit Tests (Full & Play)
         run: ./gradlew :app:testFullDebugUnitTest :app:testPlayDebugUnitTest --stacktrace
@@ -242,9 +263,10 @@ jobs:
           force-avd-creation: false
           disable-animations: true
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
-          script: bash -c 'FLAVOR="${{ matrix.flavor }}"; FLAVOR_LOWER="$(echo "$FLAVOR" | tr "[:upper:]" "[:lower:]")"; mkdir -p "ci-diagnostics/${FLAVOR_LOWER}"; adb logcat -c || true; if ! ./gradlew ":app:connected${FLAVOR}DebugAndroidTest" --stacktrace; then adb logcat -d > "ci-diagnostics/${FLAVOR_LOWER}/logcat.txt" || true; adb exec-out screencap -p > "ci-diagnostics/${FLAVOR_LOWER}/failure-screen.png" || true; exit 1; fi'
+          script: bash .github/qa/notepay-adaptive-viewport.sh ${{ matrix.flavor }}
 
       - name: Verify JUnit Results (Fail on 0 Tests or Any Failure)
+        id: verify_junit
         if: ${{ always() }}
         shell: bash
         run: |
@@ -305,23 +327,38 @@ jobs:
               sys.exit(1)
           PY
 
-      - name: Upload Instrumentation JUnit XML & HTML Reports
+      - name: Stage Validated Instrumentation JUnit XML Only
+        id: stage_junit
         if: ${{ always() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          flavor="${{ matrix.flavor }}"
+          flags=()
+          if [[ "${{ steps.verify_junit.outcome }}" == "success" ]]; then
+            flags+=(--require-complete)
+          fi
+          python3 scripts/stage_notepay_junit.py \
+            --source "app/build/outputs/androidTest-results/connected/debug/flavors/${flavor,,}" \
+            --output "ci-junit/${flavor,,}" "${flags[@]}"
+
+      - name: Upload Validated Instrumentation JUnit XML Only
+        if: ${{ always() && steps.stage_junit.outcome == 'success' }}
         uses: actions/upload-artifact@v7
         with:
           name: android-test-reports-${{ matrix.flavor }}
-          path: |
-            app/build/outputs/androidTest-results/connected/
-            app/build/reports/androidTests/connected/
+          path: ci-junit/**/TEST-*.xml
           if-no-files-found: warn
           retention-days: 7
 
-      - name: Upload Emulator Logcat & Failure Screenshot
+      - name: Upload Reviewed-Format Diagnostic Counts & Synthetic Screenshot
         if: ${{ failure() }}
         uses: actions/upload-artifact@v7
         with:
           name: android-test-diagnostics-${{ matrix.flavor }}
-          path: ci-diagnostics/
+          path: |
+            ci-diagnostics/*/diagnostic-events.json
+            ci-diagnostics/*/failure-screen.png
           if-no-files-found: warn
           retention-days: 7
 

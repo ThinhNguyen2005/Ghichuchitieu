@@ -34,6 +34,8 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import io.mockk.mockk
+import io.mockk.coEvery
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.assertFailsWith
@@ -71,12 +73,31 @@ class NotificationCaptureRecoveryTest {
             dispatcher = Dispatchers.IO,
         )
         addTransaction = AddTransactionUseCase(transactionRepository, walletRepository, Dispatchers.IO)
-        receiver = NotificationActionReceiver().also { it.addTransaction = addTransaction }
+        receiver = NotificationActionReceiver().also {
+            it.addTransaction = addTransaction
+            it.databaseReadiness = com.notepay.data.local.DatabaseReadiness(database, Dispatchers.IO)
+        }
         captureStore = NotificationCaptureStore(context)
     }
 
     @After
     fun tearDown() = database.close()
+
+    @Test
+    fun blockedStorageKeepsPendingDecisionForRetryWithoutWriting() = runTest {
+        seedWallet()
+        val pending = pending()
+        captureStore.savePending(pending)
+        receiver.databaseReadiness = mockk<com.notepay.data.local.DatabaseReadiness> {
+            coEvery { ensureReady(any()) } returns false
+        }
+        val decision = captureStore.processPendingDecision(pending.id) {
+            receiver.resolvePendingDecision(it, approved = true)
+        }
+        assertThat(decision?.approved).isNull()
+        assertThat(database.transactionDao().getAll()).isEmpty()
+        assertThat(captureStore.processPendingDecision(pending.id) { null }?.pending?.id).isEqualTo(pending.id)
+    }
 
     @Test
     fun cancellationBeforeWrite_keepsPendingForRetry() = runTest {

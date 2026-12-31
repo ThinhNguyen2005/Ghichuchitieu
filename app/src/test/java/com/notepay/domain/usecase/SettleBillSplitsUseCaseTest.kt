@@ -19,7 +19,7 @@ class SettleBillSplitsUseCaseTest {
     private val paidAt = Instant.fromEpochMilliseconds(1_700_000_000_000L)
 
     @Test
-    fun `settles splits atomically with a single shared timestamp`() = runTest {
+    fun `delegates one atomic settlement repository operation with requested timestamp`() = runTest {
         val ids = listOf(1L, 2L, 3L)
         coEvery { billSplitRepository.settleSplitsAtomically(ids, paidAt) } returns 2
 
