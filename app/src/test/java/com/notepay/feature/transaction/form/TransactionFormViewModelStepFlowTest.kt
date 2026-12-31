@@ -327,6 +327,37 @@ class TransactionFormViewModelStepFlowTest {
     }
 
     @Test
+    fun `delayed receipt scan preserves a manual calculation and an intentionally cleared note`() = runTest {
+        val scanGate = CompletableDeferred<LocalImageScanResult>()
+        val imageScanner = mockk<LocalTransactionImageScanner>()
+        coEvery { imageScanner.scan(any()) } coAnswers { scanGate.await() }
+        val vm = createViewModel(imageScanner = imageScanner)
+        vm.onEvent(TransactionFormUiEvent.CategorySelected(Category.COFFEE))
+        vm.onEvent(TransactionFormUiEvent.ImagePicked(mockk<Uri>(relaxed = true)))
+
+        enterNumber(vm, "120")
+        vm.onEvent(TransactionFormUiEvent.CalcKeyPressed(CalcKey.Operator('/')))
+        vm.onEvent(TransactionFormUiEvent.CalcKeyPressed(CalcKey.Digit(0)))
+        vm.onEvent(TransactionFormUiEvent.CalcKeyPressed(CalcKey.Equals))
+        vm.onEvent(TransactionFormUiEvent.NoteChanged("Manual note"))
+        vm.onEvent(TransactionFormUiEvent.NoteChanged(""))
+        val manual = vm.state.value
+        assertThat(manual.calcState.error).isNotNull()
+
+        scanGate.complete(LocalImageScanResult(amountInput = "85000", note = "Synthetic merchant", message = "Scanned"))
+
+        val completed = vm.state.value
+        assertThat(completed.isImageScanning).isFalse()
+        assertThat(completed.calcState).isEqualTo(manual.calcState)
+        assertThat(completed.displayExpression).isEqualTo(manual.displayExpression)
+        assertThat(completed.amountInput).isEqualTo(manual.amountInput)
+        assertThat(completed.amount).isEqualTo(manual.amount)
+        assertThat(completed.errors).isEqualTo(manual.errors)
+        assertThat(completed.note).isEmpty()
+        assertThat(completed.category).isEqualTo(Category.COFFEE)
+    }
+
+    @Test
     fun `scanImage launched from SELECT_CATEGORY moves to DETAILS and auto-confirms suggested category`() = runTest {
         val imageScanner = mockk<LocalTransactionImageScanner>()
         coEvery { imageScanner.scan(any()) } returns LocalImageScanResult(

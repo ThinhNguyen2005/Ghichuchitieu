@@ -1,10 +1,13 @@
 package com.notepay.feature.transaction.form
 
 import android.content.Context
+import android.net.Uri
 import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.viewModelScope
 import com.google.common.truth.Truth.assertThat
 import com.notepay.MainDispatcherRule
 import com.notepay.R
+import com.notepay.ai.LocalImageScanResult
 import com.notepay.ai.LocalTransactionImageScanner
 import com.notepay.core.navigation.Route
 import com.notepay.domain.TestData
@@ -23,12 +26,17 @@ import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.slot
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.Rule
 import org.junit.Test
+import kotlin.coroutines.Continuation
+import kotlin.coroutines.resume
+import kotlin.coroutines.suspendCoroutine
 import kotlin.time.Instant
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -42,6 +50,7 @@ class TransactionFormProcessDeathTest {
         existingTransaction: Transaction? = null,
         addTransactionUseCase: AddTransactionUseCase = mockk(relaxed = true),
         transactionRepository: TransactionRepository = mockk(relaxed = true),
+        imageScanner: LocalTransactionImageScanner = mockk(relaxed = true),
     ): TransactionFormViewModel {
         val wallets = listOf(
             TestData.wallet(id = 1L, name = "Tiền mặt"),
@@ -57,7 +66,6 @@ class TransactionFormProcessDeathTest {
         val suggestCategoryUseCase = mockk<SuggestCategoryUseCase>(relaxed = true) {
             every { suggestDetailed(any(), any()) } returns null
         }
-        val imageScanner = mockk<LocalTransactionImageScanner>(relaxed = true)
         val context = mockk<Context>(relaxed = true) {
             every { getString(R.string.feedback_transaction_created) } returns "Created"
             every { getString(R.string.feedback_transaction_updated) } returns "Updated"
@@ -132,6 +140,108 @@ class TransactionFormProcessDeathTest {
         assertThat(postSaveVm.state.value.step).isEqualTo(TransactionFormStep.SELECT_CATEGORY)
         assertThat(postSaveVm.state.value.amountInput).isEmpty()
         assertThat(postSaveVm.state.value.note).isEmpty()
+    }
+
+    @Test
+    fun `completed receipt scan restores parsed draft after recreation without re-scanning`() = runTest {
+        val handle = SavedStateHandle()
+        val imageScanner = mockk<LocalTransactionImageScanner>()
+        coEvery { imageScanner.scan(any()) } returns LocalImageScanResult(
+            amountInput = "85000",
+            note = "Synthetic merchant",
+            message = "Scanned",
+            source = LocalImageScanResult.Source.OCR,
+        )
+        val vm = createViewModel(handle, imageScanner = imageScanner)
+        vm.onEvent(TransactionFormUiEvent.CategorySelected(Category.FOOD))
+        vm.onEvent(TransactionFormUiEvent.ImagePicked(mockk<Uri>(relaxed = true)))
+        advanceUntilIdle()
+        assertThat(vm.state.value.amount).isEqualTo(Money.fromMajorUnit(85_000L))
+        vm.viewModelScope.cancel()
+
+        val restored = createViewModel(handle, imageScanner = imageScanner)
+        advanceUntilIdle()
+        assertThat(restored.state.value.amount).isEqualTo(Money.fromMajorUnit(85_000L))
+        assertThat(restored.state.value.note).isEqualTo("Synthetic merchant")
+        assertThat(restored.state.value.category).isEqualTo(Category.FOOD)
+        assertThat(restored.state.value.isImageScanning).isFalse()
+        assertThat(restored.state.value.imageScanMessage).isNull()
+        coVerify(exactly = 1) { imageScanner.scan(any()) }
+    }
+
+    @Test
+    fun `manual draft survives a missing scan result and can be saved after recreation`() = runTest {
+        val handle = SavedStateHandle()
+        val imageScanner = mockk<LocalTransactionImageScanner>()
+        val scanGate = CompletableDeferred<LocalImageScanResult>()
+        coEvery { imageScanner.scan(any()) } coAnswers { scanGate.await() }
+        val addUseCase = mockk<AddTransactionUseCase>()
+        val saved = slot<Transaction>()
+        coEvery { addUseCase(capture(saved)) } returns Result.success(99L)
+        val vm = createViewModel(handle, addTransactionUseCase = addUseCase, imageScanner = imageScanner)
+        vm.onEvent(TransactionFormUiEvent.CategorySelected(Category.COFFEE))
+        vm.onEvent(TransactionFormUiEvent.ImagePicked(mockk<Uri>(relaxed = true)))
+        vm.onEvent(TransactionFormUiEvent.QuickAmountSelected(32_000L))
+        vm.onEvent(TransactionFormUiEvent.NoteChanged("Nhập tay"))
+        scanGate.complete(LocalImageScanResult(message = "No recognized amount"))
+        advanceUntilIdle()
+        assertThat(vm.state.value.isImageScanning).isFalse()
+        vm.viewModelScope.cancel()
+
+        val restored = createViewModel(handle, addTransactionUseCase = addUseCase, imageScanner = imageScanner)
+        advanceUntilIdle()
+        restored.onEvent(TransactionFormUiEvent.Save)
+        advanceUntilIdle()
+        assertThat(restored.savedTransaction.value?.transactionId).isEqualTo(99L)
+        assertThat(saved.captured.amount).isEqualTo(Money.fromMajorUnit(32_000L))
+        assertThat(saved.captured.note).isEqualTo("Nhập tay")
+        assertThat(saved.captured.category).isEqualTo(Category.COFFEE)
+    }
+
+    @Test
+    fun `receipt returned after manual save does not recreate the cleared draft`() = runTest {
+        val handle = SavedStateHandle()
+        val imageScanner = mockk<LocalTransactionImageScanner>()
+        val scanGate = CompletableDeferred<LocalImageScanResult>()
+        coEvery { imageScanner.scan(any()) } coAnswers { scanGate.await() }
+        val addUseCase = mockk<AddTransactionUseCase>()
+        coEvery { addUseCase(any()) } returns Result.success(99L)
+        val vm = createViewModel(handle, addTransactionUseCase = addUseCase, imageScanner = imageScanner)
+        vm.onEvent(TransactionFormUiEvent.CategorySelected(Category.COFFEE))
+        vm.onEvent(TransactionFormUiEvent.QuickAmountSelected(32_000L))
+        vm.onEvent(TransactionFormUiEvent.ImagePicked(mockk<Uri>(relaxed = true)))
+        vm.onEvent(TransactionFormUiEvent.Save)
+        advanceUntilIdle()
+        assertThat(vm.savedTransaction.value?.transactionId).isEqualTo(99L)
+
+        scanGate.complete(LocalImageScanResult(amountInput = "85000", note = "Synthetic merchant", message = "Scanned"))
+        advanceUntilIdle()
+        vm.viewModelScope.cancel()
+        val restored = createViewModel(handle)
+        advanceUntilIdle()
+        assertThat(restored.state.value.step).isEqualTo(TransactionFormStep.SELECT_CATEGORY)
+        assertThat(restored.state.value.amount).isNull()
+        assertThat(restored.state.value.note).isEmpty()
+    }
+
+    @Test
+    fun `receipt returned after form cancellation does not create a saved draft`() = runTest {
+        val handle = SavedStateHandle()
+        val scanner = mockk<LocalTransactionImageScanner>()
+        val scanStarted = CompletableDeferred<Continuation<LocalImageScanResult>>()
+        coEvery { scanner.scan(any()) } coAnswers { suspendCoroutine { scanStarted.complete(it) } }
+        val vm = createViewModel(handle, imageScanner = scanner)
+        vm.onEvent(TransactionFormUiEvent.ImagePicked(mockk<Uri>(relaxed = true)))
+        val completeScan = scanStarted.await()
+        vm.viewModelScope.cancel()
+        completeScan.resume(LocalImageScanResult(amountInput = "85000", note = "Synthetic merchant", message = "Scanned"))
+        advanceUntilIdle()
+
+        val restored = createViewModel(handle)
+        advanceUntilIdle()
+        assertThat(restored.state.value.step).isEqualTo(TransactionFormStep.SELECT_CATEGORY)
+        assertThat(restored.state.value.amount).isNull()
+        assertThat(restored.state.value.note).isEmpty()
     }
 
     @Test
