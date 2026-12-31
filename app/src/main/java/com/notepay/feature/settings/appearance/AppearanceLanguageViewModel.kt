@@ -29,6 +29,7 @@ data class AppearanceLanguageUiState(
     val customBackgroundPath: String? = null,
     val backgroundBlurEnabled: Boolean = false,
     val isSmartTipsDismissed: Boolean = false,
+    val seasonalThemesEnabled: Boolean = true,
 )
 
 private data class HomeCustomizationPrefs(
@@ -36,6 +37,7 @@ private data class HomeCustomizationPrefs(
     val customBackgroundPath: String?,
     val backgroundBlurEnabled: Boolean,
     val isSmartTipsDismissed: Boolean,
+    val seasonalThemesEnabled: Boolean,
 )
 
 @HiltViewModel
@@ -66,7 +68,8 @@ class AppearanceLanguageViewModel @Inject constructor(
         appSettingsDataStore.homeBackgroundImagePath,
         appSettingsDataStore.homeBackgroundBlurEnabled,
         appSettingsDataStore.homeSmartTipsDismissed,
-    ) { presetId, imagePath, blurEnabled, smartTipsDismissed ->
+        appSettingsDataStore.seasonalThemesEnabled,
+    ) { presetId, imagePath, blurEnabled, smartTipsDismissed, seasonalEnabled ->
         val rawPreset = HomeBackgroundPreset.fromId(presetId)
         val resolvedPreset = if (rawPreset == HomeBackgroundPreset.CUSTOM && imagePath.isNullOrBlank()) {
             HomeBackgroundPreset.WARM_SILK
@@ -78,6 +81,7 @@ class AppearanceLanguageViewModel @Inject constructor(
             customBackgroundPath = imagePath,
             backgroundBlurEnabled = blurEnabled,
             isSmartTipsDismissed = smartTipsDismissed,
+            seasonalThemesEnabled = seasonalEnabled,
         )
     }
 
@@ -90,6 +94,7 @@ class AppearanceLanguageViewModel @Inject constructor(
             customBackgroundPath = home.customBackgroundPath,
             backgroundBlurEnabled = home.backgroundBlurEnabled,
             isSmartTipsDismissed = home.isSmartTipsDismissed,
+            seasonalThemesEnabled = home.seasonalThemesEnabled,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -146,6 +151,12 @@ class AppearanceLanguageViewModel @Inject constructor(
     fun setSmartInsightsEnabled(enabled: Boolean) {
         viewModelScope.launch {
             appSettingsDataStore.setHomeSmartTipsDismissed(!enabled)
+        }
+    }
+
+    fun setSeasonalThemesEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            appSettingsDataStore.setSeasonalThemesEnabled(enabled)
         }
     }
 
