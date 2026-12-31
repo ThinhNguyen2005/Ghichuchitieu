@@ -3,7 +3,7 @@
 Metadata here is fictional; hash checks read actual fixture bytes, not Android signatures.
 No interface accepts real artifact files, accounts, or a release target.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from hashlib import sha256
 from pathlib import Path
 import json
@@ -73,6 +73,17 @@ class Candidate:
     synthetic_only: bool = True
 
 
+def verify_fixtures(fixtures: tuple[Artifact | Mapping, ...]) -> None:
+    for fixture in fixtures:
+        try:
+            if not fixture.path.is_file() or fixture.path.stat().st_size == 0:
+                raise GateError(f'{fixture.kind} fixture missing or empty')
+            if digest(fixture.path) != fixture.checksum:
+                raise GateError(f'{fixture.kind} fixture checksum mismatch')
+        except OSError as error:
+            raise GateError(f'{fixture.kind} fixture unreadable') from error
+
+
 def validate(candidate: Candidate, highest_used_code: int) -> int:
     if not candidate.synthetic_only:
         raise GateError('only synthetic metadata is supported')
@@ -89,7 +100,8 @@ def validate(candidate: Candidate, highest_used_code: int) -> int:
         raise GateError('artifact matrix incomplete or duplicated')
     if sorted(m.kind for m in candidate.mappings) != sorted(MAPPINGS):
         raise GateError('mapping set incomplete or duplicated')
-    paths = [a.path for a in candidate.artifacts] + [m.path for m in candidate.mappings]
+    fixtures = (*candidate.artifacts, *candidate.mappings)
+    paths = [fixture.path for fixture in fixtures]
     if len(set(paths)) != len(paths):
         raise GateError('fixture path reused')
     expected_name = candidate.tag[1:]
@@ -100,15 +112,12 @@ def validate(candidate: Candidate, highest_used_code: int) -> int:
             raise GateError('artifact package/version mismatch')
         if not artifact.simulated_signature_valid or artifact.simulated_cert_role != cert_role:
             raise GateError('simulated signer mismatch')
-        if not artifact.path.is_file() or artifact.path.stat().st_size == 0:
-            raise GateError('artifact missing')
-        if artifact.commit != candidate.commit or digest(artifact.path) != artifact.checksum:
-            raise GateError('artifact provenance/checksum mismatch')
+        if artifact.commit != candidate.commit:
+            raise GateError('artifact provenance mismatch')
     for mapping in candidate.mappings:
         if not mapping.private or mapping.commit != candidate.commit:
             raise GateError('mapping privacy/provenance mismatch')
-        if not mapping.path.is_file() or mapping.path.stat().st_size == 0 or digest(mapping.path) != mapping.checksum:
-            raise GateError('mapping missing/checksum mismatch')
+    verify_fixtures(fixtures)
     return code
 
 
@@ -119,6 +128,7 @@ class Promotion:
     state: str = 'ready'
     candidate_commit: str | None = None
     candidate_code: int | None = None
+    _approved_fixtures: tuple[Artifact | Mapping, ...] = field(default=(), init=False, repr=False)
 
     def start(self, candidate: Candidate, *, approved: bool) -> None:
         if self.state not in {'ready', 'halted'} or not approved:
@@ -127,6 +137,7 @@ class Promotion:
         self.highest_used_code = code
         self.candidate_commit = candidate.commit
         self.candidate_code = code
+        self._approved_fixtures = (*candidate.artifacts, *candidate.mappings)
         self.state = 'internal'
 
     def advance(self, target: str, *, commit: str, approved: bool, healthy: bool) -> None:
@@ -134,8 +145,13 @@ class Promotion:
             self.halt()
             raise GateError('signal requires halt')
         next_state = {'internal': 'closed', 'closed': 'staged', 'staged': 'complete'}.get(self.state)
-        if not approved or commit != self.candidate_commit or target != next_state:
+        if not approved or commit != self.candidate_commit or target != next_state or not self._approved_fixtures:
             raise GateError('promotion approval/order/provenance mismatch')
+        try:
+            verify_fixtures(self._approved_fixtures)
+        except GateError:
+            self.halt()
+            raise
         self.state = target
 
     def halt(self) -> None:

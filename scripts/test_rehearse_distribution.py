@@ -3,6 +3,7 @@ from dataclasses import replace
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from rehearse_distribution import GateError, Promotion, make_fixture, validate, version_code
 
@@ -76,6 +77,37 @@ class RehearsalTest(unittest.TestCase):
         p.advance('staged', commit=self.candidate.commit, approved=True, healthy=True)
         p.advance('complete', commit=self.candidate.commit, approved=True, healthy=True)
         self.assertEqual(p.state, 'complete')
+
+    def test_promotion_halts_on_changed_artifact_or_missing_mapping(self):
+        stages = ('closed', 'staged', 'complete')
+        for index, target in enumerate(stages):
+            for missing_mapping in (False, True):
+                with self.subTest(target=target, missing_mapping=missing_mapping):
+                    candidate = make_fixture(self.root)
+                    p = Promotion(1_002_002)
+                    p.start(candidate, approved=True)
+                    for stage in stages[:index]:
+                        p.advance(stage, commit=candidate.commit, approved=True, healthy=True)
+                    if missing_mapping:
+                        candidate.mappings[0].path.unlink()
+                    else:
+                        candidate.artifacts[0].path.write_bytes(b'changed')
+                    with self.assertRaises(GateError):
+                        p.advance(target, commit=candidate.commit, approved=True, healthy=True)
+                    self.assertEqual(p.state, 'halted')
+                    self.assertEqual(p.highest_used_code, 1_002_003)
+                    hotfix = make_fixture(self.root, 'v1.2.4', 'b' * 40)
+                    p.start(hotfix, approved=True)
+                    p.advance('closed', commit=hotfix.commit, approved=True, healthy=True)
+                    self.assertEqual(p.highest_used_code, 1_002_004)
+
+    def test_promotion_halts_on_unreadable_fixture(self):
+        p = Promotion(1_002_002)
+        p.start(self.candidate, approved=True)
+        with patch.object(Path, 'read_bytes', side_effect=PermissionError), self.assertRaises(GateError):
+            p.advance('closed', commit=self.candidate.commit, approved=True, healthy=True)
+        self.assertEqual(p.state, 'halted')
+        self.assertEqual(p.highest_used_code, 1_002_003)
 
     def test_halt_and_safe_hotfix(self):
         p = Promotion(1_002_002)
