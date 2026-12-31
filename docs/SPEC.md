@@ -22,7 +22,7 @@
 | Theme | Dynamic Color (Android 12+) + fallback palette |
 
 ### Nguyên tắc bất di bất dịch
-1. **Local-first**: 0 byte dữ liệu rời khỏi máy. Không gọi network. Không analytics.
+1. **Local-first**: thao tác tài chính cá nhân lưu vào Room và dùng được không cần đăng nhập. Bản hiện tại không phải offline-only: ngoài kết nối đăng nhập, các tính năng tùy chọn như ví chung, Gemini cloud và chia sẻ backup có thể đưa dữ liệu ra ngoài thiết bị. Xem [mô hình đe dọa và phạm vi kiểm chứng](SECURITY_THREAT_MODEL.md).
 2. **Bảo mật từ pixel đầu tiên**: Từng quyết định kiến trúc phải xem xét ở góc privacy.
 3. **Test-driven mindset**: Mỗi UseCase có test trước khi viết UI.
 4. **Compose-first**: Không dùng View XML, không dùng Fragment (trừ khi buộc phải).

@@ -11,6 +11,8 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -138,7 +140,7 @@ class TransactionFormStepFlowTest {
         composeTestRule.onNodeWithText(stepCategoryTitle).assertExists()
         composeTestRule.onNodeWithContentDescription(foodLabel).assertIsSelected().performClick()
         composeTestRule.onNodeWithText(stepDetailsTitle).assertExists()
-        composeTestRule.onNodeWithText("5").assertExists()
+        composeTestRule.onNode(hasText("5") and !hasClickAction()).assertExists()
     }
 
     @Test
