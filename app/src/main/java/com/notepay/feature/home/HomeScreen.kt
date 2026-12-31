@@ -48,15 +48,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -110,7 +113,7 @@ private object HomeListKeys {
 
 private const val HomeDayKeyPrefix = "home_day_"
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalComposeUiApi::class)
 @Composable
 fun HomeScreen(
     onSeeAll: () -> Unit,
@@ -168,6 +171,17 @@ fun HomeScreen(
         state.wallets.isEmpty() -> HomeContentState.EMPTY_WALLETS
         else -> HomeContentState.CONTENT
     }
+    // Benchmark readiness must reflect the real Home hero and seeded data, not localized text,
+    // a timer or a separate synthetic screen. Constant false on normal builds.
+    val benchmarkFixtureReady = BuildConfig.BUILD_TYPE == "benchmark" &&
+        contentState == HomeContentState.CONTENT &&
+        primaryWalletName == "Benchmark Wallet" &&
+        state.recentTransactions.any { it.note == "Benchmark latest" }
+    val benchmarkHeroModifier = if (benchmarkFixtureReady) {
+        Modifier.semantics { testTagsAsResourceId = true }.testTag("notepay_benchmark_home_ready")
+    } else {
+        Modifier
+    }
     val openAccountSheet: (() -> Unit)? = if (authUiState.user != null) {
         { showAccountDetails = true }
     } else {
@@ -187,9 +201,9 @@ fun HomeScreen(
             label = "homeContentState",
             modifier = Modifier.fillMaxSize(),
         ) { targetState ->
-            if (BuildConfig.BUILD_TYPE == "benchmark" && targetState != HomeContentState.LOADING) {
-                // The actual content branch has been composed; report the next draw, not a timer.
-                ReportDrawnWhen { !state.isLoading }
+            if (BuildConfig.BUILD_TYPE == "benchmark" && targetState == HomeContentState.CONTENT) {
+                // Report the next actual content draw only for the expected fixture.
+                ReportDrawnWhen { benchmarkFixtureReady }
             }
             when (targetState) {
                 HomeContentState.LOADING -> {
@@ -247,6 +261,7 @@ fun HomeScreen(
                                         onToggleBalanceHidden = viewModel::toggleBalanceHidden,
                                         onStreakClick = { showStreakSheet = true },
                                         topInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding(),
+                                        modifier = benchmarkHeroModifier,
                                         onAvatarClick = openAccountSheet,
                                     )
                                 }
@@ -357,7 +372,7 @@ fun HomeScreen(
                                         onToggleBalanceHidden = viewModel::toggleBalanceHidden,
                                         onStreakClick = { showStreakSheet = true },
                                         topInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding(),
-                                        modifier = Modifier.padding(top = 12.dp),
+                                        modifier = benchmarkHeroModifier.padding(top = 12.dp),
                                         onAvatarClick = openAccountSheet,
                                     )
                                 }

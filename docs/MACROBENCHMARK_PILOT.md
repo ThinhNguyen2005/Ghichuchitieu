@@ -16,7 +16,7 @@ Mã gốc: main `1f714d12d605c7f0775c38ffe4938391720900a1` (CI code baseline); m
 
 | Test | Setup không tính giờ | Vùng đo / điều kiện kết thúc | Chỉ số |
 | --- | --- | --- | --- |
-| coldStartup/warmStartup | Seed một lần, force-stop lab package, Macrobenchmark quản lý startup mode, Home press ngoài vùng đo | Mở MainActivity, thấy balance thật của ví fixture; Home reportFullyDrawn chỉ ở benchmark khi nhánh nội dung thật được compose/draw. Không chờ timer hay mạng | StartupTimingMetric TTID/TTFD |
+| coldStartup/warmStartup | Seed một lần, force-stop lab package, Macrobenchmark quản lý startup mode, Home press ngoài vùng đo | Mở MainActivity, chờ resource tag trên Hero thật chỉ xuất hiện khi Home đã có đúng ví và giao dịch mới nhất của fixture; Home reportFullyDrawn dùng điều kiện đó và draw thực, không phụ thuộc ngôn ngữ. Không chờ timer hay mạng | StartupTimingMetric TTID/TTFD |
 | scrollHome | Đưa về Home thật, xác nhận ví fixture | Vuốt tới Recent transactions, vuốt lên/xuống có kiểm endpoint | FrameTimingMetric, MemoryUsageMetric Max |
 | openTransactionDetails | Home → cuộn tới Benchmark latest | Bấm giao dịch thật, thấy Transaction details + note kỳ vọng | Frame và memory |
 | openBillSplit | Home → cuộn tới Bill split | Bấm mục thật, thấy Benchmark debtor từ DB | Frame và memory |
@@ -60,7 +60,7 @@ AndroidX xuất JSON và Perfetto trace; tìm dưới `macrobenchmark/build/outp
 
 ## 4. Trạng thái nghiệm thu
 
-- Code mới, fixture và kiểm tra artifact cần CI compile APK, manifest và signer thật trên đúng SHA. Runtime smoke, UI/TTFD, actual allocation, trace/physical sample **chưa chạy** cho đến khi có evidence. Không báo số 0 cho thiếu metric.
+- Full compile/manifest/signing pass trên 3223f76 và trên head f05e3cf. [Smoke API34 run 52905514250](https://github.com/ThinhNguyen2005/Ghichuchitieu/actions/runs/52905514250/job/163790246965) thực thi 2 test, một fail: fixture test DUMP denial/shell seed hoàn tất, coldStartup không tìm thấy text label; không có TTID/TTFD/trace validation. Nhãn đã được gỡ. Thay selector bằng resource tag gắn Hero thật, có điều kiện dữ liệu fixture, và chỉ log các cờ UI đã biết khi timeout; không tự tăng timeout. Cần CI compile/smoke mới được duyệt trước khi gọi startup path pass. Actual allocation, trace/physical sample vẫn chưa chạy. Không báo số 0 cho thiếu metric.
 - Sau compile mới quyết định smoke emulator. Smoke xác minh khả năng chạy harness và fixture, không có giá trị kết luận về hiệu năng.
 - Để đóng #91 cần baseline và candidate đủ ba vòng, hai flavor, ba dataset và thiết bị thực theo #125, raw trace/metric hợp lệ, xác nhận hồi quy và giới hạn các phép so. Không phát hành APK pilot, không production credentials, không tự gộp.
 - Rollback: bỏ cờ `notepay.benchmark`; bình thường build/test/release không tạo module/type fixture. Có thể revert riêng pilot. Chỉ gỡ các package **benchmark** trên thiết bị lab nếu đã xác minh đúng tên; không đụng app thường.

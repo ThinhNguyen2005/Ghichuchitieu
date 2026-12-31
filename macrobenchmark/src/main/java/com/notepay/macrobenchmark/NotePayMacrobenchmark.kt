@@ -48,7 +48,7 @@ class NotePayMacrobenchmark {
     private val iterations = (args.getString("notepay.iterations") ?: "30").toInt().also {
         require(it in 1..60)
     }
-    private val readySelector = By.text("Benchmark Wallet balance")
+    private val readySelector = By.res("notepay_benchmark_home_ready")
 
     @Test
     fun fixtureEntryRejectsOrdinaryCaller() {
@@ -82,7 +82,7 @@ class NotePayMacrobenchmark {
             setupBlock = { pressHome() },
         ) {
             launchHome()
-            awaitObject(readySelector)
+            awaitHomeReady()
         }
     }
 
@@ -201,7 +201,7 @@ class NotePayMacrobenchmark {
         // Frame journey setup occurs outside the measured block.
         device.executeShellCommand("am force-stop $targetPackage")
         launchHome()
-        awaitObject(readySelector)
+        awaitHomeReady()
     }
 
     private fun MacrobenchmarkScope.launchHome() {
@@ -211,6 +211,19 @@ class NotePayMacrobenchmark {
                 .setComponent(ComponentName(targetPackage, "com.notepay.MainActivity"))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK),
         )
+    }
+
+    private fun awaitHomeReady() {
+        check(device.wait(Until.hasObject(readySelector), 15_000L)) {
+            // Only known synthetic/UI markers, never a raw hierarchy or account details.
+            val wallet = device.hasObject(By.textContains("Benchmark Wallet"))
+            val englishHome = device.hasObject(By.text("Home"))
+            val vietnameseHome = device.hasObject(By.text("Trang chủ"))
+            val signIn = device.hasObject(By.textContains("Sign in")) ||
+                device.hasObject(By.textContains("Đăng nhập"))
+            "Home fixture readiness missing: targetForeground=${device.currentPackageName == targetPackage}, " +
+                "walletVisible=$wallet, englishHome=$englishHome, vietnameseHome=$vietnameseHome, signIn=$signIn"
+        }
     }
 
     private fun awaitObject(selector: BySelector): UiObject2 =
