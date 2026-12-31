@@ -141,14 +141,13 @@ class StatsViewModel internal constructor(
     }.distinctUntilChanged()
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    private val observedTransactions: Flow<List<Transaction>> = combine(
-        _periodSelection.map { it.period }.distinctUntilChanged(),
-        refreshTrigger.map { today }.distinctUntilChanged(),
-    ) { period, anchorToday ->
-        computeStatsQueryRange(period, anchorToday, zone)
-    }.distinctUntilChanged().flatMapLatest { range ->
-        if (range == null) transactionRepo.observeAll() else transactionRepo.observeByRange(range.first, range.second)
-    }
+    private val observedTransactions: Flow<StatsQuerySnapshot> = filterState
+        .map { computeStatsQueryRange(it.period, it.today, zone) }
+        .distinctUntilChanged()
+        .flatMapLatest { range ->
+            val rows = if (range == null) transactionRepo.observeAll() else transactionRepo.observeByRange(range.first, range.second)
+            rows.map { StatsQuerySnapshot(range, it) }
+        }
 
     private val _localAdvisor = MutableStateFlow(LocalAdvisorUiState())
     private val longTermTrendAnalyzer = LongTermTrendAnalyzer()
@@ -192,9 +191,16 @@ class StatsViewModel internal constructor(
         subscriptionRepo.observeAll(),
         advisorFeedbackStore.feedbacks,
         filterState,
-    ) { allTransactions, wallets, subscriptions, feedbacks, filters ->
+    ) { querySnapshot, wallets, subscriptions, feedbacks, filters ->
         val period = filters.period
         val currentToday = filters.today
+        // A period and its query result must belong to the same range. Until a
+        // wider query emits, never report old partial totals under the new label.
+        if (querySnapshot.range != computeStatsQueryRange(period, currentToday, zone)) {
+            latestAdvisorRequest = null
+            return@combine StatsUiState(currentPeriod = period, trendWindow = filters.trendWindow)
+        }
+        val allTransactions = querySnapshot.transactions
         val activeWallet = wallets.find { it.isActive } ?: wallets.firstOrNull()
         val resolvedWalletId: Long? = activeWallet?.id
         val walletCurrencyById = wallets.associate { it.id to it.currencyCode }
@@ -639,6 +645,11 @@ private data class FilterState(
     val trendWindow: TrendWindow,
     val vndRates: Map<String, BigDecimal>?,
     val today: LocalDate,
+)
+
+private data class StatsQuerySnapshot(
+    val range: Pair<Long, Long>?,
+    val transactions: List<Transaction>,
 )
 
 private data class AdvisorRequest(
