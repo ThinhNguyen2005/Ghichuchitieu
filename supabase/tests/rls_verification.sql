@@ -121,23 +121,26 @@ BEGIN
 
     BEGIN
         PERFORM * FROM public.join_shared_wallet('EXP001', 'Be');
-        RAISE EXCEPTION 'Expired invite should have failed';
+        RAISE EXCEPTION 'Expired invite should have failed' USING ERRCODE = 'P0002';
     EXCEPTION
-        WHEN raise_exception THEN NULL;
+        WHEN raise_exception THEN
+            IF SQLERRM <> 'INVITE_EXPIRED' THEN RAISE; END IF;
     END;
 
     BEGIN
         PERFORM * FROM public.join_shared_wallet('REV001', 'Be');
-        RAISE EXCEPTION 'Revoked invite should have failed';
+        RAISE EXCEPTION 'Revoked invite should have failed' USING ERRCODE = 'P0002';
     EXCEPTION
-        WHEN raise_exception THEN NULL;
+        WHEN raise_exception THEN
+            IF SQLERRM <> 'INVITE_REVOKED' THEN RAISE; END IF;
     END;
 
     BEGIN
         PERFORM * FROM public.join_shared_wallet('EDIT01', 'Be');
-        RAISE EXCEPTION 'Exhausted max_uses=1 invite should have failed';
+        RAISE EXCEPTION 'Exhausted max_uses=1 invite should have failed' USING ERRCODE = 'P0002';
     EXCEPTION
-        WHEN raise_exception THEN NULL;
+        WHEN raise_exception THEN
+            IF SQLERRM <> 'INVITE_MAX_USES_REACHED' THEN RAISE; END IF;
     END;
 
     SELECT j.role INTO v_joined_role FROM public.join_shared_wallet('VIEW01', 'Be') j;
