@@ -1751,4 +1751,10 @@ Bạn có muốn thêm vào danh sách hóa đơn định kỳ để NotePay t�
     <string name="vietqr_card_memo_label">Nội dung: %1$s</string>
     <string name="ai_open_browser_unavailable">Không tìm thấy trình duyệt để mở liên kết này</string>
     <string name="category_color_option_cd">Chọn màu %1$s</string>
+    <string name="storage_checking">Đang kiểm tra dữ liệu…</string>
+    <string name="storage_unavailable_title">Chưa thể mở dữ liệu</string>
+    <string name="storage_unavailable_message">NotePay chưa thể mở dữ liệu an toàn. Dữ liệu chưa bị đặt lại. Không gỡ ứng dụng hoặc xóa dữ liệu. Liên hệ hỗ trợ nếu thử lại vẫn thất bại.</string>
+    <string name="storage_retry">Thử lại</string>
+    <string name="storage_widget_open">Mở NotePay để kiểm tra</string>
+    <string name="storage_capture_paused">Chưa thể mở dữ liệu. Giao dịch tự động chưa được ghi. Mở NotePay để kiểm tra.</string>
 </resources>

@@ -12,21 +12,35 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
 import com.notepay.core.designsystem.adaptive.ProvideWindowLayout
 import com.notepay.core.designsystem.component.effect.LocalAppAtmosphericBackground
 import com.notepay.core.designsystem.theme.NotePayTheme
+import com.notepay.core.navigation.DatabaseRecoveryScreen
 import com.notepay.core.navigation.MainViewModel
 import com.notepay.core.navigation.NotePayNavHost
 import com.notepay.core.navigation.Route
 import com.notepay.core.navigation.rememberNotePayReducedMotion
 import com.notepay.core.platform.widget.WidgetConstants
+import com.notepay.data.local.DatabaseReadiness
 import dagger.hilt.android.AndroidEntryPoint
+import javax.inject.Inject
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
 
+    @Inject lateinit var databaseReadiness: DatabaseReadiness
+
+    private enum class Startup { CHECKING, READY, BLOCKED }
+    private var startup by mutableStateOf(Startup.CHECKING)
+    private var pendingLaunchIntent = false
+    private var databaseCheck: Job? = null
     private val viewModel: MainViewModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -36,16 +50,24 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             setRecentsScreenshotEnabled(false)
         }
-        if (savedInstanceState == null) {
-            viewModel.handleIncomingIntent(intent)
-            intent?.removeExtra(WidgetConstants.EXTRA_NAVIGATE_TO)
-        }
-
+        pendingLaunchIntent = savedInstanceState?.getBoolean(PENDING_LAUNCH_INTENT)
+            ?: true
+        checkDatabase()
         splashScreen.setKeepOnScreenCondition {
-            viewModel.startDestination.value == null || viewModel.initialAppearance.value == null
+            startup == Startup.READY &&
+                (viewModel.startDestination.value == null || viewModel.initialAppearance.value == null)
         }
 
         setContent {
+            if (startup != Startup.READY) {
+                NotePayTheme {
+                    DatabaseRecoveryScreen(
+                        checking = startup == Startup.CHECKING,
+                        onRetry = { checkDatabase(retry = true) },
+                    )
+                }
+                return@setContent
+            }
             val appearance by viewModel.initialAppearance.collectAsStateWithLifecycle()
             val glassEnabled by viewModel.liquidGlassEnabled.collectAsStateWithLifecycle()
             val hapticEnabled by viewModel.hapticFeedbackEnabled.collectAsStateWithLifecycle()
@@ -97,6 +119,10 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
+            } else {
+                NotePayTheme {
+                    DatabaseRecoveryScreen(checking = true, onRetry = {})
+                }
             }
         }
     }
@@ -104,7 +130,36 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        pendingLaunchIntent = true
+        if (startup == Startup.READY) handlePendingIntent()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean(PENDING_LAUNCH_INTENT, pendingLaunchIntent)
+        super.onSaveInstanceState(outState)
+    }
+
+    private fun checkDatabase(retry: Boolean = false) {
+        if (databaseCheck?.isActive == true) return
+        startup = Startup.CHECKING
+        databaseCheck = lifecycleScope.launch {
+            if (databaseReadiness.ensureReady(retry)) {
+                startup = Startup.READY
+                handlePendingIntent()
+            } else {
+                startup = Startup.BLOCKED
+            }
+        }
+    }
+
+    private fun handlePendingIntent() {
+        if (!pendingLaunchIntent) return
         viewModel.handleIncomingIntent(intent)
-        intent.removeExtra(WidgetConstants.EXTRA_NAVIGATE_TO)
+        intent?.removeExtra(WidgetConstants.EXTRA_NAVIGATE_TO)
+        pendingLaunchIntent = false
+    }
+
+    private companion object {
+        const val PENDING_LAUNCH_INTENT = "storage_pending_launch_intent"
     }
 }

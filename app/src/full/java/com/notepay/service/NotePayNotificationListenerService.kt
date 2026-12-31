@@ -6,6 +6,9 @@ import android.service.notification.StatusBarNotification
 import android.content.Context
 import com.notepay.BuildConfig
 import com.notepay.R
+import com.notepay.data.local.DatabaseReadiness
+import com.notepay.core.platform.notification.NotificationHelper
+import java.util.concurrent.atomic.AtomicBoolean
 import com.notepay.data.datastore.AutoCaptureSettingsStore
 import com.notepay.data.datastore.KnownBankApps
 import com.notepay.data.datastore.BudgetSettingsStore
@@ -51,6 +54,11 @@ import javax.inject.Inject
 
 @AndroidEntryPoint
 class NotePayNotificationListenerService : NotificationListenerService() {
+
+    @Inject
+    lateinit var databaseReadiness: DatabaseReadiness
+
+    private val storageFailureReported = AtomicBoolean(false)
 
     @Inject
     lateinit var addTransaction: AddTransactionUseCase
@@ -198,6 +206,17 @@ class NotePayNotificationListenerService : NotificationListenerService() {
             if (classification.decision == NotificationDecision.REJECTED) return@launch
 
             val parsedResult = classification.parsed ?: return@launch
+            if (!databaseReadiness.ensureReady()) {
+                if (storageFailureReported.compareAndSet(false, true) && NotificationHelper.hasNotificationPermission(this@NotePayNotificationListenerService)) {
+                    try {
+                        showErrorNotification(getString(R.string.storage_unavailable_title), getString(R.string.storage_capture_paused))
+                    } catch (_: SecurityException) {
+                        // Permission can be revoked during notification delivery.
+                    }
+                }
+                return@launch
+            }
+            storageFailureReported.set(false)
             if (!reserveNotificationKey(classification.dedupeKey.orEmpty())) return@launch
             val parsed = parsedResult.copy(sourcePackage = packageName)
 

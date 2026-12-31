@@ -8,6 +8,7 @@ import androidx.core.app.NotificationCompat
 import com.notepay.R
 import com.notepay.core.common.suspendRunCatching
 import com.notepay.core.platform.notification.NotificationHelper
+import com.notepay.data.local.DatabaseReadiness
 import com.notepay.data.datastore.NotificationCaptureStore
 import com.notepay.data.datastore.PendingBankNotification
 import com.notepay.domain.money.Money
@@ -22,6 +23,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.days
 import kotlin.time.Instant
@@ -29,6 +31,9 @@ import javax.inject.Inject
 
 @AndroidEntryPoint
 class NotificationActionReceiver : BroadcastReceiver() {
+
+    @Inject
+    lateinit var databaseReadiness: DatabaseReadiness
 
     @Inject
     lateinit var addTransaction: AddTransactionUseCase
@@ -74,6 +79,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
         pending: PendingBankNotification,
         approved: Boolean,
     ): Boolean? {
+        if (!databaseReadiness.ensureReady()) return null
         val operationId = pending.id
         if (addTransaction.isAutoCaptureSaved(operationId)) return true
         if (!approved) return false
@@ -136,6 +142,10 @@ class NotificationActionReceiver : BroadcastReceiver() {
                 val pendingResult = goAsync()
                 receiverScope.launch {
                     try {
+                        if (withTimeoutOrNull(STORAGE_PROBE_TIMEOUT_MILLIS) { databaseReadiness.ensureReady() } != true) {
+                            showStatus(context, notificationManager, notificationId, context.getString(R.string.storage_capture_paused))
+                            return@launch
+                        }
                         val result = try {
                             withTimeout(GO_ASYNC_TIMEOUT_MILLIS) {
                                 suspendRunCatching { addTransaction(transaction) }.getOrNull()
@@ -186,6 +196,10 @@ class NotificationActionReceiver : BroadcastReceiver() {
                 val pendingResult = goAsync()
                 receiverScope.launch {
                     try {
+                        if (withTimeoutOrNull(STORAGE_PROBE_TIMEOUT_MILLIS) { databaseReadiness.ensureReady() } != true) {
+                            showStatus(context, notificationManager, notificationId, context.getString(R.string.storage_capture_paused))
+                            return@launch
+                        }
                         val result = try {
                             withTimeout(GO_ASYNC_TIMEOUT_MILLIS) {
                                 suspendRunCatching { subscriptionRepository.upsert(subscription) }
@@ -234,6 +248,10 @@ class NotificationActionReceiver : BroadcastReceiver() {
         val pendingResult = goAsync()
         receiverScope.launch {
             try {
+                if (withTimeoutOrNull(STORAGE_PROBE_TIMEOUT_MILLIS) { databaseReadiness.ensureReady() } != true) {
+                    showStatus(context, notificationManager, notificationId, context.getString(R.string.storage_capture_paused))
+                    return@launch
+                }
                 val decisionResult = try {
                     withTimeout(GO_ASYNC_TIMEOUT_MILLIS) {
                         suspendRunCatching {
@@ -275,6 +293,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
     }
 
     private companion object {
+        const val STORAGE_PROBE_TIMEOUT_MILLIS = 1_000L
         const val GO_ASYNC_TIMEOUT_MILLIS = 8_000L
         const val STATUS_NOTIFICATION_ID = 900_001
         const val STATUS_NOTIFICATION_TIMEOUT_MILLIS = 5_000L

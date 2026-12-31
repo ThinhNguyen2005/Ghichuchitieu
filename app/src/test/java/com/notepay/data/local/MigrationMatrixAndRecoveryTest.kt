@@ -18,6 +18,7 @@ import com.notepay.data.local.entity.SubscriptionEntity
 import com.notepay.data.local.entity.SyncOutboxEntity
 import com.notepay.data.local.entity.TransactionEntity
 import com.notepay.data.local.entity.WalletEntity
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.Rule
@@ -228,6 +229,42 @@ class MigrationMatrixAndRecoveryTest {
                 } finally {
                     room.close()
                 }
+            }
+        } finally {
+            context.deleteDatabase(dbName)
+        }
+    }
+
+    @Test
+    fun databaseReadinessSharesFailedOpenAndRequiresExplicitRetry() = runTest {
+        val context = RuntimeEnvironment.getApplication()
+        val dbName = "migration_v10_readiness_retry.db"
+        val path = context.getDatabasePath(dbName).absolutePath
+        try {
+            helper.createDatabase(dbName, 10).use { db ->
+                seedV10DedupFixture(db)
+                db.execSQL("UPDATE transactions SET amount_cents = 23000 WHERE id = 20")
+            }
+            val original = readLegacySnapshot(path)
+            val room = openRoomDatabase(dbName)
+            try {
+                val readiness = DatabaseReadiness(room, kotlinx.coroutines.Dispatchers.IO)
+                val one = async { readiness.ensureReady() }
+                val two = async { readiness.ensureReady() }
+                assertThat(one.await()).isFalse()
+                assertThat(two.await()).isFalse()
+                assertThat(readLegacySnapshot(path)).isEqualTo(original)
+
+                // Explicitly restore the authoritative synthetic fixture only.
+                SQLiteDatabase.openDatabase(path, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
+                    db.execSQL("UPDATE transactions SET amount_cents = 22000 WHERE id = 20")
+                }
+                assertThat(readiness.ensureReady()).isFalse()
+                assertThat(readiness.ensureReady(retry = true)).isTrue()
+                assertThat(readiness.ensureReady()).isTrue()
+                assertV10DedupSnapshot(room)
+            } finally {
+                room.close()
             }
         } finally {
             context.deleteDatabase(dbName)

@@ -10,6 +10,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.TimeoutCancellationException
 
 class DailyPulseWidgetReceiver : AppWidgetProvider() {
 
@@ -30,6 +31,8 @@ class DailyPulseWidgetReceiver : AppWidgetProvider() {
                         appWidgetIds,
                     )
                 }
+            } catch (_: TimeoutCancellationException) {
+                StorageUnavailableWidget.publish(appContext, appWidgetManager, appWidgetIds)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {

@@ -68,6 +68,10 @@ object DailyPulseWidgetUpdater {
                 context.applicationContext,
                 WidgetEntryPoint::class.java,
             )
+            if (!entryPoint.databaseReadiness().ensureReady()) {
+                StorageUnavailableWidget.publish(context, appWidgetManager, ids)
+                return
+            }
             val zone = TimeZone.currentSystemDefault()
             val today = Clock.System.now().toLocalDateTime(zone).date
             val startMs = today.atStartOfDayIn(zone).toEpochMilliseconds()
@@ -99,7 +103,7 @@ object DailyPulseWidgetUpdater {
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            // Keep widget alive if DB or resource fetch fails.
+            StorageUnavailableWidget.publish(context, appWidgetManager, ids)
         }
     }
 

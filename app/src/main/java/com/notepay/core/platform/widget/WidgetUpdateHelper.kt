@@ -80,6 +80,10 @@ object WidgetUpdateHelper {
                 WidgetEntryPoint::class.java,
             )
 
+            if (!entryPoint.databaseReadiness().ensureReady()) {
+                StorageUnavailableWidget.publish(context, appWidgetManager, appWidgetIds)
+                return
+            }
             val today = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault())
             val activeWallet = entryPoint.walletRepository().observeActive().firstOrNull()
                 ?: entryPoint.walletRepository().observeAll().firstOrNull()?.firstOrNull()
@@ -124,7 +128,7 @@ object WidgetUpdateHelper {
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            // Keep widget alive if DB or resource fetch fails
+            StorageUnavailableWidget.publish(context, appWidgetManager, appWidgetIds)
         }
     }
 
