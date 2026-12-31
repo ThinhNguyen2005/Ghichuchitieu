@@ -1,0 +1,157 @@
+#!/usr/bin/env bash
+# The normal suite needs a viewport wide enough for the 411dp canvas. Repeat
+# the production BillSplit dialog against two real API 34 window configurations.
+set -euo pipefail
+flavor="${1:?Full or Play required}"
+case "$flavor" in Full|Play) ;; *) exit 2 ;; esac
+lower="${flavor,,}"
+task=":app:connected${flavor}DebugAndroidTest"
+result_dir="app/build/outputs/androidTest-results/connected/debug/flavors/$lower"
+diagnostics="ci-diagnostics/$lower"
+mkdir -p "$diagnostics"
+collected="$(mktemp -d)"
+control_report=""
+old_font="$(adb shell settings get system font_scale | tr -d '\r')"
+verify_fixture_log_input() {
+    # Check each synthetic record reached the stream, not merely that logcat returned no rows.
+    # Forward only through the pipe; never print or write a raw log file.
+    python3 -c '
+import collections, re, sys
+expected = {
+    ("NotePayDiagnostic", "BACKUP_EXPORT_FAILED"),
+    ("NotePayDiagnostic", "BACKUP_EXPORT_FAILED NOTEPAY_REDUCER_FIXTURE_SUFFIX"),
+    ("NotePayFixture", "BACKUP_EXPORT_FAILED"),
+}
+seen = collections.Counter()
+for line in sys.stdin:
+    match = re.fullmatch(r"I/(NotePayDiagnostic|NotePayFixture)\s*\(\s*\d+\): (.*)", line.rstrip("\r\n"))
+    if match and match.groups() in expected:
+        seen[match.groups()] += 1
+    sys.stdout.write(line)
+if seen != collections.Counter({item: 1 for item in expected}):
+    raise SystemExit("Synthetic log records missing or duplicated")
+'
+}
+reduce_logcat() {
+    local output="$1"
+    shift
+    local check_input=false
+    if [[ "${1:-}" == "--verify-fixture" ]]; then
+        check_input=true
+        shift
+    fi
+    if ! adb logcat -d -v brief "$@" | {
+        if [[ "$check_input" == true ]]; then verify_fixture_log_input; else cat; fi
+    } | python3 scripts/notepay_ci_diagnostics.py "$output"; then
+        rm -f -- "$output"
+        return 1
+    fi
+}
+cleanup() {
+    local code=$?
+    trap - EXIT
+    # These are disposable CI emulators. Reset the shell display overrides and
+    # restore the original font setting even when configuration or tests fail.
+    adb shell wm size reset || true
+    adb shell wm density reset || true
+    if [[ "$old_font" == "null" || -z "$old_font" ]]; then
+        adb shell settings delete system font_scale || true
+    else
+        adb shell settings put system font_scale "$old_font" || true
+    fi
+    rm -rf "$result_dir"
+    mkdir -p "$result_dir"
+    if ! cp -a "$collected/." "$result_dir/"; then code=1; fi
+    rm -rf "$collected"
+    if [[ -n "$control_report" ]]; then rm -f -- "$control_report" || code=1; fi
+    if (( code != 0 )); then
+        reduce_logcat "$diagnostics/diagnostic-events.json" || true
+        adb exec-out screencap -p > "$diagnostics/failure-screen.png" || true
+    fi
+    exit "$code"
+}
+trap cleanup EXIT
+configure() {
+    adb shell wm density 320
+    adb shell wm size "$1"
+    adb shell settings put system font_scale "$2"
+    adb shell wm size
+    adb shell wm density
+    adb shell settings get system font_scale
+    # The instrumentation test observes and asserts the actual Configuration after launch.
+    sleep 3
+}
+execute_suite() {
+    local profile="$1"
+    shift
+    rm -rf "$result_dir"
+    local code=0
+    ./gradlew "$task" --stacktrace "$@" || code=$?
+    mkdir -p "$collected/$profile"
+    if [[ -d "$result_dir" ]]; then cp -a "$result_dir/." "$collected/$profile/"; fi
+    if (( code != 0 )); then exit "$code"; fi
+    if ! find "$collected/$profile" -name '*.xml' -print -quit | grep -q .; then
+        echo "Missing JUnit results for $profile"
+        exit 1
+    fi
+    # Verify the independent suite before combining JUnit files. A targeted
+    # success must never mask a missing/skipped baseline.
+    python3 - "$collected/$profile" "$profile" <<'PYTHON'
+import pathlib, sys, xml.etree.ElementTree as ET
+cases = [
+    case for path in pathlib.Path(sys.argv[1]).rglob("*.xml")
+    for case in ET.parse(path).getroot().iter("testcase")
+]
+expected = "productionDialog_keepsMoneyStatusAndSaveReachableAtActualViewport"
+names = [(case.get("classname", ""), case.get("name", "")) for case in cases]
+assert cases, "No executed tests"
+assert not any(case.find(tag) is not None for case in cases for tag in ("failure", "error", "skipped")), names
+if sys.argv[2] == "standard":
+    assert len(cases) >= 51, f"Expected prior 50 baseline tests plus #139 save/retry regression, got {len(cases)}"
+    matrix = {name for cls, name in names if cls.endswith(".AdaptiveLargeFontMatrixTest")}
+    assert len(matrix) == 7, f"Missing adaptive matrix methods: {matrix}"
+    assert any(cls.endswith(".BillSplitFlowUiTest") and name == expected for cls, name in names), names
+    assert any(cls.endswith(".BillSplitFlowUiTest") and name == "intentionallyEllipsizedText_isRejectedByLayoutAssertion" for cls, name in names), names
+    assert any(cls.endswith(".BillSplitFlowUiTest") and name == "saveFailureKeepsEnteredAmountsAndAllowsRetry" for cls, name in names), names
+else:
+    assert len(cases) == 1 and names[0][1] == expected and names[0][0].endswith(".BillSplitFlowUiTest"), names
+print("Executed and passed:", len(cases), sys.argv[2])
+PYTHON
+}
+verify_reducer_control() {
+    # Synthetic log entries only; the same reducer is used by failure cleanup.
+    # Nothing except the reduced counts is ever written, and the control is removed.
+    control_report="$(mktemp)"
+    adb logcat -c
+    adb shell log -p i -t NotePayDiagnostic BACKUP_EXPORT_FAILED
+    adb shell log -p i -t NotePayDiagnostic BACKUP_EXPORT_FAILED NOTEPAY_REDUCER_FIXTURE_SUFFIX
+    adb shell log -p i -t NotePayFixture BACKUP_EXPORT_FAILED
+    reduce_logcat "$control_report" --verify-fixture NotePayDiagnostic:I NotePayFixture:I '*:S'
+    python3 - "$control_report" <<'PYTHON'
+import json, pathlib, sys
+raw = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
+payload = json.loads(raw)
+assert set(payload) == {"event_counts", "omitted_lines"}, "Unexpected reducer fields"
+assert payload["event_counts"] == {"BACKUP_EXPORT_FAILED": 1}, "Expected exactly one recognized code"
+assert type(payload["omitted_lines"]) is int and payload["omitted_lines"] >= 2, "Negative controls not omitted"
+assert "NOTEPAY_REDUCER_FIXTURE_SUFFIX" not in raw and "NotePayFixture" not in raw, "Raw synthetic marker retained"
+print("PASS: actual emulator logcat recognized exactly one approved code, omitted both negative controls")
+PYTHON
+    rm -f -- "$control_report"
+    control_report=""
+    adb logcat -c
+}
+verify_reducer_control
+configure 864x1728 1.0
+execute_suite standard
+target='com.notepay.feature.billsplit.BillSplitFlowUiTest#productionDialog_keepsMoneyStatusAndSaveReachableAtActualViewport'
+for width in 320 840; do
+    height=640
+    if [[ "$width" == "840" ]]; then height=1180; fi
+    configure "$((width * 2))x$((height * 2))" 2.0
+    execute_suite "viewport-$width" \
+        "-Pandroid.testInstrumentationRunnerArguments.class=$target" \
+        "-Pandroid.testInstrumentationRunnerArguments.expectedWidthDp=$width" \
+        "-Pandroid.testInstrumentationRunnerArguments.expectedFontScale=2.0"
+done
+rm -rf "$result_dir"

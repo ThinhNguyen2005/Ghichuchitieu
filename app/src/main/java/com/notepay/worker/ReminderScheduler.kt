@@ -5,6 +5,7 @@ import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import com.notepay.core.common.AppLogger
+import com.notepay.core.common.DiagnosticEvent
 import java.util.Calendar
 import java.util.concurrent.TimeUnit
 
@@ -45,7 +46,7 @@ object ReminderScheduler {
                 workRequest
             )
         } catch (_: Exception) {
-            AppLogger.w("ReminderScheduler", "Failed to schedule daily reminder")
+            AppLogger.record(DiagnosticEvent.REMINDER_DAILY_SCHEDULE_FAILED)
         }
     }
 
@@ -56,7 +57,7 @@ object ReminderScheduler {
         try {
             WorkManager.getInstance(context).cancelUniqueWork(DailyReminderWorker.WORK_NAME)
         } catch (_: Exception) {
-            AppLogger.w("ReminderScheduler", "Failed to cancel daily reminder")
+            AppLogger.record(DiagnosticEvent.REMINDER_DAILY_CANCEL_FAILED)
         }
     }
 
@@ -93,7 +94,7 @@ object ReminderScheduler {
                 workRequest,
             )
         } catch (_: Exception) {
-            AppLogger.w("ReminderScheduler", "Failed to schedule weekly digest")
+            AppLogger.record(DiagnosticEvent.REMINDER_WEEKLY_SCHEDULE_FAILED)
         }
     }
 
@@ -104,7 +105,7 @@ object ReminderScheduler {
         try {
             WorkManager.getInstance(context).cancelUniqueWork(WeeklyDigestWorker.WORK_NAME)
         } catch (_: Exception) {
-            AppLogger.w("ReminderScheduler", "Failed to cancel weekly digest")
+            AppLogger.record(DiagnosticEvent.REMINDER_WEEKLY_CANCEL_FAILED)
         }
     }
 }

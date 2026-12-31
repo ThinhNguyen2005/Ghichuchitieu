@@ -1,5 +1,6 @@
 package com.notepay.core.designsystem.theme
 
+import androidx.compose.material3.Typography
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.text.TextStyle
@@ -19,12 +20,108 @@ val InterFontFamily = FontFamily(
 )
 
 /**
- * Lớp kiểu chữ ngữ nghĩa của v4 "Sand & Ink" (DESIGN.md §3).
- *
- * Tích hợp toàn bộ thang chữ NotePay vào AppTheme.typography để các component
- * không phải trộn lẫn giữa MaterialTheme và AppTheme.
- * Số tiền luôn dùng Inter + `tnum`, không dùng font serif.
- * Toàn bộ kiểu chữ đều tuân thủ kích thước tối thiểu >= 12sp.
+ * Single source of truth for Material 3 [Typography] (consolidated from legacy `Type.kt`).
+ * Display/headline styles use Fraunces; titles, body, labels, and tabular amounts use Inter.
+ * Every style honors the 12sp minimum for WCAG readability.
+ */
+internal val NotePayTypography = Typography(
+    displayLarge = TextStyle(
+        fontFamily = FrauncesFontFamily,
+        fontSize = 32.sp,
+        fontWeight = FontWeight.SemiBold,
+        lineHeight = 38.sp,
+        letterSpacing = (-0.01).sp,
+    ),
+    displayMedium = TextStyle(
+        fontFamily = FrauncesFontFamily,
+        fontSize = 28.sp,
+        fontWeight = FontWeight.SemiBold,
+        lineHeight = 34.sp,
+    ),
+    displaySmall = TextStyle(
+        fontFamily = FrauncesFontFamily,
+        fontSize = 24.sp,
+        fontWeight = FontWeight.SemiBold,
+        lineHeight = 30.sp,
+    ),
+    headlineLarge = TextStyle(
+        fontFamily = FrauncesFontFamily,
+        fontSize = 22.sp,
+        fontWeight = FontWeight.SemiBold,
+        lineHeight = 28.sp,
+    ),
+    headlineMedium = TextStyle(
+        fontFamily = FrauncesFontFamily,
+        fontSize = 20.sp,
+        fontWeight = FontWeight.SemiBold,
+        lineHeight = 26.sp,
+    ),
+    headlineSmall = TextStyle(
+        fontFamily = FrauncesFontFamily,
+        fontSize = 18.sp,
+        fontWeight = FontWeight.SemiBold,
+        lineHeight = 24.sp,
+    ),
+    titleLarge = TextStyle(
+        fontFamily = InterFontFamily,
+        fontSize = 19.sp,
+        fontWeight = FontWeight.Bold,
+        lineHeight = 24.sp,
+    ),
+    titleMedium = TextStyle(
+        fontFamily = InterFontFamily,
+        fontSize = 17.sp,
+        fontWeight = FontWeight.Bold,
+        lineHeight = 22.sp,
+    ),
+    titleSmall = TextStyle(
+        fontFamily = InterFontFamily,
+        fontSize = 15.sp,
+        fontWeight = FontWeight.SemiBold,
+        lineHeight = 20.sp,
+    ),
+    bodyLarge = TextStyle(
+        fontFamily = InterFontFamily,
+        fontSize = 16.sp,
+        fontWeight = FontWeight.Normal,
+        lineHeight = 22.sp,
+    ),
+    bodyMedium = TextStyle(
+        fontFamily = InterFontFamily,
+        fontSize = 14.sp,
+        fontWeight = FontWeight.Normal,
+        lineHeight = 20.sp,
+    ),
+    bodySmall = TextStyle(
+        fontFamily = InterFontFamily,
+        fontSize = 12.sp,
+        fontWeight = FontWeight.Normal,
+        lineHeight = 16.sp,
+    ),
+    labelLarge = TextStyle(
+        fontFamily = InterFontFamily,
+        fontSize = 14.sp,
+        fontWeight = FontWeight.SemiBold,
+        lineHeight = 20.sp,
+    ),
+    labelMedium = TextStyle(
+        fontFamily = InterFontFamily,
+        fontSize = 12.sp,
+        fontWeight = FontWeight.Medium,
+        lineHeight = 16.sp,
+    ),
+    labelSmall = TextStyle(
+        fontFamily = InterFontFamily,
+        fontSize = 12.sp,
+        fontWeight = FontWeight.Bold,
+        lineHeight = 16.sp,
+        letterSpacing = 0.08.sp,
+    ),
+)
+
+/**
+ * Semantic NotePay typography tokens (DESIGN.md §3).
+ * Amounts always use Inter + `tnum`, never serif. All styles remain >= 12sp.
  */
 @Immutable
 data class AppTypography(
@@ -55,14 +152,14 @@ val DefaultAppTypography = AppTypography(
         fontFamily = FrauncesFontFamily,
         fontSize = 26.sp,
         fontWeight = FontWeight.Normal,
-        lineHeight = 30.sp
+        lineHeight = 30.sp,
     ),
     eyebrow = TextStyle(
         fontFamily = InterFontFamily,
-        fontSize = 12.sp, // Tối thiểu 12sp theo chuẩn WCAG
+        fontSize = 12.sp,
         fontWeight = FontWeight.SemiBold,
         lineHeight = 16.sp,
-        letterSpacing = 0.08.em
+        letterSpacing = 0.08.em,
     ),
     amountHero = TextStyle(
         fontFamily = InterFontFamily,
@@ -70,22 +167,22 @@ val DefaultAppTypography = AppTypography(
         fontWeight = FontWeight.Medium,
         lineHeight = 48.sp,
         letterSpacing = (-0.03).em,
-        fontFeatureSettings = "tnum"
+        fontFeatureSettings = "tnum",
     ),
     amountCard = TextStyle(
         fontFamily = InterFontFamily,
         fontSize = 20.sp,
         fontWeight = FontWeight.SemiBold,
         lineHeight = 26.sp,
-        fontFeatureSettings = "tnum"
+        fontFeatureSettings = "tnum",
     ),
     amountRow = TextStyle(
         fontFamily = InterFontFamily,
         fontSize = 15.sp,
         fontWeight = FontWeight.SemiBold,
         lineHeight = 20.sp,
-        fontFeatureSettings = "tnum"
-    )
+        fontFeatureSettings = "tnum",
+    ),
 )
 
 val LocalAppTypography = staticCompositionLocalOf { DefaultAppTypography }

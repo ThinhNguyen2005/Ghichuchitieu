@@ -98,7 +98,6 @@ class AssetsPortfolioAggregatorTest {
             nonTransferTxs = txs,
             debtSummary = debt,
             allocationMode = AllocationMode.ASSET,
-            adjustWallet = null,
             ratesSnapshot = rates,
         )
 
@@ -153,7 +152,6 @@ class AssetsPortfolioAggregatorTest {
             nonTransferTxs = emptyList(),
             debtSummary = emptyDebtSummary(),
             allocationMode = AllocationMode.ASSET,
-            adjustWallet = null,
             ratesSnapshot = null,
         )
 
@@ -206,7 +204,6 @@ class AssetsPortfolioAggregatorTest {
             nonTransferTxs = txs,
             debtSummary = emptyDebtSummary(),
             allocationMode = AllocationMode.ASSET,
-            adjustWallet = null,
             ratesSnapshot = null,
         )
 
@@ -260,7 +257,6 @@ class AssetsPortfolioAggregatorTest {
             nonTransferTxs = emptyList(),
             debtSummary = emptyDebtSummary(),
             allocationMode = AllocationMode.ASSET,
-            adjustWallet = null,
             ratesSnapshot = null,
         )
         assertThat(assetState.allocationMode).isEqualTo(AllocationMode.ASSET)
@@ -274,7 +270,6 @@ class AssetsPortfolioAggregatorTest {
             nonTransferTxs = emptyList(),
             debtSummary = emptyDebtSummary(),
             allocationMode = AllocationMode.LIABILITY,
-            adjustWallet = null,
             ratesSnapshot = null,
         )
         assertThat(liabilityState.allocationMode).isEqualTo(AllocationMode.LIABILITY)
@@ -314,7 +309,6 @@ class AssetsPortfolioAggregatorTest {
             nonTransferTxs = emptyList(),
             debtSummary = emptyDebtSummary(),
             allocationMode = AllocationMode.ASSET,
-            adjustWallet = null,
             ratesSnapshot = null,
         )
 
@@ -351,7 +345,6 @@ class AssetsPortfolioAggregatorTest {
             nonTransferTxs = emptyList(),
             debtSummary = emptyDebtSummary(),
             allocationMode = AllocationMode.ASSET,
-            adjustWallet = null,
             ratesSnapshot = null,
         )
 
@@ -414,7 +407,6 @@ class AssetsPortfolioAggregatorTest {
             nonTransferTxs = txs,
             debtSummary = emptyDebtSummary(),
             allocationMode = AllocationMode.ASSET,
-            adjustWallet = null,
             ratesSnapshot = rates,
         )
 

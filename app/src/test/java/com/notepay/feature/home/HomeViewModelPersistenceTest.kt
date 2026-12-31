@@ -10,6 +10,7 @@ import com.notepay.core.designsystem.feedback.FeedbackDuration
 import com.notepay.core.designsystem.feedback.FeedbackType
 import com.notepay.data.datastore.AppSettingsDataStore
 import com.notepay.domain.TestData
+import com.notepay.domain.model.ReconciledTransactionException
 import com.notepay.domain.model.Wallet
 import com.notepay.domain.money.Money
 import com.notepay.domain.repository.SubscriptionRepository
@@ -145,7 +146,29 @@ class HomeViewModelPersistenceTest {
             cancelAndIgnoreRemainingEvents()
         }
 
-        coVerify(exactly = 1) { addTransactionUseCase(match { it.id == 0L && it.note == "Ca phe" }) }
+        coVerify(exactly = 1) { deleteTransactionUseCase(42L) }
+        coVerify(exactly = 1) { addTransactionUseCase(tx.copy(id = 0L)) }
+        coVerify(exactly = 1) { addTransactionUseCase(any()) }
+    }
+
+    @Test
+    fun `reconciled delete is rejected without Undo or retry`() = runTest {
+        val tx = TestData.transaction(id = 42L, walletId = 1L, note = "Reconciled")
+        coEvery { transactionRepo.getById(42L) } returns tx
+        coEvery { deleteTransactionUseCase(42L) } returns Result.failure(ReconciledTransactionException())
+        every { context.getString(R.string.feedback_reconciliation_locked) } returns "Locked"
+
+        val viewModel = createViewModel()
+        viewModel.feedback.test {
+            viewModel.deleteTransaction(42L)
+            val feedback = awaitItem()
+            assertThat(feedback.type).isEqualTo(FeedbackType.Error)
+            assertThat(feedback.message).isEqualTo("Locked")
+            assertThat(feedback.actionLabel).isNull()
+            assertThat(feedback.onAction).isNull()
+            cancelAndIgnoreRemainingEvents()
+        }
+        coVerify(exactly = 0) { addTransactionUseCase(any()) }
     }
 
     @Test
