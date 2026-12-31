@@ -20,9 +20,9 @@ import com.notepay.domain.repository.TransactionRepository
 import com.notepay.domain.repository.WalletRepository
 import com.notepay.domain.usecase.GetMonthlySummaryUseCase
 import io.mockk.coEvery
+import io.mockk.verify
 import io.mockk.every
 import io.mockk.mockk
-import io.mockk.verify
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -40,8 +40,8 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.IOException
 import java.math.BigDecimal
@@ -1122,6 +1122,38 @@ class WidgetUpdateCoordinatorTest {
         )
         assertThat(recovered).isEqualTo(UpdateResult.FAILED)
         assertThat(commits).containsExactly("previous visible", "mask").inOrder()
+    }
+
+    @Test
+    fun `new confirmed unhide prevents stale failed mask retry from replacing visible data`() = runTest {
+        val coordinator = WidgetUpdateCoordinator()
+        val ids = intArrayOf(85)
+        val commits = mutableListOf("old visible")
+        val firstMaskAttempt = CompletableDeferred<Unit>()
+        var attempts = 0
+        val oldHide = async {
+            coordinator.publishPrivacyMask(WidgetKind.SPENT_GLANCE, ids, { "mask" }) { _, data ->
+                attempts++
+                if (attempts == 1) {
+                    firstMaskAttempt.complete(Unit)
+                    throw IOException("temporary launcher failure")
+                }
+                commits.add(data)
+            }
+        }
+        firstMaskAttempt.await()
+        val unhidden = coordinator.runPrivacyAwareUpdate(
+            kind = WidgetKind.SPENT_GLANCE,
+            widgetIds = ids,
+            readHidden = { false },
+            maskedData = { "mask" },
+            fetch = { "new visible" },
+            commit = { _, data -> commits.add(data) },
+        )
+        assertThat(unhidden).isEqualTo(UpdateResult.COMMITTED)
+        oldHide.await()
+        assertThat(commits).containsExactly("old visible", "new visible").inOrder()
+        assertThat(attempts).isEqualTo(1)
     }
 
     @Test
