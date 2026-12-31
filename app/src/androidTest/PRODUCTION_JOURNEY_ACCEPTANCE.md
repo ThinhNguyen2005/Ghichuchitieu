@@ -1,6 +1,6 @@
 # #100 — isolated production-route acceptance (draft, not executed)
 
-This opt-in test starts the real MainActivity using ordinary debug APKs and the real DI graph.
+This opt-in test starts the real MainActivity using debug APKs built from the ordinary production code and the real DI graph, with explicit blank cloud/auth properties for the isolated lab. It does not claim byte identity with the usual CI debug APK.
 It must never be run on a phone, reused emulator, cloud-configured build, or data set belonging to a person.
 It rejects a non-debug package, non-API34 emulator, active network, configured Firebase/Supabase/OAuth,
 existing financial data/non-pristine wallet, or already-completed welcome. It does not erase/replace
@@ -12,6 +12,10 @@ a database. The test data is created using actual UI controls; direct SQL is rea
 - Build and pin Full and Play debug and test APK checksums once from the final combined commit.
   Use the same flavor APK bytes across settings combinations; do not install over an existing app.
 - No google-services.json, signing.properties, remote keys/production configuration, or secrets.
+  Both the default-test and opt-in-test builds use explicit blank Gradle properties
+  `-Pnotepay.webClientId= -Pnotepay.supabaseUrl= -Pnotepay.supabaseAnonKey=` to override
+  project defaults. Pin the app APK from this same isolated configuration and require
+  byte identity across both lab builds. Do not change normal build defaults.
   Disconnect the emulator network before installing/starting the app; the test asserts this.
   Keep the CI host online for Gradle; do not let a second attached device receive the test.
 - Set **real** system font scale to 1.3 or 2.0 and the animation duration scale to 0 or 1
@@ -20,6 +24,7 @@ a database. The test data is created using actual UI controls; direct SQL is rea
 - Dedicated Gradle invocation (replace the flavor and settings when selecting each new emulator):
 
       ./gradlew :app:connectedFullDebugAndroidTest \
+        -Pnotepay.webClientId= -Pnotepay.supabaseUrl= -Pnotepay.supabaseAnonKey= \
         -Pnotepay.qa.productionJourney=true \
         -Pandroid.testInstrumentationRunnerArguments.class=com.notepay.journey.ProductionLedgerJourneyTest#homeSaveStatsSettingsBillSplitDebtorAndReopen \
         -Pandroid.testInstrumentationRunnerArguments.notepayJourney=fresh-offline-api34 \

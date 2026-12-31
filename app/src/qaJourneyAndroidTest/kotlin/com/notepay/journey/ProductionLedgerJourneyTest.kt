@@ -69,8 +69,10 @@ import kotlin.math.abs
 /**
  * Opt-in acceptance on a NEW, disconnected API 34 emulator only.
  *
- * The target is the ordinary Full/Play DEBUG package, not a substituted Activity,
- * ViewModel, repository or database. No seed writes to financial tables, no account,
+ * The target uses the ordinary Full/Play DEBUG package and production code, compiled
+ * with explicit blank cloud/auth properties for the isolated lab. It is not the
+ * ordinary CI APK byte-for-byte and does not substitute Activity, ViewModel,
+ * repository or database. No seed writes to financial tables, no account,
  * no clearing an existing database, no fake save callback. All ledger writes are
  * through the visible production controls. Reads use a fresh read-only SQLite
  * connection to the actual Room file, including after closing the Activity.
@@ -199,13 +201,10 @@ class ProductionLedgerJourneyTest {
                 Build.HARDWARE in setOf("ranchu", "goldfish") &&
                 Build.PRODUCT.startsWith("sdk_gphone"),
         )
-        assertTrue(
-            "Never run a cloud-configured build",
-            BuildConfig.SUPABASE_URL.isBlank() &&
-                BuildConfig.SUPABASE_ANON_KEY.isBlank() &&
-                BuildConfig.WEB_CLIENT_ID.isBlank() &&
-                FirebaseApp.getApps(context).isEmpty(),
-        )
+        assertTrue("Isolated lab requires blank Supabase URL", BuildConfig.SUPABASE_URL.isBlank())
+        assertTrue("Isolated lab requires blank Supabase anonymous key", BuildConfig.SUPABASE_ANON_KEY.isBlank())
+        assertTrue("Isolated lab requires blank Google OAuth client ID", BuildConfig.WEB_CLIENT_ID.isBlank())
+        assertTrue("Isolated lab requires no initialized Firebase app", FirebaseApp.getApps(context).isEmpty())
         assertEquals(
             "Cannot confirm offline state without network-state permission",
             PackageManager.PERMISSION_GRANTED,

@@ -18,7 +18,15 @@ if [[ "$mode" == prepare ]]; then
         [[ ! -e "$forbidden" && ! -L "$forbidden" ]] || { echo "Unexpected local signing or cloud configuration"; exit 1; }
     done
     git rev-parse HEAD | tee "$evidence/commit.txt"
+    # The project has an OAuth client property by default. Explicitly override
+    # all cloud/auth config for both lab builds, without changing normal CI.
+    isolated_gradle_args=(
+        "-Pnotepay.webClientId="
+        "-Pnotepay.supabaseUrl="
+        "-Pnotepay.supabaseAnonKey="
+    )
     bash gradlew --no-configuration-cache --no-build-cache --max-workers=2 \
+        "${isolated_gradle_args[@]}" \
         ":app:assemble${flavor}Debug" ":app:assemble${flavor}DebugAndroidTest"
     app="app/build/outputs/apk/$lower/debug/app-$lower-debug.apk"
     testapk="app/build/outputs/apk/androidTest/$lower/debug/app-$lower-debug-androidTest.apk"
@@ -29,6 +37,7 @@ if [[ "$mode" == prepare ]]; then
     python3 "$verifier" dex "$evidence/test-default.apk" absent | tee "$evidence/default-dex.txt"
 
     bash gradlew --no-configuration-cache --no-build-cache --max-workers=2 \
+        "${isolated_gradle_args[@]}" \
         -Pnotepay.qa.productionJourney=true ":app:assemble${flavor}DebugAndroidTest"
     test -s "$testapk"
     cp "$testapk" "$evidence/test-lab.apk"
