@@ -107,16 +107,8 @@ fun AiSettingsScreen(
     val apiKeyClearedMsg = stringResource(R.string.feedback_ai_api_key_cleared)
     val apiKeySaveFailureMsg = stringResource(R.string.ai_key_save_failure)
 
-    var apiKeyInput by rememberSaveable { mutableStateOf("") }
-    var isApiKeyVisible by rememberSaveable { mutableStateOf(false) }
     var showApiKeySheet by rememberSaveable { mutableStateOf(false) }
     var showModelPickerSheet by rememberSaveable { mutableStateOf(false) }
-
-    LaunchedEffect(uiState.apiKey) {
-        if (apiKeyInput.isEmpty() && !uiState.apiKey.isNullOrBlank()) {
-            apiKeyInput = uiState.apiKey.orEmpty()
-        }
-    }
 
     LaunchedEffect(apiKeySaveState, showApiKeySheet) {
         when (apiKeySaveState) {
@@ -137,18 +129,21 @@ fun AiSettingsScreen(
     }
 
     if (showApiKeySheet) {
+        val editor = rememberApiKeyEditorState()
+        val editorScope = rememberCoroutineScope()
+        val apiKeyInput = editor.input(uiState.apiKey)
         ApiKeyBottomSheet(
             apiKeyInput = apiKeyInput,
-            isApiKeyVisible = isApiKeyVisible,
+            isApiKeyVisible = editor.isVisible,
             testState = testState,
             apiKeySaveState = apiKeySaveState,
             onApiKeyChange = {
-                apiKeyInput = it
+                editor.edit(it)
                 viewModel.setApiKey(it)
             },
-            onToggleVisibility = { isApiKeyVisible = !isApiKeyVisible },
+            onToggleVisibility = editor::toggleVisibility,
             onPasteFromClipboard = {
-                scope.launch {
+                editorScope.launch {
                     val clip = clipboard.getClipEntry()
                         ?.clipData
                         ?.takeIf { it.itemCount > 0 }
@@ -157,13 +152,13 @@ fun AiSettingsScreen(
                         ?.toString()
                         .orEmpty()
                     if (clip.isNotBlank()) {
-                        apiKeyInput = clip
+                        editor.edit(clip)
                         viewModel.setApiKey(clip)
                     }
                 }
             },
             onClearKey = {
-                apiKeyInput = ""
+                editor.edit("")
                 viewModel.setApiKey("")
             },
             onTestKey = { viewModel.testApiKey(apiKeyInput) },
