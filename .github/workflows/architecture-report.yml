@@ -1,0 +1,59 @@
+name: Kotlin Architecture Report
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'app/src/main/**'
+      - 'app/src/full/**'
+      - 'app/src/play/**'
+      - 'config/architecture/**'
+      - 'scripts/report_architecture.py'
+      - 'scripts/test_report_architecture.py'
+      - '.github/workflows/architecture-report.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: architecture-report-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  architecture-report:
+    name: Kotlin boundary inventory (report-only)
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Check valid and invalid fixtures
+        shell: bash
+        run: |
+          TIMEFORMAT='Fixture wall time: %3R s'
+          time python3 -B -m unittest discover -s scripts -p test_report_architecture.py -v
+      - name: Report current source boundaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          revision=$(git rev-parse HEAD)
+          echo "$revision"
+          TIMEFORMAT='Report wall time: %3R s'
+          time python3 scripts/report_architecture.py --source-revision "$revision" --verify-source-tree --json-out architecture-report.json | tee architecture-report.txt
+          {
+            echo '### Kotlin boundary inventory (advisory)'
+            echo
+            head -n 5 architecture-report.txt
+            echo
+            echo 'Download the report for file/line findings and exception reasons.'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: kotlin-architecture-report
+          path: |
+            architecture-report.json
+            architecture-report.txt
+          retention-days: 7
+          if-no-files-found: error
