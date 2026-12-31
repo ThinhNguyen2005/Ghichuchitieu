@@ -242,7 +242,7 @@ jobs:
           force-avd-creation: false
           disable-animations: true
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
-          script: bash -c 'FLAVOR="${{ matrix.flavor }}"; FLAVOR_LOWER="$(echo "$FLAVOR" | tr "[:upper:]" "[:lower:]")"; mkdir -p "ci-diagnostics/${FLAVOR_LOWER}"; adb logcat -c || true; if ! ./gradlew ":app:connected${FLAVOR}DebugAndroidTest" --stacktrace; then adb logcat -d > "ci-diagnostics/${FLAVOR_LOWER}/logcat.txt" || true; adb exec-out screencap -p > "ci-diagnostics/${FLAVOR_LOWER}/failure-screen.png" || true; exit 1; fi'
+          script: bash .github/qa/notepay-adaptive-viewport.sh ${{ matrix.flavor }}
 
       - name: Verify JUnit Results (Fail on 0 Tests or Any Failure)
         if: ${{ always() }}

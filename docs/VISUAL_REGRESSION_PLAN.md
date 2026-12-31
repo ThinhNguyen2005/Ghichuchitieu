@@ -8,18 +8,24 @@ This document records the automated layout-invariant matrix added now on top of 
 
 | Dimension | Values Covered |
 | --- | --- |
-| Widths | `320.dp` (compact/narrow phone), `411.dp` (standard phone), `840.dp` (tablet/landscape wide via `horizontalScroll` + `requiredWidth(840.dp)`) |
+| Widths | `320.dp` (compact/narrow phone), `411.dp` (standard phone), `840.dp` (scrollable wide **canvas fixture**, not tablet viewport) |
 | Font scales | `1.0f` (100%), `1.3f` (130%), `2.0f` (200%) via `LocalDensity` override |
 | Themes | Light (`darkTheme = false`) and Dark (`darkTheme = true`), `reduceMotion = true` |
 | Locales | Vietnamese (`LocaleHelper.LANG_VI`) and English (`LocaleHelper.LANG_EN`) |
 | Monetary fixtures | `-999.999.999.999 đ`, `999.999.999.999 đ`, `-$999,999,999.99` via `MoneyFormatter.formatCustom(...)` |
 | States | Primary CTA + money card, `CreateNewActionCard` + hero money, `NotePayStatusBanner` (Error & Offline), `EmptyStateWithAction`, Loading card, `DetailPaneEmptyState`, `GradientBottomActionBar`, `NotePayBottomBar`, `NotePayNavigationRail`, `ConfirmDeleteDialog` |
 
+The CI emulator standard suite uses a 432dp-wide OS display so 411dp cannot silently clamp. Each matrix cell asserts its measured host width. The 840dp canvas checks component constraints but is not a viewport/device claim.
+
 Verified invariants per matrix cell:
 - No crash, zero-size node, or clipping outside parent container bounds (`positionInRoot` + `size`, `2px` rounding tolerance).
 - Minimum interactive touch target `>= 48.dp` (`size` for explicitly sized controls; `touchBoundsInRoot` for Material 3 `Button`/`TextButton` controls relying on `minimumInteractiveComponentSize`).
 - No unexpected text overflow or truncation (`didExceedMaxLines == false`, `didOverflowHeight == false`, no ellipsized lines, per-line `getLineLeft`/`getLineRight` within `size.width <= constraints.maxWidth`) on unconstrained financial amounts, status messages, and loading titles. (Raw `TextLayoutResult.didOverflowWidth` reports false positives on wrap-content single-line `Text` because Compose sets `multiParagraph.width = constraints.maxWidth` while shrinking `size.width` to intrinsic text width.)
-- Non-overlap checks: monetary amount sits above `GradientBottomActionBar`; bottom tabs do not overlap `FloatingAddButton`; two-pane tablet cards do not overlap horizontally.
+- Non-overlap fixture checks: monetary amount sits above `GradientBottomActionBar`; bottom tabs do not overlap `FloatingAddButton`; wide canvas cards do not overlap horizontally. These are not Home route/inset acceptance.
+
+### Real emulator configuration check
+
+In Full and Play, `.github/qa/notepay-adaptive-viewport.sh` separately repeats the production `BillSplitCreateSheet` flow at 320×640dp and 840×1180dp with actual Android font scale 2.0 (API 34), without overriding `LocalDensity`. The test asserts the observed configuration and measured Activity host width, scrolls the transaction/participant list, compares actual summary status and save bounds, injects a physical touch event at the save CTA, and checks the exact callback. Each profile must execute its named test with no failure/skip, and its JUnit XML is retained separately. These are emulator configurations, not actual phone/tablet hardware or whole-app Home/navigation coverage; screen reader, keyboard inset variants and all production route states still require separate acceptance.
 
 ## 2. Audit Findings to Track Separately
 

@@ -1,13 +1,27 @@
 package com.notepay.feature.billsplit
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.notepay.R
@@ -17,8 +31,10 @@ import com.notepay.domain.model.Transaction
 import com.notepay.domain.model.TransactionType
 import com.notepay.domain.money.Money
 import com.notepay.feature.billsplit.main.sheet.BillSplitCreateSheet
+import kotlin.math.abs
 import kotlin.time.Instant
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -105,6 +121,81 @@ class BillSplitFlowUiTest {
             listOf("Minh" to 4_500_000L, "Lan" to 4_500_000L),
             confirmedEntries,
         )
+    }
+
+    /**
+     * Exercises the real production dialog with the real OS density/font configuration.
+     * CI repeats this method after changing the emulator settings, not LocalDensity.
+     */
+    @Test
+    fun productionDialog_keepsMoneyStatusAndSaveReachableAtActualViewport() {
+        val arguments = InstrumentationRegistry.getArguments()
+        val expectedWidth = arguments.getString("expectedWidthDp")?.toInt()
+        val expectedFont = arguments.getString("expectedFontScale")?.toFloat()
+        var width = 0
+        var fontScale = 0f
+        var parentId = -1L
+        var saved = emptyList<Pair<String, Long>>()
+        composeRule.setContent {
+            val config = LocalConfiguration.current
+            width = config.screenWidthDp
+            fontScale = config.fontScale
+            NotePayTheme(darkTheme = false, reduceMotion = true) {
+                Box(Modifier.fillMaxSize().testTag("actual_bill_split_host"))
+                BillSplitCreateSheet(
+                    recentTransactions = sampleTransactions,
+                    onConfirm = { id, entries ->
+                        parentId = id
+                        saved = entries
+                    },
+                    onDismiss = {},
+                )
+            }
+        }
+        composeRule.runOnIdle {
+            if (expectedWidth != null) {
+                assertTrue("Expected actual width $expectedWidth dp, got $width dp", abs(width - expectedWidth) <= 2)
+            }
+            if (expectedFont != null) {
+                assertEquals("Expected system font scale", expectedFont, fontScale, 0.01f)
+            }
+        }
+        if (expectedFont != null) assertEquals(expectedFont, composeRule.density.fontScale, 0.01f)
+        val host = composeRule.onNodeWithTag("actual_bill_split_host").fetchSemanticsNode()
+        assertTrue(
+            "Actual host width does not match configured width: ${host.size.width}px, $width dp",
+            abs(host.size.width - with(composeRule.density) { width.dp.toPx() }) <= 4f,
+        )
+
+        val transactionLabel = "Lẩu tối"
+        composeRule.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex)).performScrollToNode(hasText(transactionLabel, substring = true))
+        composeRule.onNodeWithText(transactionLabel, substring = true).assertIsDisplayed().performTouchInput { click() }
+        composeRule.onNodeWithText(context.getString(R.string.billsplit_continue))
+            .assertIsDisplayed().assertHasClickAction().performTouchInput { click() }
+
+        val fieldLabel = context.getString(R.string.billsplit_person_name)
+        composeRule.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex)).performScrollToNode(hasText(fieldLabel))
+        composeRule.onNodeWithText(fieldLabel).performTextInput("Minh")
+        composeRule.onNodeWithContentDescription(context.getString(R.string.billsplit_add_person))
+            .assertIsDisplayed().performTouchInput { click() }
+        val splitLabel = context.getString(R.string.billsplit_split_group_only)
+        composeRule.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex)).performScrollToNode(hasText(splitLabel))
+        composeRule.onNodeWithText(splitLabel).assertIsDisplayed().performTouchInput { click() }
+
+        val status = composeRule.onNodeWithText(context.getString(R.string.billsplit_status_exact))
+            .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val save = composeRule.onNodeWithText(context.getString(R.string.billsplit_save_invoice_split))
+            .assertIsDisplayed().assertHasClickAction()
+        val saveNode = save.fetchSemanticsNode()
+        val saveBounds = saveNode.boundsInRoot
+        assertTrue("Money status overlaps save CTA", status.bottom <= saveBounds.top + 2f)
+        assertTrue("Save CTA is clipped", saveBounds.height >= with(composeRule.density) { 48.dp.toPx() } - 2f)
+        assertTrue("Save CTA is clipped horizontally", saveBounds.width >= saveNode.size.width - 2f)
+        save.performTouchInput { click() }
+        composeRule.runOnIdle {
+            assertEquals(77L, parentId)
+            assertEquals(listOf("Minh" to 9_000_000L), saved)
+        }
     }
 
     private fun launchSheetAndAdvanceWithTwoDebtors(

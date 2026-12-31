@@ -133,7 +133,7 @@ class AdaptiveLargeFontMatrixTest {
             config = current
             composeRule.waitForIdle()
             val label = current.label("primary_cta")
-            val container = composeRule.onNodeWithTag(TAG_CONTAINER).fetchSemanticsNode()
+            val container = measuredContainer(current, label)
             val ctaLabel = localizedString(current.language, R.string.billsplit_save_invoice_split)
             val primaryAmount = composeRule.onNodeWithTag(TAG_AMOUNT_PRIMARY).assertIsDisplayed()
             val secondaryAmount = composeRule.onNodeWithTag(TAG_AMOUNT_SECONDARY).assertIsDisplayed()
@@ -191,7 +191,7 @@ class AdaptiveLargeFontMatrixTest {
             config = current
             composeRule.waitForIdle()
             val label = current.label("action_card")
-            val container = composeRule.onNodeWithTag(TAG_CONTAINER).fetchSemanticsNode()
+            val container = measuredContainer(current, label)
             val heroNode = composeRule.onNodeWithTag(TAG_AMOUNT_HERO).assertIsDisplayed()
             val cardNode = composeRule.onNodeWithTag(TAG_ACTION_CARD)
                 .assertIsDisplayed()
@@ -237,7 +237,7 @@ class AdaptiveLargeFontMatrixTest {
             config = current
             composeRule.waitForIdle()
             val label = current.label("status_banner")
-            val container = composeRule.onNodeWithTag(TAG_CONTAINER).fetchSemanticsNode()
+            val container = measuredContainer(current, label)
             val errorMsg = localizedString(current.language, R.string.error_transaction_load_failed)
             val retryText = localizedString(current.language, R.string.action_retry)
             val offlineMsg = localizedString(current.language, R.string.settings_ai_local_offline_title)
@@ -307,6 +307,7 @@ class AdaptiveLargeFontMatrixTest {
             config = current
             composeRule.waitForIdle()
             val label = current.label("empty_loading")
+            measuredContainer(current, label)
             val saveLabel = localizedString(current.language, R.string.action_save)
             val loadingTitle = localizedString(current.language, R.string.stats_loading_title)
 
@@ -377,7 +378,7 @@ class AdaptiveLargeFontMatrixTest {
             config = current
             composeRule.waitForIdle()
             val label = current.label("bottom_chrome")
-            val container = composeRule.onNodeWithTag(TAG_CONTAINER).fetchSemanticsNode()
+            val container = measuredContainer(current, label)
             val amountNode = composeRule.onNodeWithTag(TAG_AMOUNT_PRIMARY).assertIsDisplayed()
                 .fetchSemanticsNode()
             val actionBarNode = composeRule.onNodeWithTag(TAG_BOTTOM_ACTION_BAR).assertIsDisplayed()
@@ -471,21 +472,16 @@ class AdaptiveLargeFontMatrixTest {
             }
         }
 
-        val expectedWidthPx = with(composeRule.density) { WIDE_WIDTH.toPx() }
         configs.forEach { current ->
             config = current
             composeRule.waitForIdle()
             val label = current.label("wide_840dp")
-            val container = composeRule.onNodeWithTag(TAG_CONTAINER).fetchSemanticsNode()
+            val container = measuredContainer(current, label)
             val leftPane = composeRule.onNodeWithTag(TAG_LEFT_PANE).fetchSemanticsNode()
             val rightPane = composeRule.onNodeWithTag(TAG_RIGHT_PANE).fetchSemanticsNode()
             val railContainer = composeRule.onNodeWithTag(TAG_RAIL_CONTAINER).fetchSemanticsNode()
             val tabs = composeRule.onAllNodes(tabRoleMatcher).fetchSemanticsNodes()
 
-            assertTrue(
-                "$label: expected container width ~${expectedWidthPx}px, got ${container.size.width}px",
-                abs(container.size.width - expectedWidthPx) <= TOLERANCE_PX,
-            )
             assertEquals("$label: expected 4 rail tabs", 4, tabs.size)
             assertContainedIn(container, railContainer, "$label[rail]")
             assertContainedIn(container, leftPane, "$label[leftPane]")
@@ -595,6 +591,16 @@ class AdaptiveLargeFontMatrixTest {
                 }
             }
         }
+    }
+
+    private fun measuredContainer(config: MatrixConfig, label: String): SemanticsNode {
+        val node = composeRule.onNodeWithTag(TAG_CONTAINER).fetchSemanticsNode()
+        val expectedWidthPx = with(composeRule.density) { config.width.toPx() }
+        assertTrue(
+            "$label: expected measured width ${expectedWidthPx}px, got ${node.size.width}px",
+            abs(node.size.width - expectedWidthPx) <= TOLERANCE_PX,
+        )
+        return node
     }
 
     private fun assertBannerInvariants(
