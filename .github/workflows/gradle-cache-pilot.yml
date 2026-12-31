@@ -19,7 +19,7 @@ concurrency:
 jobs:
   benchmark:
     name: ${{ matrix.flavor }}Debug cache pilot
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: ${{ github.event_name == 'pull_request' && 40 || 180 }}
     strategy:
       fail-fast: false
@@ -37,10 +37,26 @@ jobs:
         run: python3 -B .github/qa/test_notepay_gradle_cache.py
       - name: Verify Android SDK platform
         run: |
-          set -eu
-          if ! test -f "$ANDROID_HOME/platforms/android-37/android.jar"; then
-            sdkmanager "platforms;android-37"
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          has_platform() {
+            [[ -s "$sdk/platforms/android-37.0/android.jar" || -s "$sdk/platforms/android-37/android.jar" ]]
+          }
+          if ! has_platform; then
+            manager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+            if [[ ! -x "$manager" ]]; then
+              shopt -s nullglob
+              candidates=("$sdk"/cmdline-tools/*/bin/sdkmanager)
+              if (( ${#candidates[@]} == 0 )); then
+                echo "::error::No sdkmanager found under $sdk/cmdline-tools"
+                exit 1
+              fi
+              manager="${candidates[0]}"
+            fi
+            "$manager" --sdk_root="$sdk" "platforms;android-37.0"
           fi
+          has_platform
+          printf 'ANDROID_HOME=%s\n' "$sdk" >> "$GITHUB_ENV"
       - name: Run isolated Android cache experiment
         env:
           FLAVOR: ${{ matrix.flavor }}
