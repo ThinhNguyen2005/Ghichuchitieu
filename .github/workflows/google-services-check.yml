@@ -34,7 +34,7 @@ jobs:
           # Normal Android CI exercises the path without a configuration file.
           # This run uses no secrets, provider calls, signed builds, or uploaded APKs.
           test ! -e app/google-services.json
-          test -z "$(find app -name google-services.json -o -name firebase-appcheck.json)"
+          test -z "$(find . -path './.git' -prune -o \( -name google-services.json -o -name firebase-appcheck.json \) -print)"
           trap 'rm -f app/google-services.json' EXIT
           python3 - <<'PY'
           import json
