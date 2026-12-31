@@ -16,6 +16,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.cancelAndJoin
+import org.junit.Rule
+import org.junit.rules.TemporaryFolder
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.test.runTest
@@ -193,6 +196,65 @@ class AiSettingsDataStoreTest {
         first.join()
         second.join()
         assertThat(orderedStore.geminiApiKey.first()).isEqualTo("AIzaSecond")
+    }
+
+    @get:Rule
+    val temporaryFolder = TemporaryFolder()
+
+    @Test
+    fun `receipt pilot needs two local choices and debug kill can only deny`() = runTest {
+        dataStore = AiSettingsDataStore(cipher, rawStore, smartReceiptFallbackAllowed = true)
+        assertThat(dataStore.cloudAiEnabled.first()).isFalse()
+        assertThat(dataStore.smartReceiptConsentRevision.first()).isNull()
+
+        dataStore.setSmartReceiptAiEnabled(true)
+        assertThat(dataStore.smartReceiptConsentRevision.first()).isNull()
+        dataStore.setCloudAiEnabled(true)
+        val subscribedRevision = dataStore.smartReceiptConsentRevision.first()
+        assertThat(subscribedRevision).isNotNull()
+
+        val qaDisabled = AiSettingsDataStore(cipher, rawStore, smartReceiptFallbackAllowed = false)
+        assertThat(qaDisabled.smartReceiptConsentRevision.first()).isNull()
+        assertThat(qaDisabled.cloudAiEnabled.first()).isTrue()
+        assertThat(qaDisabled.smartReceiptAiEnabled.first()).isTrue()
+
+        dataStore.setCloudAiEnabled(false)
+        assertThat(dataStore.smartReceiptConsentRevision.first()).isNull()
+        dataStore.setCloudAiEnabled(true)
+        assertThat(dataStore.smartReceiptConsentRevision.first()).isNotEqualTo(subscribedRevision)
+    }
+
+    @Test
+    fun `receipt consent changes persist across reopening the same settings file`() = runTest {
+        val file = temporaryFolder.newFile("receipt.preferences_pb")
+        val initialJob = SupervisorJob()
+        val restartJob = SupervisorJob()
+        try {
+            val initial = PreferenceDataStoreFactory.create(
+                scope = CoroutineScope(initialJob + Dispatchers.IO),
+                produceFile = { file },
+            )
+            val installed = AiSettingsDataStore(cipher, initial, smartReceiptFallbackAllowed = true)
+            installed.setCloudAiEnabled(true)
+            installed.setSmartReceiptAiEnabled(true)
+            val granted = installed.smartReceiptConsentRevision.first()
+            assertThat(granted).isNotNull()
+            installed.setSmartReceiptAiEnabled(false)
+            initialJob.cancelAndJoin()
+
+            val reopened = PreferenceDataStoreFactory.create(
+                scope = CoroutineScope(restartJob + Dispatchers.IO),
+                produceFile = { file },
+            )
+            val restarted = AiSettingsDataStore(cipher, reopened, smartReceiptFallbackAllowed = true)
+            assertThat(restarted.cloudAiEnabled.first()).isTrue()
+            assertThat(restarted.smartReceiptConsentRevision.first()).isNull()
+            restarted.setSmartReceiptAiEnabled(true)
+            assertThat(restarted.smartReceiptConsentRevision.first()).isNotEqualTo(granted)
+        } finally {
+            initialJob.cancelAndJoin()
+            restartJob.cancelAndJoin()
+        }
     }
 
     @Test

@@ -9,9 +9,11 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.slot
 import io.mockk.verify
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
+import java.io.IOException
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -70,19 +72,19 @@ class CloudGeminiAdvisorTest {
 
     @Test
     fun `extractReceiptInfo returns null when not configured`() = runTest(testDispatcher) {
+        every { aiSettings.smartReceiptConsentRevision } returns flowOf(3L)
         every { aiSettings.geminiApiKey } returns flowOf(null)
-        every { aiSettings.cloudAiEnabled } returns flowOf(false)
 
         val advisor = createAdvisor()
-        val result = advisor.extractReceiptInfo("VND 50,000 chuyen tien Circle K")
-        assertThat(result).isNull()
+        assertThat(advisor.extractReceiptInfo("Synthetic receipt")).isNull()
+        verify { restClient wasNot Called }
     }
 
     @Test
     fun `extractReceiptInfo redacts PII and wraps OCR text with anti-injection delimiters`() =
         runTest(testDispatcher) {
             every { aiSettings.geminiApiKey } returns flowOf("AIzaSyFakeKey123")
-            every { aiSettings.cloudAiEnabled } returns flowOf(true)
+            every { aiSettings.smartReceiptConsentRevision } returns flowOf(3L)
             every { aiSettings.cloudModelName } returns flowOf(AiSettingsDataStore.DEFAULT_MODEL)
             val promptSlot = slot<String>()
             every {
@@ -131,6 +133,70 @@ class CloudGeminiAdvisorTest {
             // Ensure injected closing tag inside OCR data was stripped so only the outer tag closes the block.
             assertThat(sentPrompt.indexOf("</receipt_ocr_data>")).isEqualTo(sentPrompt.lastIndexOf("</receipt_ocr_data>"))
         }
+
+    @Test
+    fun `missing consent or offline flavor never accesses receipt key or transport`() = runTest(testDispatcher) {
+        every { aiSettings.smartReceiptConsentRevision } returns flowOf(null)
+
+        assertThat(createAdvisor().extractReceiptInfo("Synthetic receipt")).isNull()
+        assertThat(createAdvisor(isOffline = true).extractReceiptInfo("Synthetic receipt")).isNull()
+        verify(exactly = 0) { aiSettings.geminiApiKey }
+        verify { restClient wasNot Called }
+    }
+
+    @Test
+    fun `regrant while request was in flight does not expose the old receipt result`() = runTest(testDispatcher) {
+        val revision = setUpReceiptTransportConsent()
+        every {
+            restClient.generateContent(any(), any(), any(), any(), any(), any(), any(), any())
+        } answers {
+            revision.value = null
+            revision.value = 5L
+            """{"amount":12345}"""
+        }
+
+        assertThat(createAdvisor().extractReceiptInfo("Synthetic receipt")).isNull()
+        verify(exactly = 1) {
+            restClient.generateContent(any(), any(), any(), any(), any(), any(), any(), any())
+        }
+    }
+
+    @Test
+    fun `revoking while offline prevents a later model retry`() = runTest(testDispatcher) {
+        val revision = setUpReceiptTransportConsent()
+        every {
+            restClient.generateContent(any(), any(), any(), any(), any(), any(), any(), any())
+        } answers {
+            revision.value = null
+            throw IOException("Synthetic offline")
+        }
+
+        assertThat(createAdvisor().extractReceiptInfo("Synthetic receipt")).isNull()
+        verify(exactly = 1) {
+            restClient.generateContent(any(), any(), any(), any(), any(), any(), any(), any())
+        }
+    }
+
+    @Test
+    fun `offline transport exhausts configured receipt models without producing a draft`() = runTest(testDispatcher) {
+        setUpReceiptTransportConsent()
+        every {
+            restClient.generateContent(any(), any(), any(), any(), any(), any(), any(), any())
+        } throws IOException("Synthetic offline")
+
+        assertThat(createAdvisor().extractReceiptInfo("Synthetic receipt")).isNull()
+        verify(exactly = AiSettingsDataStore.AVAILABLE_MODELS.distinct().size) {
+            restClient.generateContent(any(), any(), any(), any(), any(), any(), any(), any())
+        }
+    }
+
+    private fun setUpReceiptTransportConsent(): MutableStateFlow<Long?> {
+        val revision = MutableStateFlow<Long?>(3L)
+        every { aiSettings.smartReceiptConsentRevision } returns revision
+        every { aiSettings.geminiApiKey } returns flowOf("test-only-key")
+        every { aiSettings.cloudModelName } returns flowOf(AiSettingsDataStore.DEFAULT_MODEL)
+        return revision
+    }
 
     @Test
     fun `isConfigured returns false when isOfflineFlavor is true regardless of apiKey`() = runTest(testDispatcher) {

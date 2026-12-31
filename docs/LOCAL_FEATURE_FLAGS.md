@@ -1,0 +1,18 @@
+# NotePay: cờ QA cục bộ và quyền sử dụng tính năng
+
+Phạm vi [#126](https://github.com/ThinhNguyen2005/Ghichuchitieu/issues/126): một pilot cho fallback Smart Receipt; không thêm Remote Config, telemetry, backend hoặc permission mới. Cờ QA và nút đồng ý của người dùng có mục đích khác nhau. Không điều khiển migration, phân quyền dữ liệu, kiểm tra quyền hệ thống hoặc công thức tài chính bằng cờ.
+
+| Cờ / tùy chọn | Chủ trì | Full / Play mặc định | Khi tắt, restart và worker | Rà soát/gỡ |
+|---|---|---|---|---|
+| `notepay.qa.disableSmartReceiptFallback` | Android / luồng thêm giao dịch | `false` khi không có cấu hình debug. `true` ở debug chỉ **chặn** fallback biên lai; release không đọc override. | Giá trị được đóng gói theo build, không nằm trong JSON backup. Khi cài lại cùng build kết quả không đổi. Chỉ ảnh hưởng lần fallback OCR từ thao tác người dùng, không schedule worker. | Rà soát khi kết thúc Wave 12, trước beta #127. |
+| Cloud AI | Cài đặt AI / quyền của người dùng | Off trên cài đặt chưa từng chọn; giữ giá trị đã ghi trước đó. Cần thêm API key hợp lệ cho tính năng cloud. | DataStore theo bản cài, không theo tài khoản đăng nhập; không sao lưu/khôi phục tùy chọn. Các nhánh cloud không dùng cho luồng nhập tay. Nút **kiểm tra key** là thao tác riêng, chỉ kiểm tra kết nối theo yêu cầu. | Không phải flag thử nghiệm, không tự gỡ. |
+| Smart Receipt AI | Cài đặt AI / người dùng | Off cả Full/Play. Ngoài tùy chọn này còn cần Cloud AI bật, key và debug gate cho phép. | TTL của một fallback là một lượt OCR. Kiểm lại revision trước từng lần gọi model và trước trả kết quả; tắt rồi bật lại hoặc thay key không áp dụng kết quả của lượt cũ. Khi bị chặn, giữ phân tích QR/OCR cục bộ và form chỉnh tay. Không xóa bản nháp/outbox. | Không phải flag thử nghiệm, không tự gỡ. |
+| Auto Capture + gói ngân hàng | Cài đặt Full / người dùng và Android notification access | Full: off, danh sách gợi ý hiện tại không cấp quyền. Play: không có bank listener. | Settings store cục bộ, quyền Android độc lập. Bỏ qua giá trị cũ trong file backup và không đổi cấu hình đang cài; tắt không xóa hàng chờ có sẵn. Không thay đổi luồng listener/worker ở pilot này. | Chỉ thay đổi qua màn cài đặt, không tự gỡ. |
+
+## Cách thử lại và hoàn tác
+
+1. Build QA: `./gradlew :app:assembleFullDebug :app:assemblePlayDebug -Pnotepay.qa.disableSmartReceiptFallback=true`. Giá trị chỉ nhận `true` hoặc `false`; bỏ tham số để chạy build tiêu chuẩn. Dùng test repository và ảnh giả, không có key/tài khoản production.
+2. Trong Gradle test không gọi Gemini thật. `AiSettingsDataStoreTest` kiểm default, cả hai opt-in, debug cap và DataStore đóng/mở lại; `CloudGeminiAdvisorTest` kiểm transport giả có/không có quyền, lỗi offline và đổi consent khi đang gửi; `BackupExportImportTest` kiểm v1/v2/v3 không ghi đè quyền, v3 vẫn round-trip cài đặt portable. Kiểm QR/OCR và thao tác nhập tay trên bản QA không gọi cloud.
+3. Khi bỏ pilot, bỏ cấu hình Gradle, BuildConfig và tham số debug cùng một PR, chạy các ca DataStore/transport/restore Full và Play. **Giữ** opt-in, kiểm revision và quy tắc loại consent khỏi backup. Không chỉnh cờ bằng file JSON, không reset DataStore hoặc DB để hoàn tác.
+
+Giới hạn: không thể thu hồi HTTP đã gửi; test xác nhận không tiếp tục lượt cũ và không áp dụng kết quả sau khi thấy revision mới, không chứng minh hủy kết nối socket hoặc provider đã xóa dữ liệu. Không xác minh điện thoại, build ký, network hay provider thật. Đổi tài khoản ví chung là ranh giới riêng (#89), không dùng cờ này làm account fence. Các phiên bản cũ từng nhập cờ từ backup không ghi lại nguồn của giá trị; bản hiện tại không cố suy đoán/replay lịch sử đó và giữ lựa chọn đang lưu.

@@ -21,9 +21,7 @@ import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
 
-import com.notepay.data.datastore.AiSettingsDataStore
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
@@ -42,7 +40,7 @@ data class LocalImageScanResult(
 }
 
 /**
- * Reads a user-selected screenshot entirely on-device.
+ * Reads a user-selected screenshot on-device before any optional cloud fallback.
  * VietQR's EMV amount (tag 54) is preferred; otherwise ML Kit OCR selects a conservative amount
  * candidate and never uses account numbers or balances as a draft amount.
  * When regex heuristics fail, optionally enhances extraction via Cloud Gemini if configured.
@@ -51,7 +49,6 @@ data class LocalImageScanResult(
 class LocalTransactionImageScanner @Inject constructor(
     @param:ApplicationContext private val context: Context,
     private val cloudAdvisor: CloudGeminiAdvisor,
-    private val aiSettings: AiSettingsDataStore,
     @param:DefaultDispatcher private val defaultDispatcher: CoroutineDispatcher,
 ) {
     suspend fun scan(uri: Uri): LocalImageScanResult = withContext(defaultDispatcher) {
@@ -89,11 +86,7 @@ class LocalTransactionImageScanner @Inject constructor(
                 }
 
                 is com.notepay.domain.ingestion.ParsedTransactionResult.Unrecognized -> {
-                    // Try smart AI extraction if enabled and configured
-                    val aiExtraction =
-                        if (aiSettings.smartReceiptAiEnabled.first() && cloudAdvisor.isConfigured()) {
-                            cloudAdvisor.extractReceiptInfo(ReceiptOcrPiiRedactor.redact(fullRawText))
-                        } else null
+                    val aiExtraction = cloudAdvisor.extractReceiptInfo(fullRawText)
 
                     if (aiExtraction?.amountInCents != null) {
                         val majorUnits = aiExtraction.amountInCents / 100L
