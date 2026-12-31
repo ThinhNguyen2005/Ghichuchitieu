@@ -264,11 +264,15 @@ class BillSplitFlowUiTest {
         composeRule.runOnIdle { assertTrue("No layout result for $label", action(layouts)) }
         assertTrue("Missing layout for $label", layouts.isNotEmpty())
         layouts.forEach { layout ->
-            assertFalse("Clipped height for $label", layout.didOverflowHeight)
+            // Max-line truncation can also set didOverflowHeight; diagnose the
+            // more specific truncation before checking the general height bound.
             assertFalse("Exceeded max lines for $label", layout.multiParagraph.didExceedMaxLines)
             assertTrue("Empty text layout for $label", layout.lineCount > 0)
             for (line in 0 until layout.lineCount) {
                 assertFalse("Ellipsized text for $label", layout.isLineEllipsized(line))
+            }
+            assertFalse("Clipped height for $label", layout.didOverflowHeight)
+            for (line in 0 until layout.lineCount) {
                 val left = layout.getLineLeft(line)
                 val right = layout.getLineRight(line)
                 assertTrue(
