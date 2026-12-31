@@ -28,12 +28,14 @@ import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.performImeAction
@@ -313,26 +315,28 @@ class ProductionLedgerJourneyTest {
             compose.waitUntil(TIMEOUT) { !actualImeShown() }
         }
         assertFalse("Actual keyboard is hidden before split controls", actualImeShown())
-        scrollTo(hasText(label(R.string.billsplit_add_participant))).assertIsDisplayed()
+        awaitDisplayed(isDialog()).assertIsDisplayed()
+        scrollInCreateDialog(hasText(label(R.string.billsplit_add_participant))).assertIsDisplayed()
         for (name in participantNames) {
-            scrollTo(hasText(name) and !hasClickAction()).assertIsDisplayed()
+            scrollInCreateDialog(hasText(name) and !hasClickAction()).assertIsDisplayed()
         }
     }
 
     private fun openBillSplitAndCreate() {
         openBillSplit()
         scrollAndClick(clickText(R.string.billsplit_create_cta))
-        scrollAndClick(hasText(NOTE, substring = true) and hasClickAction())
-        click(clickText(R.string.billsplit_continue))
-        awaitDisplayed(hasText(label(R.string.billsplit_add_participant)))
+        awaitDisplayed(isDialog()).assertIsDisplayed()
+        scrollAndClickInCreateDialog(hasText(NOTE, substring = true) and hasClickAction())
+        clickInCreateDialog(clickText(R.string.billsplit_continue))
+        awaitDisplayed(hasText(label(R.string.billsplit_add_participant)) and insideCreateDialog)
         for (name in listOf(ALICE, BOB)) {
-            scrollTo(hasText(label(R.string.billsplit_person_name)) and hasSetTextAction())
+            scrollInCreateDialog(hasText(label(R.string.billsplit_person_name)) and hasSetTextAction())
                 .performTextInput(name)
-            scrollAndClick(clickDescription(R.string.billsplit_add_person))
+            scrollAndClickInCreateDialog(clickDescription(R.string.billsplit_add_person))
         }
         dismissBillSplitKeyboard(ALICE, BOB)
-        scrollAndClick(clickText(R.string.billsplit_split_include_me))
-        click(clickText(R.string.billsplit_save_invoice_split))
+        scrollAndClickInCreateDialog(clickText(R.string.billsplit_split_include_me))
+        clickInCreateDialog(clickText(R.string.billsplit_save_invoice_split))
         // Feedback from the actual ViewModel after repository completion.
         val message = hasText(label(R.string.feedback_bill_split_created))
         awaitDisplayed(message)
@@ -392,16 +396,34 @@ class ProductionLedgerJourneyTest {
         scrollTo(matcher).assertIsEnabled().performTouchInput { click() }
     }
 
-    private fun scrollTo(matcher: SemanticsMatcher): SemanticsNodeInteraction {
+    // BillSplitCreateSheet is a separate full-screen Dialog with its own
+    // LazyColumn. The activity's underlying scrollable still has semantics;
+    // never scroll it when an uncomposed participant belongs to the Dialog.
+    private val insideCreateDialog = hasAnyAncestor(isDialog())
+
+    private fun scrollInCreateDialog(matcher: SemanticsMatcher) =
+        scrollTo(matcher and insideCreateDialog, hasScrollAction() and insideCreateDialog)
+
+    private fun scrollAndClickInCreateDialog(matcher: SemanticsMatcher) {
+        scrollInCreateDialog(matcher).assertIsEnabled().performTouchInput { click() }
+    }
+
+    private fun clickInCreateDialog(matcher: SemanticsMatcher) {
+        click(matcher and insideCreateDialog)
+    }
+
+    private fun scrollTo(
+        matcher: SemanticsMatcher,
+        scrolling: SemanticsMatcher = hasScrollAction(),
+    ): SemanticsNodeInteraction {
         if (displayedIndices(matcher).size == 1) return awaitDisplayed(matcher)
         if (count(matcher) == 1) {
             compose.onNode(matcher).performScrollTo()
         } else {
             // Lazy item not yet composed. Refuse ambiguous scroll containers
             // rather than clicking an off-screen or different route's control.
-            val scrolling = hasScrollAction()
             val candidates = displayedIndices(scrolling)
-            check(candidates.size == 1) { "Expected a unique visible scroll container" }
+            check(candidates.size == 1) { "Expected a unique visible scroll container; got ${candidates.size}" }
             compose.onAllNodes(scrolling)[candidates.single()].performScrollToNode(matcher)
         }
         return awaitDisplayed(matcher)
@@ -848,15 +870,16 @@ class ProductionLedgerJourneyTest {
     private fun splitOne(note: String) {
         openBillSplit()
         scrollAndClick(clickText(R.string.billsplit_create_cta))
-        scrollAndClick(hasText(note, substring = true) and hasClickAction())
-        click(clickText(R.string.billsplit_continue))
-        awaitDisplayed(hasText(label(R.string.billsplit_add_participant)))
-        scrollTo(hasText(label(R.string.billsplit_person_name)) and hasSetTextAction())
+        awaitDisplayed(isDialog()).assertIsDisplayed()
+        scrollAndClickInCreateDialog(hasText(note, substring = true) and hasClickAction())
+        clickInCreateDialog(clickText(R.string.billsplit_continue))
+        awaitDisplayed(hasText(label(R.string.billsplit_add_participant)) and insideCreateDialog)
+        scrollInCreateDialog(hasText(label(R.string.billsplit_person_name)) and hasSetTextAction())
             .performTextInput("QA Debtor")
-        scrollAndClick(clickDescription(R.string.billsplit_add_person))
+        scrollAndClickInCreateDialog(clickDescription(R.string.billsplit_add_person))
         dismissBillSplitKeyboard("QA Debtor")
-        scrollAndClick(clickText(R.string.billsplit_split_group_only))
-        click(clickText(R.string.billsplit_save_invoice_split))
+        scrollAndClickInCreateDialog(clickText(R.string.billsplit_split_group_only))
+        clickInCreateDialog(clickText(R.string.billsplit_save_invoice_split))
         awaitDisplayed(hasText(label(R.string.feedback_bill_split_created)))
         compose.waitUntil(TIMEOUT) { historyRows().count { it.note == note } == 1 }
         awaitDisplayed(hasText(label(R.string.bill_split_title)))
