@@ -12,7 +12,8 @@ data class BillSplit(
     val isPaid: Boolean = false,
     val memoCode: String,
     val paidAt: Instant? = null,
-    val createdAt: Instant = Clock.System.now()
+    val createdAt: Instant = Clock.System.now(),
+    val reconciliationTxId: Long? = null,
 ) {
     init {
         require(debtorName.isNotBlank()) { "Debtor name must not be blank" }

@@ -1,5 +1,6 @@
 package com.notepay.feature.home
 
+import com.notepay.domain.model.ReconciledTransactionException
 import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -28,6 +29,7 @@ import com.notepay.domain.usecase.GetMonthlySummaryUseCase
 import com.notepay.domain.util.StreakTrackerHelper
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -93,6 +95,8 @@ class HomeViewModel @Inject constructor(
                             },
                         ),
                     )
+                } else if (result.exceptionOrNull() is ReconciledTransactionException) {
+                    _feedback.emit(UiFeedback(context.getString(R.string.feedback_reconciliation_locked), type = FeedbackType.Error))
                 } else {
                     emitDeleteTransactionFailed(transactionId)
                 }
@@ -179,9 +183,10 @@ class HomeViewModel @Inject constructor(
 
     fun toggleBalanceHidden() {
         viewModelScope.launch {
-            appSettingsDataStore.setHomeBalanceHidden(!state.value.isBalanceHidden)
+            val hide = !state.value.isBalanceHidden
+            appSettingsDataStore.setHomeBalanceHidden(hide)
             try {
-                WidgetUpdateHelper.notifyWidgetsDataChanged(context)
+                WidgetUpdateHelper.notifyPrivacyChanged(context, hidden = hide)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -302,7 +307,7 @@ class HomeViewModel @Inject constructor(
         }
         snapshot.baseState.copy(
             isSmartInsightsDismissed = prefs.isSmartTipsDismissed,
-            smartTips = snapshot.smartTipPool,
+            smartTips = snapshot.smartTipPool.toImmutableList(),
             activeSmartTipIndex = selectedTipIndex,
             backgroundPreset = resolvedPreset,
             customBackgroundPath = prefs.customBackgroundPath,
@@ -366,12 +371,12 @@ class HomeViewModel @Inject constructor(
         val baseState = HomeUiState(
             selectedWalletId = validPrimaryId,
             activeWallet = primaryWallet,
-            wallets = wallets,
-            walletsSummary = walletsSummary,
+            wallets = wallets.toImmutableList(),
+            walletsSummary = walletsSummary.toImmutableList(),
             currentBalance = activeSummary?.balance ?: Money.ZERO,
             monthlyIncome = activeSummary?.monthlyIncome ?: Money.ZERO,
             monthlyExpense = activeSummary?.monthlyExpense ?: Money.ZERO,
-            recentTransactions = summary.transactions.take(MaxRecentTransactions),
+            recentTransactions = summary.transactions.take(MaxRecentTransactions).toImmutableList(),
             monthLabel = context.getString(
                 R.string.home_month_label_format,
                 summary.month,

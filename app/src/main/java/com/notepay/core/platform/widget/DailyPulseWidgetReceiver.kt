@@ -4,12 +4,10 @@ import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
 import android.content.Context
 import android.os.Bundle
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeout
 
 class DailyPulseWidgetReceiver : AppWidgetProvider() {
 
@@ -20,23 +18,34 @@ class DailyPulseWidgetReceiver : AppWidgetProvider() {
     ) {
         if (appWidgetIds.isEmpty()) return
         val pendingResult = goAsync()
+        handleUpdate(
+            context = context.applicationContext,
+            appWidgetManager = appWidgetManager,
+            appWidgetIds = appWidgetIds.copyOf(),
+            scope = receiverScope,
+            onFinish = { pendingResult?.finish() },
+        )
+    }
+
+    internal fun handleUpdate(
+        context: Context,
+        appWidgetManager: AppWidgetManager,
+        appWidgetIds: IntArray,
+        scope: CoroutineScope,
+        onFinish: () -> Unit,
+        timeoutMs: Long = WidgetUpdateCoordinator.DEFAULT_TIMEOUT_MS,
+        updateAction: suspend (Context, AppWidgetManager, IntArray) -> Unit = { ctx, manager, ids ->
+            DailyPulseWidgetUpdater.updateNow(ctx, manager, ids)
+        },
+    ): Job {
         val appContext = context.applicationContext
-        receiverScope.launch {
-            try {
-                withTimeout(WIDGET_UPDATE_TIMEOUT_MS) {
-                    DailyPulseWidgetUpdater.updateNow(
-                        appContext,
-                        appWidgetManager,
-                        appWidgetIds,
-                    )
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                // Keep widget receiver resilient if timeout or widget update fails.
-            } finally {
-                pendingResult.finish()
-            }
+        val idsCopy = appWidgetIds.copyOf()
+        return WidgetUpdateCoordinator.launchReceiverUpdate(
+            scope = scope,
+            onFinish = onFinish,
+            timeoutMs = timeoutMs,
+        ) {
+            updateAction(appContext, appWidgetManager, idsCopy)
         }
     }
 
@@ -51,7 +60,6 @@ class DailyPulseWidgetReceiver : AppWidgetProvider() {
     }
 
     private companion object {
-        const val WIDGET_UPDATE_TIMEOUT_MS = 8_000L
         val receiverScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     }
 }

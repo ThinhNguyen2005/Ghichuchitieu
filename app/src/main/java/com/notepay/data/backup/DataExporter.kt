@@ -68,10 +68,11 @@ class DataExporter @Inject constructor(
     }
 
     private fun backupToJson(backup: BackupPackage): String {
+        val exportedTxIds = backup.data.transactions.map { it.id }.toSet()
         val data = JSONObject().apply {
             put("wallets", serializeWallets(backup.data.wallets))
             put("transactions", serializeTransactions(backup.data.transactions))
-            put("billSplits", serializeBillSplits(backup.data.billSplits))
+            put("billSplits", serializeBillSplits(backup.data.billSplits, exportedTxIds))
             put("subscriptions", serializeSubscriptions(backup.data.subscriptions))
             put("debts", serializeDebts(backup.data.debts))
             put("debtPayments", serializeDebtPayments(backup.data.debtPayments))
@@ -131,8 +132,12 @@ class DataExporter @Inject constructor(
         }
     }
 
-    private fun serializeBillSplits(billSplits: List<BillSplitEntity>): JSONArray = JSONArray().apply {
+    private fun serializeBillSplits(
+        billSplits: List<BillSplitEntity>,
+        exportedTxIds: Set<Long>,
+    ): JSONArray = JSONArray().apply {
         billSplits.forEach { b ->
+            val safeReconciliationTxId = b.reconciliationTxId?.takeIf { it in exportedTxIds }
             put(JSONObject().apply {
                 put("id", b.id)
                 put("transactionId", b.transactionId)
@@ -142,6 +147,7 @@ class DataExporter @Inject constructor(
                 put("memoCode", b.memoCode)
                 put("paidAt", b.paidAt ?: JSONObject.NULL)
                 put("createdAt", b.createdAt)
+                put("reconciliationTxId", safeReconciliationTxId ?: JSONObject.NULL)
             })
         }
     }
