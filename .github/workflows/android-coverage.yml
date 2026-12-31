@@ -12,6 +12,7 @@ on:
       - 'scripts/report_unit_test_coverage.py'
       - 'scripts/test_report_unit_test_coverage.py'
       - '.github/workflows/android-coverage.yml'
+      - '.github/actions/setup-robolectric/**'
   pull_request:
     branches: [main]
     paths: *coverage-paths
@@ -29,9 +30,6 @@ jobs:
     name: Domain & Data JVM Coverage (Full and Play)
     runs-on: ubuntu-latest
     timeout-minutes: 40
-    env:
-      ROBOLECTRIC_SDK_VERSION: 14-robolectric-10818077-i7
-      ROBOLECTRIC_SDK_SHA512: 7cdc0b1306e7865f1acd25a363073149654caee5b8e278c5ae37ff4724185724eff39f0b0111800b521e640bb28698d9d2e655134a801569a0f07470e7b5f455
     steps:
       - name: Check out source
         uses: actions/checkout@v7
@@ -52,44 +50,8 @@ jobs:
       - name: Verify evidence parser
         run: python3 -m unittest discover -s scripts -p test_report_unit_test_coverage.py
 
-      - name: Restore pinned Robolectric API 34 SDK
-        uses: actions/cache@v5
-        with:
-          path: ~/.m2/repository/org/robolectric/android-all-instrumented/${{ env.ROBOLECTRIC_SDK_VERSION }}/android-all-instrumented-${{ env.ROBOLECTRIC_SDK_VERSION }}.jar
-          key: robolectric-sdk-${{ env.ROBOLECTRIC_SDK_SHA512 }}
-
-      - name: Verify or fetch Robolectric API 34 from Maven Central
-        shell: bash
-        run: |
-          set -euo pipefail
-          coordinate="org/robolectric/android-all-instrumented/$ROBOLECTRIC_SDK_VERSION"
-          filename="android-all-instrumented-$ROBOLECTRIC_SDK_VERSION.jar"
-          directory="$HOME/.m2/repository/$coordinate"
-          jar="$directory/$filename"
-          verify() { printf '%s  %s\n' "$ROBOLECTRIC_SDK_SHA512" "$1" | sha512sum --check; }
-          if [[ -f "$jar" ]] && verify "$jar"; then
-            exit 0
-          fi
-          mkdir -p "$directory"
-          temporary="$(mktemp "$directory/.android-all.XXXXXX")"
-          trap 'rm -f "$temporary"' EXIT
-          # Both are official Maven Central hostnames. Never use a mismatched response.
-          for host in repo.maven.apache.org repo1.maven.org; do
-            if curl --fail --silent --show-error --proto '=https' --proto-redir '=https' \
-                --location --max-redirs 3 --retry 2 --retry-max-time 90 \
-                --connect-timeout 15 --max-time 90 --output "$temporary" \
-                --write-out "%{http_code} · %{size_download} bytes · $host\n" \
-                "https://$host/maven2/$coordinate/$filename"; then
-              if verify "$temporary"; then
-                mv -- "$temporary" "$jar"
-                exit 0
-              fi
-              echo "Actual SHA-512 received from $host:"
-              sha512sum "$temporary"
-            fi
-          done
-          echo "No official Maven Central endpoint returned the pinned Robolectric SDK." >&2
-          exit 1
+      - name: Set up Robolectric API 34
+        uses: ./.github/actions/setup-robolectric
 
       - name: Execute Full and Play unit tests with JaCoCo
         run: |
@@ -99,6 +61,7 @@ jobs:
       - name: Verify JUnit and record domain/data baseline
         run: |
           set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           mkdir -p app/build/reports/notepay-coverage
           for flavor in full play; do
             python3 scripts/report_unit_test_coverage.py "$flavor" "$GITHUB_SHA" \
