@@ -1,14 +1,11 @@
 package com.notepay.feature.assets
 
 import com.google.common.truth.Truth.assertThat
-import com.notepay.feature.assets.main.AssetsPeriod
 import com.notepay.feature.assets.main.assetsPeriodAt
-import kotlinx.datetime.DateTimeUnit
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.LocalDateTime
 import kotlinx.datetime.LocalTime
 import kotlinx.datetime.TimeZone
-import kotlinx.datetime.minus
 import kotlinx.datetime.toInstant
 import kotlinx.datetime.toLocalDateTime
 import org.junit.Test
@@ -41,9 +38,8 @@ class AssetsPeriodTest {
         val period = assetsPeriodAt(instantAt(2026, 3, 15, 10, 30), zone)
 
         val comparisonStart = Instant.fromEpochMilliseconds(period.comparisonStartMillis).toLocalDateTime(zone)
-        val expectedDate = LocalDate(2026, 3, 15)
-            .minus(AssetsPeriod.COMPARISON_WINDOW_DAYS, DateTimeUnit.DAY)
-        assertThat(comparisonStart.date).isEqualTo(expectedDate)
+        // Thirty calendar days inclusive: February 14 through March 15.
+        assertThat(comparisonStart.date).isEqualTo(LocalDate(2026, 2, 14))
         assertThat(comparisonStart.time).isEqualTo(LocalTime(0, 0))
     }
 

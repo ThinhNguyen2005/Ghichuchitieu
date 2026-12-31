@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -56,6 +57,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -71,7 +73,10 @@ import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.password
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextDecoration
@@ -86,6 +91,7 @@ import com.notepay.core.designsystem.feedback.FeedbackType
 import com.notepay.core.designsystem.feedback.NotePayStatusBanner
 import com.notepay.core.designsystem.feedback.UiFeedback
 import com.notepay.core.designsystem.theme.AppTheme
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -107,16 +113,8 @@ fun AiSettingsScreen(
     val apiKeyClearedMsg = stringResource(R.string.feedback_ai_api_key_cleared)
     val apiKeySaveFailureMsg = stringResource(R.string.ai_key_save_failure)
 
-    var apiKeyInput by rememberSaveable { mutableStateOf("") }
-    var isApiKeyVisible by rememberSaveable { mutableStateOf(false) }
     var showApiKeySheet by rememberSaveable { mutableStateOf(false) }
     var showModelPickerSheet by rememberSaveable { mutableStateOf(false) }
-
-    LaunchedEffect(uiState.apiKey) {
-        if (apiKeyInput.isEmpty() && !uiState.apiKey.isNullOrBlank()) {
-            apiKeyInput = uiState.apiKey.orEmpty()
-        }
-    }
 
     LaunchedEffect(apiKeySaveState, showApiKeySheet) {
         when (apiKeySaveState) {
@@ -137,18 +135,24 @@ fun AiSettingsScreen(
     }
 
     if (showApiKeySheet) {
+        val editor = rememberApiKeyEditorState()
+        val editorScope = rememberCoroutineScope()
+        DisposableEffect(viewModel) {
+            onDispose { viewModel.resetTestState() }
+        }
+        val apiKeyInput = editor.input(uiState.apiKey)
         ApiKeyBottomSheet(
             apiKeyInput = apiKeyInput,
-            isApiKeyVisible = isApiKeyVisible,
+            isApiKeyVisible = editor.isVisible,
             testState = testState,
             apiKeySaveState = apiKeySaveState,
             onApiKeyChange = {
-                apiKeyInput = it
+                editor.edit(it)
                 viewModel.setApiKey(it)
             },
-            onToggleVisibility = { isApiKeyVisible = !isApiKeyVisible },
+            onToggleVisibility = editor::toggleVisibility,
             onPasteFromClipboard = {
-                scope.launch {
+                editorScope.launch {
                     val clip = clipboard.getClipEntry()
                         ?.clipData
                         ?.takeIf { it.itemCount > 0 }
@@ -156,14 +160,15 @@ fun AiSettingsScreen(
                         ?.coerceToText(context)
                         ?.toString()
                         .orEmpty()
+                    ensureActive()
                     if (clip.isNotBlank()) {
-                        apiKeyInput = clip
+                        editor.edit(clip)
                         viewModel.setApiKey(clip)
                     }
                 }
             },
             onClearKey = {
-                apiKeyInput = ""
+                editor.edit("")
                 viewModel.setApiKey("")
             },
             onTestKey = { viewModel.testApiKey(apiKeyInput) },
@@ -585,43 +590,13 @@ private fun ApiKeyBottomSheet(
                 }
             }
 
-            OutlinedTextField(
-                value = apiKeyInput,
-                onValueChange = onApiKeyChange,
-                label = { Text(stringResource(R.string.ai_api_key_label)) },
-                placeholder = { Text(stringResource(R.string.ai_api_key_hint)) },
-                visualTransformation = if (isApiKeyVisible) VisualTransformation.None
-                else PasswordVisualTransformation(),
-                trailingIcon = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = onToggleVisibility) {
-                            Icon(
-                                imageVector = if (isApiKeyVisible) Icons.Rounded.VisibilityOff
-                                else Icons.Rounded.Visibility,
-                                contentDescription = stringResource(
-                                    if (isApiKeyVisible) R.string.cd_hide_api_key else R.string.cd_show_api_key,
-                                ),
-                            )
-                        }
-                        if (apiKeyInput.isNotEmpty()) {
-                            IconButton(onClick = onClearKey) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Clear,
-                                    contentDescription = stringResource(R.string.action_delete),
-                                )
-                            }
-                        } else {
-                            IconButton(onClick = onPasteFromClipboard) {
-                                Icon(
-                                    imageVector = Icons.Rounded.ContentPaste,
-                                    contentDescription = stringResource(R.string.ai_api_key_paste),
-                                )
-                            }
-                        }
-                    }
-                },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
+            ApiKeyInputField(
+                apiKeyInput = apiKeyInput,
+                isApiKeyVisible = isApiKeyVisible,
+                onApiKeyChange = onApiKeyChange,
+                onToggleVisibility = onToggleVisibility,
+                onClearKey = onClearKey,
+                onPasteFromClipboard = onPasteFromClipboard,
             )
 
             // Clickable Link to AI Studio
@@ -688,12 +663,12 @@ private fun ApiKeyBottomSheet(
             }
 
             // Test feedback banner
-            val isTestSuccess = testState is ApiKeyTestState.Success
+            val isTestSuccess = testState == ApiKeyTestState.Success
             val isSaveFailure = apiKeySaveState == ApiKeySaveState.Failure
             val isTestFailure = testState is ApiKeyTestState.Failure
             val testMessage = when (testState) {
-                is ApiKeyTestState.Success -> stringResource(R.string.ai_test_success)
-                is ApiKeyTestState.Failure -> if (testState.error == "empty") {
+                ApiKeyTestState.Success -> stringResource(R.string.ai_test_success)
+                is ApiKeyTestState.Failure -> if (testState.isEmpty) {
                     stringResource(R.string.ai_test_empty_key)
                 } else {
                     stringResource(R.string.ai_test_failure)
@@ -714,6 +689,57 @@ private fun ApiKeyBottomSheet(
             Spacer(modifier = Modifier.height(8.dp))
         }
     }
+}
+
+/** The credential field stays password-typed even during a deliberate visual reveal. */
+@Composable
+internal fun ApiKeyInputField(
+    apiKeyInput: String,
+    isApiKeyVisible: Boolean,
+    onApiKeyChange: (String) -> Unit,
+    onToggleVisibility: () -> Unit,
+    onClearKey: () -> Unit,
+    onPasteFromClipboard: () -> Unit,
+) {
+    OutlinedTextField(
+        value = apiKeyInput,
+        onValueChange = onApiKeyChange,
+        label = { Text(stringResource(R.string.ai_api_key_label)) },
+        placeholder = { Text(stringResource(R.string.ai_api_key_hint)) },
+        visualTransformation = if (isApiKeyVisible) VisualTransformation.None
+        else PasswordVisualTransformation(),
+        trailingIcon = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onToggleVisibility) {
+                    Icon(
+                        imageVector = if (isApiKeyVisible) Icons.Rounded.VisibilityOff
+                        else Icons.Rounded.Visibility,
+                        contentDescription = stringResource(
+                            if (isApiKeyVisible) R.string.cd_hide_api_key else R.string.cd_show_api_key,
+                        ),
+                    )
+                }
+                if (apiKeyInput.isNotEmpty()) {
+                    IconButton(onClick = onClearKey) {
+                        Icon(
+                            imageVector = Icons.Rounded.Clear,
+                            contentDescription = stringResource(R.string.action_delete),
+                        )
+                    }
+                } else {
+                    IconButton(onClick = onPasteFromClipboard) {
+                        Icon(
+                            imageVector = Icons.Rounded.ContentPaste,
+                            contentDescription = stringResource(R.string.ai_api_key_paste),
+                        )
+                    }
+                }
+            }
+        },
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+        modifier = Modifier.fillMaxWidth().semantics { password() },
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

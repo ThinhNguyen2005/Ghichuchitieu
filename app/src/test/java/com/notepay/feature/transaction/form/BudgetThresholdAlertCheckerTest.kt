@@ -13,18 +13,20 @@ import com.notepay.domain.money.Money
 import com.notepay.domain.repository.TransactionRepository
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.verify
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
+import java.math.BigInteger
 import kotlin.time.Instant
 import org.junit.Test
 
 class BudgetThresholdAlertCheckerTest {
 
     private val context: Context = mockk {
-        every { getString(R.string.budget_followup_warning_format, "Ví chính", 80) } returns "80% warning"
-        every { getString(R.string.budget_followup_warning_format, "Ví chính", 99) } returns "99% warning"
-        every { getString(R.string.budget_followup_exceeded_format, "Ví chính", 100) } returns "100% exceeded"
-        every { getString(R.string.budget_followup_exceeded_format, "Ví chính", 125) } returns "125% exceeded"
+        every { getString(R.string.budget_followup_warning_format, "Ví chính", BigInteger.valueOf(80L)) } returns "80% warning"
+        every { getString(R.string.budget_followup_warning_format, "Ví chính", BigInteger.valueOf(99L)) } returns "99% warning"
+        every { getString(R.string.budget_followup_exceeded_format, "Ví chính", BigInteger.valueOf(100L)) } returns "100% exceeded"
+        every { getString(R.string.budget_followup_exceeded_format, "Ví chính", BigInteger.valueOf(125L)) } returns "125% exceeded"
     }
 
     private val wallet = Wallet(
@@ -56,6 +58,32 @@ class BudgetThresholdAlertCheckerTest {
     }
 
     @Test
+    fun `large exact integer amounts still hit each threshold without overflow`() {
+        val limit = 1_000_000_000_000_000_000L
+        assertThat(BudgetThresholdAlertChecker.evaluatePercentage(context, "Ví chính", 799_999_999_999_999_999L, limit))
+            .isNull()
+        assertThat(BudgetThresholdAlertChecker.evaluatePercentage(context, "Ví chính", 800_000_000_000_000_000L, limit)?.message)
+            .isEqualTo("80% warning")
+        assertThat(BudgetThresholdAlertChecker.evaluatePercentage(context, "Ví chính", limit - 1, limit)?.message)
+            .isEqualTo("99% warning")
+        assertThat(BudgetThresholdAlertChecker.evaluatePercentage(context, "Ví chính", limit, limit)?.message)
+            .isEqualTo("100% exceeded")
+    }
+
+    @Test
+    fun `percentage above Int and Long range remains exact`() {
+        val expected = BigInteger("922337203685477580700")
+        every { context.getString(R.string.budget_followup_exceeded_format, "Ví chính", expected) } returns "huge exceeded"
+
+        val result = BudgetThresholdAlertChecker.evaluatePercentage(context, "Ví chính", Long.MAX_VALUE, 1L)
+        assertThat(result?.type).isEqualTo(FeedbackType.Warning)
+        assertThat(result?.message).isEqualTo("huge exceeded")
+        verify(exactly = 1) { context.getString(R.string.budget_followup_exceeded_format, "Ví chính", expected) }
+        assertThat(BudgetThresholdAlertChecker.evaluatePercentage(context, "Ví chính", Long.MIN_VALUE, 1L)).isNull()
+        assertThat(BudgetThresholdAlertChecker.evaluatePercentage(context, "Ví chính", 1L, 0L)).isNull()
+    }
+
+    @Test
     fun `evaluate ignores income transactions even when wallet has budget limit`() = runTest {
         val txRepo = mockk<TransactionRepository>(relaxed = true)
         val incomeTx = Transaction(
@@ -69,6 +97,7 @@ class BudgetThresholdAlertCheckerTest {
 
         val result = BudgetThresholdAlertChecker.evaluate(context, txRepo, incomeTx, wallet)
         assertThat(result).isNull()
+        verify(exactly = 0) { txRepo.observeWalletStats(any(), any()) }
     }
 
     @Test

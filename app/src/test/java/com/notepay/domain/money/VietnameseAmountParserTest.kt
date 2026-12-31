@@ -112,8 +112,19 @@ class VietnameseAmountParserTest {
         val dateStart = input.indexOf("tháng 8")
         val dateRange = dateStart until (dateStart + "tháng 8".length)
         val matches = VietnameseAmountParser.parseAll(input, maskedRanges = listOf(dateRange))
-        assertThat(matches).hasSize(1)
-        assertThat(matches[0].amountMajorVnd).isEqualTo(3_500_000L)
+        assertThat(matches.map { it.amountMajorVnd }).containsExactly(3_500_000L)
+
+        // The single-digit month is ignored even without masking. Use a year that
+        // would be parsed as an amount to prove the mask itself is effective.
+        val explicitDate = "ăn sáng ngày 15/10/2026 50k"
+        val dateText = "ngày 15/10/2026"
+        val start = explicitDate.indexOf(dateText)
+        val fullDateRange = start until (start + dateText.length)
+        val withoutMask = VietnameseAmountParser.parseAll(explicitDate)
+        assertThat(withoutMask.map { it.amountMajorVnd }).containsExactly(2_026L, 50_000L).inOrder()
+        val withMask = VietnameseAmountParser.parseAll(explicitDate, maskedRanges = listOf(fullDateRange))
+        assertThat(withMask.map { it.amountMajorVnd }).containsExactly(50_000L)
+        assertThat(withMask.single().rawText).isEqualTo("50k")
     }
 
     @Test

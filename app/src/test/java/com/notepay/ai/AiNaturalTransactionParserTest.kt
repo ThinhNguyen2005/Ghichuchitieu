@@ -13,6 +13,7 @@ import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
 import kotlinx.datetime.LocalDate
@@ -42,6 +43,7 @@ class AiNaturalTransactionParserTest {
     fun setUp() {
         aiSettings = mockk(relaxed = true) {
             every { cloudAiEnabled } returns flowOf(true)
+            every { cloudAiConsentRevision } returns flowOf(3L)
             every { geminiApiKey } returns flowOf("AIzaSyTestKey123456")
             every { cloudModelName } returns flowOf(AiSettingsDataStore.DEFAULT_MODEL)
         }
@@ -91,6 +93,7 @@ class AiNaturalTransactionParserTest {
     @Test
     fun `does not call AI when cloudAiEnabled is false or API key missing`() = runTest(mainDispatcherRule.testDispatcher) {
         every { aiSettings.cloudAiEnabled } returns flowOf(false)
+        every { aiSettings.cloudAiConsentRevision } returns flowOf(null)
         var calls = 0
         val parser = AiNaturalTransactionParser(
             aiSettings = aiSettings,
@@ -109,6 +112,10 @@ class AiNaturalTransactionParserTest {
         assertThat(calls).isEqualTo(0)
         assertThat(result.drafts).isEqualTo(tier1.drafts)
         assertThat(result.fallbackNotice).isEqualTo(NaturalFallbackNotice.AI_UNAVAILABLE)
+        every { aiSettings.cloudAiConsentRevision } returns flowOf(3L)
+        every { aiSettings.geminiApiKey } returns flowOf(null)
+        assertThat(parser.parseOrFallback("câu phức tạp", tier1, forceAi = true)).isEqualTo(result)
+        assertThat(calls).isEqualTo(0)
     }
 
     @Test
@@ -153,6 +160,35 @@ class AiNaturalTransactionParserTest {
         assertThat(result.drafts[1].amountVnd).isEqualTo(55_000L)
         assertThat(result.drafts[1].category).isEqualTo(Category.COFFEE)
     }
+
+    @Test
+    fun `regrant or key change while transport is in flight cannot revive a parser result or retry`() =
+        runTest(mainDispatcherRule.testDispatcher) {
+            for (offline in listOf(false, true)) {
+                val revision = MutableStateFlow<Long?>(3L)
+                every { aiSettings.cloudAiConsentRevision } returns revision
+                var calls = 0
+                val parser = AiNaturalTransactionParser(
+                    aiSettings = aiSettings,
+                    ioDispatcher = mainDispatcherRule.testDispatcher,
+                    jsonGenerator = NaturalAiJsonGenerator { _, _, _, _ ->
+                        calls++
+                        revision.value = null
+                        revision.value = 5L
+                        if (offline) throw IOException("synthetic offline")
+                        """{"transactions":[{"amountVnd":99999,"type":"EXPENSE","categoryId":"FOOD","note":"old","dateIso":"2026-10-20"}]}"""
+                    },
+                    clock = fixedClock,
+                    timeZone = fixedZone,
+                )
+                val local = sampleTier1(needsAiFallback = true)
+                val result = parser.parseOrFallback("synthetic input", local, forceAi = true)
+                assertThat(calls).isEqualTo(1)
+                assertThat(result.drafts).isEqualTo(local.drafts)
+                assertThat(result.source).isEqualTo(NaturalParseSource.ON_DEVICE)
+                assertThat(result.fallbackNotice).isEqualTo(NaturalFallbackNotice.AI_UNAVAILABLE)
+            }
+        }
 
     @Test
     fun `falls back safely to Tier 1 on network error`() = runTest(mainDispatcherRule.testDispatcher) {

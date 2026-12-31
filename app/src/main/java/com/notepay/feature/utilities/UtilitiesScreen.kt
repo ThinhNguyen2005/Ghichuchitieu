@@ -326,6 +326,7 @@ private fun UserProfileHeaderCard(
         shape = AppTheme.shapes.corner24,
         containerColor = AppTheme.colors.surface,
         enabled = !isLoading,
+        role = Role.Button,
         onClick = {
             performHaptic(HapticFeedbackType.TextHandleMove)
             onCardClick()
