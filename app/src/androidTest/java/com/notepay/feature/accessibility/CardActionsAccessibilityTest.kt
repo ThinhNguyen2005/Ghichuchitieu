@@ -23,6 +23,7 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -203,11 +204,15 @@ class CardActionsAccessibilityTest {
         composeRule.onNodeWithText(
             context.getString(R.string.dialog_delete_confirm_format, itemName),
         ).assertIsDisplayed()
-        composeRule.onNodeWithText(context.getString(R.string.action_cancel)).also(::assertTouchTarget).performClick()
+        val cancel = composeRule.onNode(button and hasClickAction() and hasText(context.getString(R.string.action_cancel)))
+        assertTouchTarget(cancel)
+        cancel.performClick()
         assertEquals(0, deleteCount.get())
 
         delete.performSemanticsAction(SemanticsActions.OnClick)
-        composeRule.onNodeWithText(context.getString(R.string.action_delete)).also(::assertTouchTarget).performClick()
+        val confirm = composeRule.onNode(button and hasClickAction() and hasText(context.getString(R.string.action_delete)))
+        assertTouchTarget(confirm)
+        confirm.performClick()
         composeRule.waitForIdle()
         assertEquals(2, requestCount.get())
         assertEquals(1, deleteCount.get())

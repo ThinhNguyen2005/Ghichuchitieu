@@ -40,18 +40,42 @@ if [[ "$mode" == prepare ]]; then
     apksigner="$(find "$sdk/build-tools" -name apksigner -type f -executable -print | sort -V | tail -n 1)"
     test -x "$apksigner"
     "$apksigner" version > "$evidence/apksigner-version.txt"
+    extract_signer_digest() {
+        local result="$1"
+        local pattern='^(Signer #1|Signer:|V2 Signer:|V2 Signer #1:?|V3\.[01] Signer:|V3\.[01] Signer #1:?) certificate SHA-256 digest: ([0-9a-fA-F]{64})$'
+        local line prefix scheme candidate digest=""
+        local -A seen_schemes=()
+        while IFS= read -r line; do
+            [[ "$line" == *" certificate SHA-256 digest:"* ]] || continue
+            if ! [[ "$line" =~ $pattern ]]; then
+                echo "Unsupported or malformed APK signer certificate output" >&2
+                return 1
+            fi
+            prefix="${BASH_REMATCH[1]}"
+            candidate="${BASH_REMATCH[2],,}"
+            case "$prefix" in
+                V2*) scheme=V2 ;;
+                V3.0*) scheme=V3.0 ;;
+                V3.1*) scheme=V3.1 ;;
+                *) scheme=legacy ;;
+            esac
+            if [[ -n "${seen_schemes[$scheme]+x}" || ( -n "$digest" && "$digest" != "$candidate" ) ]]; then
+                echo "Duplicate signer or different certificates across APK signature schemes" >&2
+                return 1
+            fi
+            seen_schemes[$scheme]=1
+            digest="$candidate"
+        done <<< "$result"
+        [[ -n "$digest" ]] || { echo "Expected one verified APK certificate digest" >&2; return 1; }
+        printf '%s\n' "$digest"
+    }
     cert_digest() {
         local result
         if ! result="$("$apksigner" verify --print-certs "$1")"; then
             echo "APK signature verification failed" >&2
             return 1
         fi
-        local -a digests
-        # Build-tools 37 prints V3.0/V3.1 Signer: rather than the older Signer #1.
-        mapfile -t digests < <(printf '%s\n' "$result" | sed -nE \
-            's/^(Signer #[0-9]+|Signer:|V3\.[01] Signer(:| #[0-9]+:?)) certificate SHA-256 digest: ([0-9a-fA-F]{64})$/\3/p')
-        [[ ${#digests[@]} -eq 1 ]] || { echo "Expected one verified APK certificate digest" >&2; return 1; }
-        printf '%s\n' "${digests[0],,}"
+        extract_signer_digest "$result"
     }
     app_cert="$(cert_digest "$evidence/app-pinned.apk")"
     test_cert="$(cert_digest "$evidence/test-lab.apk")"

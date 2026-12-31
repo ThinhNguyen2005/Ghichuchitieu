@@ -591,9 +591,29 @@ class ProductionLedgerJourneyTest {
         awaitDisplayed(hasText(english.getString(R.string.debtor_detail_title, "QA Debtor")))
     }
 
+    private fun dialogAction(@StringRes id: Int): SemanticsMatcher =
+        SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button) and clickText(id)
+
     private fun assertDeleteDialog(note: String, amount: String) {
         awaitDisplayed(hasText(label(R.string.confirm_delete_bill_title)))
         awaitDisplayed(hasText(english.getString(R.string.dialog_delete_confirm_format, "$note • $amount")))
+        val actionBounds = listOf(R.string.action_cancel, R.string.action_delete).map { id ->
+            val node = awaitDisplayed(dialogAction(id)).assertIsEnabled()
+            val bounds = node.getUnclippedBoundsInRoot()
+            assertTrue("Dialog action width: ${bounds.width}", bounds.width >= 48.dp)
+            assertTrue("Dialog action height: ${bounds.height}", bounds.height >= 48.dp)
+            val semantic = node.fetchSemanticsNode()
+            assertTrue("Dialog action clipped horizontally", semantic.boundsInRoot.width >= semantic.size.width - 2f)
+            assertTrue("Dialog action clipped vertically", semantic.boundsInRoot.height >= semantic.size.height - 2f)
+            semantic.boundsInRoot
+        }
+        val cancel = actionBounds[0]
+        val confirm = actionBounds[1]
+        assertTrue(
+            "Dialog actions overlap at large font scale",
+            cancel.right <= confirm.left + 2f || confirm.right <= cancel.left + 2f ||
+                cancel.bottom <= confirm.top + 2f || confirm.bottom <= cancel.top + 2f,
+        )
     }
 
     @Test
@@ -668,7 +688,7 @@ class ProductionLedgerJourneyTest {
             assertFocusedTarget(first)
             keyboardPress(KeyEvent.KEYCODE_ENTER)
             assertDeleteDialog("QA First", "33.000 đ")
-            tabTo(clickText(R.string.action_cancel), 4)
+            tabTo(dialogAction(R.string.action_cancel), 4)
             keyboardPress(KeyEvent.KEYCODE_ENTER)
             compose.waitUntil(TIMEOUT) { count(hasText(label(R.string.confirm_delete_bill_title))) == 0 }
             awaitFocus(first).assertIsDisplayed()
@@ -679,7 +699,7 @@ class ProductionLedgerJourneyTest {
             assertFocusedTarget(second)
             keyboardPress(KeyEvent.KEYCODE_ENTER)
             assertDeleteDialog("QA Second", "22.000 đ")
-            tabTo(clickText(R.string.action_delete), 4)
+            tabTo(dialogAction(R.string.action_delete), 4)
             keyboardPress(KeyEvent.KEYCODE_ENTER)
             val expected = before.filterNot { it.id == before[1].id }
             compose.waitUntil(TIMEOUT) { historyRows() == expected }
