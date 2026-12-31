@@ -2,10 +2,15 @@ name: Temporary BillSplit Room v14 Schema Export
 on:
   push:
     branches: [fix/issue-85-billsplit-create-once]
+  pull_request:
+    branches: [fix/87-billsplit-reconciliation-feedback]
+    paths:
+      - '.github/workflows/room-schema-export-85.yml'
 permissions:
   contents: read
 jobs:
   export:
+    if: github.event_name == 'push' || github.head_ref == 'fix/issue-85-billsplit-create-once'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
