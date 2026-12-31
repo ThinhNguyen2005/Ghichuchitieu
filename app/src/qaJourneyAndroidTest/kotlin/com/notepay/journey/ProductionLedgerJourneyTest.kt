@@ -1005,6 +1005,30 @@ class ProductionLedgerJourneyTest {
         assertTrue("Action covered by payment footer", semantic.boundsInRoot.bottom <= footer.boundsInRoot.top + 2f)
     }
 
+    private fun actualUnmergedAction(label: SemanticsMatcher): SemanticsMatcher {
+        // A clickable parent may contain a separately clickable QR control.
+        // Match the nearest clickable node that owns the label, never the
+        // parent card merely because that nested action is its descendant.
+        val owner = hasClickAction() and (label or hasAnyDescendant(label))
+        return owner and !hasAnyDescendant(owner)
+    }
+
+    private fun historyCreateAction(): SemanticsMatcher =
+        actualUnmergedAction(hasText(label(R.string.billsplit_create_cta)))
+
+    private fun historyQrAction(): SemanticsMatcher = actualUnmergedAction(
+        hasContentDescription(label(R.string.billsplit_setup_vietqr_short)) or
+            hasContentDescription(label(R.string.billsplit_share_qr_image)),
+    )
+
+    private fun historyActionGeometry(matcher: SemanticsMatcher): String {
+        val nodes = compose.onAllNodes(matcher, useUnmergedTree = true)
+        return nodes.fetchSemanticsNodes().mapIndexed { index, node ->
+            val unclipped = runCatching { nodes[index].getUnclippedBoundsInRoot() }.getOrNull()
+            "visible=${nodes[index].isDisplayed()},clipped=${node.boundsInRoot},unclipped=$unclipped"
+        }.toString()
+    }
+
     private fun historyRouteEvidence(): String {
         val known = linkedMapOf(
             "billSplitTitle" to hasText(label(R.string.bill_split_title)),
@@ -1015,6 +1039,13 @@ class ProductionLedgerJourneyTest {
             "priorTransactionFeedback" to hasText(label(R.string.feedback_transaction_created)),
             "priorSplitFeedback" to hasText(label(R.string.feedback_bill_split_created)),
             "dialog" to isDialog(),
+            "createDialogTitle" to (hasText(label(R.string.quick_add_bill_split_title)) and hasAnyAncestor(isDialog())),
+            "createDialogChooseTransaction" to (hasText(label(R.string.billsplit_choose_transaction)) and hasAnyAncestor(isDialog())),
+            "createDialogParticipants" to (hasText(label(R.string.billsplit_add_participant)) and hasAnyAncestor(isDialog())),
+            "qrDialogClose" to (hasContentDescription(label(R.string.billsplit_close_config)) and hasAnyAncestor(isDialog())),
+            "qrDialogChooseBank" to (hasText(label(R.string.billsplit_choose_receiving_bank)) and hasAnyAncestor(isDialog())),
+            "qrDialogAccount" to (hasText(label(R.string.billsplit_receiving_info)) and hasAnyAncestor(isDialog())),
+            "deleteDialog" to (hasText(label(R.string.confirm_delete_bill_title)) and hasAnyAncestor(isDialog())),
             "scrollContainers" to hasScrollAction(),
         )
         return known.map { (name, matcher) ->
@@ -1022,14 +1053,18 @@ class ProductionLedgerJourneyTest {
             "$name=${nodes.fetchSemanticsNodes().mapIndexed { index, node ->
                 "visible=${nodes[index].isDisplayed()},bounds=${node.boundsInRoot}"
             }}"
-        }.joinToString(", ")
+        }.joinToString(", ") + ", unmergedCreateAction=${historyActionGeometry(historyCreateAction())}" +
+            ", unmergedQrAction=${historyActionGeometry(historyQrAction())}" +
+            ", unmergedCreateTitle=${historyActionGeometry(hasText(label(R.string.quick_add_bill_split_title)) and hasAnyAncestor(isDialog()))}" +
+            ", unmergedQrClose=${historyActionGeometry(hasContentDescription(label(R.string.billsplit_close_config)) and hasAnyAncestor(isDialog()))}"
     }
 
     private fun openHistoryRoute() {
         val list = hasScrollAction()
         val debtor = hasText("QA Debtor") and hasClickAction() and hasAnyAncestor(list)
         val title = hasText(english.getString(R.string.debtor_detail_title, "QA Debtor"))
-        val fab = clickText(R.string.billsplit_create_cta)
+        val fab = historyCreateAction()
+        val qr = historyQrAction()
         val feedback = hasText(label(R.string.feedback_transaction_created)) or
             hasText(label(R.string.feedback_bill_split_created))
         val feedbackSurface = SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite) and
@@ -1051,15 +1086,25 @@ class ProductionLedgerJourneyTest {
                     val raw = target.getUnclippedBoundsInRoot()
                     val clipped = target.fetchSemanticsNode().boundsInRoot
                     val pointer = clipped.center
-                    val fabBounds = displayedIndices(fab).map {
-                        compose.onAllNodes(fab)[it].fetchSemanticsNode().boundsInRoot
+                    val fabNodes = compose.onAllNodes(fab, useUnmergedTree = true)
+                    val fabBounds = fabNodes.fetchSemanticsNodes().mapIndexedNotNull { index, node ->
+                        node.boundsInRoot.takeIf { fabNodes[index].isDisplayed() }
+                    }
+                    val qrNodes = compose.onAllNodes(qr, useUnmergedTree = true)
+                    val qrBounds = qrNodes.fetchSemanticsNodes().mapIndexedNotNull { index, node ->
+                        node.boundsInRoot.takeIf { qrNodes[index].isDisplayed() }
                     }
                     val host = compose.onAllNodes(feedbackSurface, useUnmergedTree = true)
                     val feedbackBounds = host.fetchSemanticsNodes().mapIndexedNotNull { index, node ->
                         node.boundsInRoot.takeIf { host[index].isDisplayed() }
                     }
                     beforeTap = "target=$raw, clipped=$clipped, pointer=$pointer, list=$viewport, " +
-                        "fab=$fabBounds, feedback=$feedbackBounds"
+                        "fab=$fabBounds, qr=$qrBounds, feedback=$feedbackBounds, " +
+                        "unmergedCreateAction=${historyActionGeometry(fab)}, unmergedQrAction=${historyActionGeometry(qr)}"
+                    assertTrue(
+                        "Actual create/QR action must not overlay the debtor pointer: $beforeTap",
+                        fabBounds.none { it.contains(pointer) } && qrBounds.none { it.contains(pointer) },
+                    )
                     assertTrue(
                         "Visible feedback needs an identifiable actual host: $beforeTap",
                         displayedIndices(feedback).isEmpty() || feedbackBounds.isNotEmpty(),
@@ -1069,7 +1114,7 @@ class ProductionLedgerJourneyTest {
                         feedbackBounds.none { it.contains(pointer) },
                     )
                     val usable = clipped.width >= minVisiblePx && clipped.height >= minVisiblePx &&
-                        viewport.contains(pointer) && fabBounds.none { it.contains(pointer) }
+                        viewport.contains(pointer)
                     if (usable) {
                         target.performTouchInput { click() }
                         awaitDisplayed(title)

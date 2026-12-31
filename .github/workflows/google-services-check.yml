@@ -1,0 +1,151 @@
+name: Google Services config compatibility
+
+on:
+  pull_request:
+    branches: [ main ]
+    paths:
+      - 'gradle/libs.versions.toml'
+      - 'build.gradle.kts'
+      - 'app/build.gradle.kts'
+      - 'settings.gradle.kts'
+      - 'gradle/wrapper/**'
+      - '.gitignore'
+      - '.github/workflows/google-services-check.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  synthetic-config:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6
+        with:
+          cache-read-only: true
+      - name: Verify real Google Services tasks with only synthetic config
+        shell: bash
+        run: |
+          set -euo pipefail
+          # No production file, provider, signing or artifact upload. Explicit nonexistent/fixture
+          # override isolates App Check from any runner Firebase CLI state.
+          test ! -e app/google-services.json
+          test -z "$(find . -path './.git' -prune -o \( -name google-services.json -o -name firebase-appcheck.json \) -print)"
+          git check-ignore -q firebase-appcheck.json
+          git check-ignore -q app/firebase-appcheck.json
+          git check-ignore -q app/src/full/firebase-appcheck.json
+          temp="$(mktemp -d)"
+          trap 'rm -f app/google-services.json; rm -rf "$temp"' EXIT
+          python3 - "$temp" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+          packages = ["com.notepay", "com.notepay.debug", "com.notepay.full", "com.notepay.full.debug"]
+          clients = []
+          tokens = {}
+          for number, package in enumerate(packages, 1):
+              app_id = f"1:100000000001:android:000000000000000{number}"
+              clients.append({
+                  "client_info": {
+                      "mobilesdk_app_id": app_id,
+                      "android_client_info": {"package_name": package},
+                  },
+                  "oauth_client": [{"client_id": f"synthetic-{number}.invalid", "client_type": 3}],
+                  "api_key": [{"current_key": f"not-a-real-key-{number}"}],
+              })
+              tokens[app_id] = f"synthetic-appcheck-token-{number}"
+          Path("app/google-services.json").write_text(json.dumps({
+              "project_info": {"project_number": "100000000001", "project_id": "synthetic-notepay"},
+              "client": clients,
+              "configuration_version": "1",
+          }), encoding="utf-8")
+          Path(sys.argv[1], "firebase-appcheck.json").write_text(json.dumps({"tokens": tokens}), encoding="utf-8")
+          PY
+          # Real AGP variant tasks expose their actual application ID, output and debug flag.
+          # Bind each expected client to that task, not merely a set of four XML payloads.
+          cat > "$temp/check.gradle" <<'GROOVY'
+          import javax.xml.parsers.DocumentBuilderFactory
+          import org.gradle.api.artifacts.result.UnresolvedDependencyResult
+
+          gradle.projectsEvaluated {
+              def app = gradle.rootProject.project(":app")
+              def variants = [
+                  PlayRelease: ["com.notepay", 1, false],
+                  PlayDebug: ["com.notepay.debug", 2, true],
+                  FullRelease: ["com.notepay.full", 3, false],
+                  FullDebug: ["com.notepay.full.debug", 4, true],
+              ]
+              def tokenProbe = app.findProperty("notepaySyntheticToken") == "true"
+              // Exercise the plugin's strict dependency checker on actual compile graphs too.
+              app.tasks.register("verifySyntheticGoogleServicesCompileGraphs") {
+                  doLast {
+                      variants.keySet().each { variant ->
+                          def configName = "${variant[0].toLowerCase()}${variant.substring(1)}CompileClasspath".toString()
+                          def result = app.configurations.getByName(configName).incoming.resolutionResult
+                          assert !result.allDependencies.any { it instanceof UnresolvedDependencyResult } : "Unresolved compile dependency"
+                          assert result.allComponents.any { it.moduleVersion?.group == "com.google.firebase" && it.moduleVersion?.name == "firebase-auth" } : "Firebase Auth missing from compile graph"
+                          println("PASS: ${variant} resolved compile graph with Google Services plugin")
+                      }
+                  }
+              }
+              variants.each { variant, spec ->
+                  app.tasks.named("process${variant}GoogleServices").configure {
+                      doLast { task ->
+                          assert task.applicationId.get() == spec[0] : "Incorrect variant application ID"
+                          assert task.debugBuild.get() == spec[2] : "Incorrect variant debug flag"
+                          def appId = "1:100000000001:android:000000000000000${spec[1]}".toString()
+                          assert task.gmpAppId.get().asFile.getText("UTF-8").trim() == appId : "Incorrect variant GMP app ID"
+                          def xml = task.outputDirectory.file("values/values.xml").get().asFile
+                          def factory = DocumentBuilderFactory.newInstance()
+                          factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
+                          def nodes = factory.newDocumentBuilder().parse(xml).getElementsByTagName("string")
+                          def values = [:]
+                          for (int index = 0; index < nodes.length; index++) {
+                              def entry = nodes.item(index)
+                              def key = entry.getAttribute("name")
+                              assert !values.containsKey(key) : "Duplicate generated resource"
+                              values[key] = entry.getTextContent()
+                          }
+                          assert values["google_app_id"] == appId : "Incorrect mapped app ID"
+                          assert values["default_web_client_id"] == "synthetic-${spec[1]}.invalid".toString() : "Incorrect web client"
+                          assert values["google_api_key"] == "not-a-real-key-${spec[1]}".toString() : "Incorrect API key"
+                          assert values["project_id"] == "synthetic-notepay" : "Incorrect project ID"
+                          assert values["gcm_defaultSenderId"] == "100000000001" : "Incorrect sender ID"
+                          if (tokenProbe && spec[2]) {
+                              assert values["firebase_app_check_debug_token"] == "synthetic-appcheck-token-${spec[1]}".toString() : "Incorrect debug token"
+                          } else {
+                              assert !values.containsKey("firebase_app_check_debug_token") : "Unexpected debug token"
+                          }
+                          println("PASS: ${variant} exact synthetic resources; token expected=${tokenProbe && spec[2]}")
+                      }
+                  }
+              }
+          }
+          GROOVY
+          chmod +x gradlew
+          tasks=(:app:processFullDebugGoogleServices :app:processFullReleaseGoogleServices :app:processPlayDebugGoogleServices :app:processPlayReleaseGoogleServices)
+          flags=(--no-configuration-cache --no-build-cache --rerun-tasks --no-daemon --stacktrace -I "$temp/check.gradle")
+          resources=(:app:processFullDebugResources :app:processFullReleaseResources :app:processPlayDebugResources :app:processPlayReleaseResources)
+          ./gradlew "${tasks[@]}" "${resources[@]}" :app:verifySyntheticGoogleServicesCompileGraphs "${flags[@]}" "-Pfirebase.appcheck.configFile=$temp/absent.json" -PnotepaySyntheticToken=false
+          ./gradlew "${tasks[@]}" "${flags[@]}" "-Pfirebase.appcheck.configFile=$temp/firebase-appcheck.json" -PnotepaySyntheticToken=true
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          path = Path("app/google-services.json")
+          data = json.loads(path.read_text(encoding="utf-8"))
+          data["client"] = [client for client in data["client"]
+                            if client["client_info"]["android_client_info"]["package_name"] != "com.notepay.full.debug"]
+          assert len(data["client"]) == 3
+          path.write_text(json.dumps(data), encoding="utf-8")
+          PY
+          if ./gradlew :app:processFullDebugGoogleServices "${flags[@]}" "-Pfirebase.appcheck.configFile=$temp/absent.json" -PnotepaySyntheticToken=false > "$temp/missing.log" 2>&1; then
+              echo "FAIL: missing FullDebug client was accepted" >&2
+              exit 1
+          fi
+          grep -Fq "No matching client found for package name 'com.notepay.full.debug'" "$temp/missing.log"
+          echo "PASS: actual FullDebug task rejected missing client"
