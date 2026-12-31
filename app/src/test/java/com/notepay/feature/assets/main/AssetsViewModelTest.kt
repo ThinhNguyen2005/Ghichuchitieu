@@ -1,6 +1,7 @@
 package com.notepay.feature.assets.main
 
 import android.content.Context
+import androidx.lifecycle.viewModelScope
 import app.cash.turbine.test
 import com.google.common.truth.Truth.assertThat
 import com.notepay.MainDispatcherRule
@@ -26,8 +27,14 @@ import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Rule
 import org.junit.Test
@@ -184,6 +191,11 @@ class AssetsViewModelTest {
         }
     }
 
+    private fun adjustmentItem() = WalletAssetItem(
+        wallet = com.notepay.domain.TestData.wallet(id = 55L).copy(type = WalletType.FUND, currencyCode = "VND"),
+        balance = Money(100L), monthlyIncome = Money.ZERO, monthlyExpense = Money.ZERO, transactionCount = 0,
+    )
+
     @Test
     fun `submitAdjustBalance delegates exact target to repository without direct wallet or transaction writes`() = runTest {
         coEvery { currencyRateRepository.getVndRates() } returns CurrencyRateSnapshot("VND", emptyMap(), "", 0L)
@@ -200,7 +212,7 @@ class AssetsViewModelTest {
         )
 
         viewModel.feedback.test {
-            viewModel.submitAdjustBalance(55L, "VND", 12_000_000_00L)
+            viewModel.submitAdjustBalance(viewModel.openAdjustBalance(adjustmentItem()), 12_000_000_00L)
             val feedback = awaitItem()
             assertThat(feedback.type).isEqualTo(FeedbackType.Success)
             assertThat(feedback.message).isEqualTo("Balance adjusted")
@@ -235,7 +247,7 @@ class AssetsViewModelTest {
         )
 
         viewModel.feedback.test {
-            viewModel.submitAdjustBalance(55L, "VND", Long.MAX_VALUE)
+            viewModel.submitAdjustBalance(viewModel.openAdjustBalance(adjustmentItem()), Long.MAX_VALUE)
             val feedback = awaitItem()
             assertThat(feedback.type).isEqualTo(FeedbackType.Error)
             assertThat(feedback.message).isEqualTo("Balance update failed")
@@ -268,23 +280,23 @@ class AssetsViewModelTest {
             getDebtSummaryUseCase = getDebtSummaryUseCase, transferBetweenWalletsUseCase = transferBetweenWalletsUseCase,
             currencyRateRepository = currencyRateRepository,
         )
-        val item = WalletAssetItem(
-            wallet = com.notepay.domain.TestData.wallet(id = 55L).copy(type = WalletType.FUND),
-            balance = Money(100L), monthlyIncome = Money.ZERO, monthlyExpense = Money.ZERO, transactionCount = 0,
-        )
+        val item = adjustmentItem()
         val firstSheet = viewModel.openAdjustBalance(item)
         viewModel.feedback.test {
             viewModel.submitAdjustBalance(firstSheet, 150L)
             entered.await()
             viewModel.submitAdjustBalance(firstSheet, 150L)
-            release.complete(Unit)
-            assertThat(awaitItem().type).isEqualTo(FeedbackType.Success)
-            advanceUntilIdle()
-            viewModel.submitAdjustBalance(firstSheet, 150L)
+            viewModel.closeAdjustBalance(firstSheet)
             val reopened = viewModel.openAdjustBalance(item)
             assertThat(reopened.requestId).isNotEqualTo(firstSheet.requestId)
             viewModel.closeAdjustBalance(firstSheet)
-            viewModel.submitAdjustBalance(firstSheet, 150L)
+            viewModel.submitAdjustBalance(firstSheet, 151L)
+            viewModel.submitAdjustBalance(reopened, 152L)
+            release.complete(Unit)
+            assertThat(awaitItem().type).isEqualTo(FeedbackType.Success)
+            advanceUntilIdle()
+            viewModel.closeAdjustBalance(firstSheet)
+            viewModel.submitAdjustBalance(firstSheet, 153L)
             coEvery { walletRepository.adjustPersonalBalance(55L, "VND", Money(160L)) } throws ArithmeticException("retry")
             viewModel.submitAdjustBalance(reopened, 160L)
             assertThat(awaitItem().type).isEqualTo(FeedbackType.Error)
@@ -292,10 +304,72 @@ class AssetsViewModelTest {
             coEvery { walletRepository.adjustPersonalBalance(55L, "VND", Money(160L)) } returns Unit
             viewModel.submitAdjustBalance(reopened, 160L)
             assertThat(awaitItem().type).isEqualTo(FeedbackType.Success)
+            advanceUntilIdle()
+            viewModel.submitAdjustBalance(reopened, 161L)
+            coVerify(exactly = 3) { walletRepository.adjustPersonalBalance(any(), any(), any()) }
             expectNoEvents()
         }
         coVerify(exactly = 1) { walletRepository.adjustPersonalBalance(55L, "VND", Money(150L)) }
         coVerify(exactly = 2) { walletRepository.adjustPersonalBalance(55L, "VND", Money(160L)) }
+        coVerify(exactly = 0) { walletRepository.upsert(any()) }
+    }
+
+    @Test
+    fun `displayed adjustment sheet survives independent portfolio refresh`() = runTest {
+        val item = adjustmentItem()
+        val wallets = MutableStateFlow(listOf(item.wallet))
+        var nextQueryRows: List<Wallet>? = null
+        var walletObservations = 0
+        coEvery { walletRepository.observeAll() } answers {
+            walletObservations++
+            nextQueryRows?.let { flowOf(it) } ?: wallets
+        }
+        coEvery { transactionRepository.observeWalletStats(any(), any()) } returns flowOf(emptyList())
+        coEvery { transactionRepository.observeRecentNonTransfers(any()) } returns flowOf(emptyList())
+        coEvery { getDebtSummaryUseCase() } returns flowOf(DebtSummary(Money.ZERO, Money.ZERO, Money.ZERO, 0, 0, 0))
+        coEvery { currencyRateRepository.getVndRates() } returns CurrencyRateSnapshot("VND", emptyMap(), "", 0L)
+        val viewModel = AssetsViewModel(
+            context = context, walletRepository = walletRepository, transactionRepository = transactionRepository,
+            getDebtSummaryUseCase = getDebtSummaryUseCase, transferBetweenWalletsUseCase = transferBetweenWalletsUseCase,
+            currencyRateRepository = currencyRateRepository,
+        )
+        val observed = mutableListOf<AssetsUiState>()
+        val collector = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.state.collect { observed += it }
+        }
+        try {
+            // The real portfolio period flow schedules the next real midnight.
+            // Drain immediate work only; advancing virtual time cannot move Clock.System.
+            runCurrent()
+            assertThat(viewModel.state.value.isLoading).isFalse()
+            assertThat(viewModel.state.value.wallets.single().wallet.id).isEqualTo(item.wallet.id)
+            val observations = walletObservations
+            val target = viewModel.openAdjustBalance(item)
+            runCurrent()
+            assertThat(viewModel.state.value.adjustBalanceWallet).isSameInstanceAs(target)
+            assertThat(walletObservations).isEqualTo(observations)
+            val openedAt = observed.size
+            wallets.value = listOf(item.wallet.copy(initialBalance = Money(999L)))
+            runCurrent()
+            assertThat(viewModel.state.value.wallets.single().balance).isEqualTo(Money(999L))
+            assertThat(viewModel.state.value.adjustBalanceWallet).isSameInstanceAs(target)
+
+            // Require fresh data that only the next actual repository query can supply.
+            nextQueryRows = listOf(item.wallet.copy(initialBalance = Money(1001L)))
+            viewModel.retryLoading()
+            runCurrent()
+            assertThat(walletObservations).isGreaterThan(observations)
+            assertThat(viewModel.state.value.wallets.single().balance).isEqualTo(Money(1001L))
+            assertThat(viewModel.state.value.isLoading).isFalse()
+            assertThat(viewModel.state.value.adjustBalanceWallet).isSameInstanceAs(target)
+            assertThat(viewModel.state.value.isAdjustBalanceSubmitting).isFalse()
+            val refreshStates = observed.drop(openedAt)
+            assertThat(refreshStates).isNotEmpty()
+            assertThat(refreshStates.all { it.adjustBalanceWallet === target }).isTrue()
+        } finally {
+            collector.cancelAndJoin()
+            viewModel.viewModelScope.cancel()
+        }
     }
 
     @Test

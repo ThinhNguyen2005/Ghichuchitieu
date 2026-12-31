@@ -1,10 +1,17 @@
 package com.notepay.feature.debt
 
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertHeightIsAtLeast
+import androidx.compose.ui.test.assertWidthIsAtLeast
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.click
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performClick
@@ -57,7 +64,13 @@ class DebtRecoveryRouteTest {
         composeRule.onNodeWithText(context.getString(R.string.debt_review_export_action)).assertDoesNotExist()
         list.performScrollToNode(hasText("Verified historical owner"))
         composeRule.onNodeWithText("Verified historical owner").assertIsDisplayed().assertHasNoClickAction()
-        composeRule.onNodeWithText(context.getString(R.string.debt_action_add)).assertIsDisplayed().assertIsEnabled().performClick()
+        val addAction = context.getString(R.string.debt_action_add)
+        val addButton = hasText(addAction) and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button)
+        list.performScrollToNode(addButton)
+        composeRule.onNode(addButton)
+            .assertIsDisplayed().assertIsEnabled()
+            .assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp)
+            .performTouchInput { click() }
         composeRule.runOnIdle { org.junit.Assert.assertEquals(1, addRequests) }
     }
     @Test
@@ -119,7 +132,13 @@ class DebtRecoveryRouteTest {
         composeRule.onNodeWithText(counts).assertIsDisplayed().assertHasNoClickAction()
         list.performScrollToNode(hasText(action))
         composeRule.onNodeWithText(action).assertIsDisplayed().performClick()
-        composeRule.onNodeWithText(context.getString(R.string.debt_action_add)).assertIsDisplayed().assertIsEnabled().performClick()
+        val addAction = context.getString(R.string.debt_action_add)
+        val addButton = hasText(addAction) and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button)
+        list.performScrollToNode(addButton)
+        composeRule.onNode(addButton)
+            .assertIsDisplayed().assertIsEnabled()
+            .assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp)
+            .performTouchInput { click() }
         composeRule.runOnIdle {
             org.junit.Assert.assertEquals(1, exports)
             org.junit.Assert.assertEquals(1, adds)

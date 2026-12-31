@@ -475,10 +475,11 @@ fun AssetsScreen(
             )
         }
 
-        state.adjustBalanceWallet?.let { target ->
+        state.adjustBalanceWallet?.takeIf { viewModel.isAdjustmentOriginCurrent() }?.let { target ->
             key(target.requestId) {
                 AdjustBalanceBottomSheet(
                     item = target.item,
+                    isSubmitting = state.isAdjustBalanceSubmitting,
                     onDismiss = { viewModel.closeAdjustBalance(target) },
                     onConfirm = { newBalanceCents ->
                         viewModel.submitAdjustBalance(target, newBalanceCents)
@@ -665,6 +666,7 @@ private fun AssetsQuickActionCard(
 @Composable
 private fun AdjustBalanceBottomSheet(
     item: WalletAssetItem,
+    isSubmitting: Boolean,
     onDismiss: () -> Unit,
     onConfirm: (newBalanceCents: Long) -> Unit,
 ) {
@@ -715,6 +717,7 @@ private fun AdjustBalanceBottomSheet(
             )
             OutlinedTextField(
                 value = input,
+                enabled = !isSubmitting,
                 onValueChange = { raw ->
                     input = CurrencyAmountParser.sanitizeInput(raw, currencyCode, allowNegative = true)
                     if (hasError) hasError = false
@@ -753,6 +756,7 @@ private fun AdjustBalanceBottomSheet(
                     Text(stringResource(R.string.action_cancel))
                 }
                 Button(
+                    enabled = !isSubmitting,
                     onClick = {
                         val parsedCents = CurrencyAmountParser.parseToMoney(
                             raw = input,

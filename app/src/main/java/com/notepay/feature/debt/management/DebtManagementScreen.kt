@@ -364,7 +364,7 @@ fun DebtManagementContent(
 
                     // Khi danh sách trống, nút "Thêm khoản nợ" đã nằm giữa màn nên ẩn FAB để
                     // không có hai nút cùng một chức năng.
-                    if (uiState.isLoading || uiState.debts.isNotEmpty() || uiState.hasReviewHistory) {
+                    if (uiState.isLoading || uiState.debts.isNotEmpty()) {
                         ExtendedFloatingActionButton(
                             onClick = onAddClick,
                             containerColor = AppTheme.colors.ink,
@@ -571,6 +571,24 @@ private fun DebtListPane(
                 }
 
                 if (uiState.hasReviewHistory) {
+                    // Recovery-only content does not use the overlay FAB: keep the
+                    // normal local creation action visible and scroll-accessible,
+                    // separate from all non-actionable historical rows.
+                    if (uiState.debts.isEmpty()) {
+                        item(key = "debt-recovery-add") {
+                            Button(
+                                onClick = onAddClick,
+                                modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 56.dp),
+                                shape = AppTheme.shapes.capsule,
+                            ) {
+                                Icon(Icons.Rounded.Add, contentDescription = null)
+                                Text(
+                                    text = stringResource(R.string.debt_action_add),
+                                    modifier = Modifier.padding(start = 8.dp),
+                                )
+                            }
+                        }
+                    }
                     item(key = "debt-recovery-header") {
                         DebtRecoveryHeader(
                             onExportLocal = onLocalReviewExport?.takeIf { uiState.reviewMetadata?.hasExportableCounts == true },

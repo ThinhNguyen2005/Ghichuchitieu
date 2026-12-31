@@ -211,9 +211,13 @@ class WalletBalanceAdjustmentTest {
     @Test
     fun `wallet archived after target capture refuses delayed adjustment without writes`() = runTest {
         val original = wallet(1L, 100L)
+        val other = wallet(2L, 200L)
         database.walletDao().upsert(original)
-        val entries = listOf(entry(1L, 1L, 50L, "INCOME"))
+        database.walletDao().upsert(other)
+        val entries = listOf(entry(1L, 1L, 50L, "INCOME"), entry(2L, 2L, 30L, "EXPENSE"))
         entries.forEach { database.transactionDao().upsert(it) }
+        val displayed = requireNotNull(repository.getById(1L))
+        assertThat(displayed.isArchived).isFalse()
         val origin = requireNotNull(authority.permit.value)
         // Same ledger epoch and actor: stale target must still be refused by
         // the current row archived guard rather than merely stale origin.
@@ -224,7 +228,7 @@ class WalletBalanceAdjustmentTest {
                 authority.withOrigin(origin) {
                     ready.complete(Unit)
                     release.await()
-                    repository.adjustPersonalBalance(1L, "VND", Money(150L))
+                    repository.adjustPersonalBalance(displayed.id, displayed.currencyCode, Money(150L))
                 }
             }
         }
@@ -235,11 +239,13 @@ class WalletBalanceAdjustmentTest {
         release.complete(Unit)
         assertThat(result.await().exceptionOrNull()).isInstanceOf(IllegalArgumentException::class.java)
         assertThat(database.walletDao().getById(1L)).isEqualTo(archived)
+        assertThat(database.walletDao().getById(2L)).isEqualTo(other)
         assertEntriesUnchanged(entries)
 
         repository.setArchived(1L, false)
         authority.withOrigin(origin) { repository.adjustPersonalBalance(1L, "VND", Money(175L)) }
         assertThat(database.walletDao().getById(1L)?.initialBalanceCents).isEqualTo(125L)
+        assertThat(database.walletDao().getById(2L)).isEqualTo(other)
         assertEntriesUnchanged(entries)
     }
 

@@ -139,6 +139,60 @@ class LedgerDeferredUiOriginRoomTest {
     }
 
     @Test
+    fun adjustmentSheetClosesOnAuthorityBoundaryAndOldTargetCannotWriteButFreshCan() = runTest {
+        val initial = requireNotNull(database.walletDao().getById(1L)).copy(walletType = "FUND", initialBalanceCents = 100L)
+        database.walletDao().upsert(initial)
+        val rates = mockk<com.notepay.data.remote.CurrencyRateRepository>()
+        coEvery { rates.getVndRates() } returns com.notepay.data.remote.CurrencyRateSnapshot("VND", emptyMap(), "", 0L)
+        val debtSummary = mockk<com.notepay.domain.usecase.debt.GetDebtSummaryUseCase>()
+        every { debtSummary() } returns flowOf(com.notepay.domain.usecase.debt.DebtSummary(
+            totalToCollect = com.notepay.domain.money.Money.ZERO,
+            totalToPay = com.notepay.domain.money.Money.ZERO,
+            netBalance = com.notepay.domain.money.Money.ZERO,
+            activeDebtsCount = 0, overdueCount = 0, dueTodayCount = 0,
+        ))
+        fun viewModel() = com.notepay.feature.assets.main.AssetsViewModel(
+            context = context, walletRepository = walletRepo, transactionRepository = txRepo,
+            getDebtSummaryUseCase = debtSummary, transferBetweenWalletsUseCase = mockk(),
+            currencyRateRepository = rates, ledgerAuthority = authority,
+        )
+        suspend fun item() = com.notepay.feature.assets.main.WalletAssetItem(
+            wallet = requireNotNull(walletRepo.getById(1L)), balance = com.notepay.domain.money.Money(100L),
+            monthlyIncome = com.notepay.domain.money.Money.ZERO, monthlyExpense = com.notepay.domain.money.Money.ZERO,
+            transactionCount = 0,
+        )
+        val oldVm = viewModel()
+        try {
+            val target = oldVm.openAdjustBalance(item())
+            withContext(Dispatchers.IO) {
+                withTimeout(10_000L) { oldVm.state.first { it.adjustBalanceWallet === target } }
+            }
+            val actor = UUID.fromString("22222222-2222-4222-8222-222222222222")
+            authority.open(authority.beginBoundary(), LedgerAuthority.VerifiedActor(actor, "synthetic-asset-b"))
+            assertThat(oldVm.isAdjustmentOriginCurrent()).isFalse()
+            withContext(Dispatchers.IO) {
+                withTimeout(10_000L) { oldVm.state.first { it.adjustBalanceWallet == null } }
+            }
+            oldVm.submitAdjustBalance(target, 900L)
+            assertThat(database.walletDao().getById(1L)).isEqualTo(initial)
+            val fresh = viewModel()
+            try {
+                fresh.feedback.test {
+                    val newTarget = fresh.openAdjustBalance(item())
+                    fresh.submitAdjustBalance(newTarget, 250L)
+                    assertThat(awaitItem().type).isEqualTo(FeedbackType.Success)
+                }
+                assertThat(database.walletDao().getById(1L)?.initialBalanceCents).isEqualTo(250L)
+                assertThat(database.syncOutboxDao().getAll()).isEmpty()
+            } finally {
+                fresh.viewModelScope.cancel()
+            }
+        } finally {
+            oldVm.viewModelScope.cancel()
+        }
+    }
+
+    @Test
     fun renewalExpenseAndDueDateAreAtomicAndSameDueCannotBePaidTwice() = runTest {
         val repository = com.notepay.data.repository.SubscriptionRepositoryImpl(
             database.subscriptionDao(), com.notepay.data.mapper.SubscriptionMapper(), authority,

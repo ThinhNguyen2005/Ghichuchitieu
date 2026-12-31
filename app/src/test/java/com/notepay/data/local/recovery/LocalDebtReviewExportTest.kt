@@ -31,10 +31,10 @@ import org.junit.After
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
-import org.robolectric.shadows.ShadowContentResolver
 
 /** Real Room and actual ContentResolver file/provider boundary. No hosted or physical SAF claim. */
 @RunWith(RobolectricTestRunner::class)
@@ -185,11 +185,16 @@ class LocalDebtReviewExportTest {
         val ticket = exporter.capture(origin)
         assertThat(exporter.write(ticket, Uri.fromFile(root))).isEqualTo(LocalDebtReviewExportResult.PossiblePartial)
         val backing = File(root, "provider.txt")
-        val provider = WriteOnlyProvider(backing)
-        ShadowContentResolver.registerProviderInternal("test.local.debt.review", provider)
+        val provider = Robolectric.setupContentProvider(WriteOnlyProvider::class.java, "test.local.debt.review")
+        provider.target = backing
         val uri = Uri.parse("content://test.local.debt.review/document")
-        assertThat(exporter.write(exporter.capture(origin), uri)).isEqualTo(LocalDebtReviewExportResult.WrittenNotVerified)
+        val result = exporter.write(exporter.capture(origin), uri)
+        // Prove actual provider write and denied read-back, rather than treating
+        // a provider registration/open failure as an unverifiable successful write.
+        assertThat(provider.writes).isEqualTo(1)
         assertThat(backing.readText()).contains(context.getString(R.string.debt_review_export_warning))
+        assertThat(provider.deniedReads).isEqualTo(1)
+        assertThat(result).isEqualTo(LocalDebtReviewExportResult.WrittenNotVerified)
     }
 
     @Test fun accountOnlyCannotExportButUnknownOnlyAggregateCanWithoutRawDetails() = runTest {
@@ -243,7 +248,10 @@ class LocalDebtReviewExportTest {
         }
     }
 
-    private class WriteOnlyProvider(private val target: File) : ContentProvider() {
+    class WriteOnlyProvider : ContentProvider() {
+        lateinit var target: File
+        var writes = 0
+        var deniedReads = 0
         override fun onCreate() = true
         override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): Cursor? = null
         override fun getType(uri: Uri) = "text/plain"
@@ -251,7 +259,11 @@ class LocalDebtReviewExportTest {
         override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?) = 0
         override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?) = 0
         override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
-            if (!mode.contains('w')) throw FileNotFoundException("read-back unavailable")
+            if (!mode.contains('w')) {
+                deniedReads++
+                throw FileNotFoundException("read-back unavailable")
+            }
+            writes++
             return ParcelFileDescriptor.open(target,
                 ParcelFileDescriptor.MODE_CREATE or ParcelFileDescriptor.MODE_TRUNCATE or ParcelFileDescriptor.MODE_WRITE_ONLY)
         }

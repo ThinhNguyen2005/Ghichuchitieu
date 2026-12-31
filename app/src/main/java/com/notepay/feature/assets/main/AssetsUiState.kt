@@ -58,6 +58,7 @@ data class AssetsUiState(
     val rates: Map<String, BigDecimal>? = null,
     val ratesLastUpdated: String? = null,
     val adjustBalanceWallet: WalletBalanceAdjustmentTarget? = null,
+    val isAdjustBalanceSubmitting: Boolean = false,
     val excludedWalletCount: Int = 0,
     val isCloudConfigured: Boolean = false,
     val isSharedActionSubmitting: Boolean = false,

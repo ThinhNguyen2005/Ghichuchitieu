@@ -34,6 +34,7 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -118,18 +119,28 @@ class AssetsViewModel internal constructor(
     private val pendingSyncCountFlow: Flow<Int> =
         sharedWalletRepository?.observePendingSyncCount() ?: flowOf(0)
 
+    // Keep the displayed sheet and submission state independent of repository
+    // queries, so refreshing the portfolio cannot discard the user's draft.
+    private val adjustmentAdmission = ledgerAuthority?.permit?.map { ledgerOrigin.isCurrent() } ?: flowOf(true)
+    private val adjustmentState = combine(_adjustBalanceWallet, adjustBalanceSubmission, adjustmentAdmission) { target, submission, admitted ->
+        if (admitted && ledgerOrigin.isCurrent()) target to (submission != null) else null to false
+    }
+
     val state: StateFlow<AssetsUiState> = combine(
         observeAssets(),
         _isSharedActionSubmitting,
         pendingSyncCountFlow,
         _isSyncingOutbox,
-    ) { base, sharedSubmitting, pendingCount, syncingOutbox ->
+        adjustmentState,
+    ) { base, sharedSubmitting, pendingCount, syncingOutbox, adjustment ->
         val cloudConfigured = sharedWalletRepository?.isCloudConfigured == true
         base.copy(
             isCloudConfigured = cloudConfigured,
             isSharedActionSubmitting = sharedSubmitting,
             pendingSyncCount = pendingCount,
             isSyncingOutbox = syncingOutbox,
+            adjustBalanceWallet = adjustment.first,
+            isAdjustBalanceSubmitting = adjustment.second,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -140,7 +151,6 @@ class AssetsViewModel internal constructor(
     private data class ObserveTuple(
         val period: AssetsPeriod,
         val allocMode: AllocationMode,
-        val adjustWallet: WalletBalanceAdjustmentTarget?,
         val ratesSnapshot: CurrencyRateSnapshot?,
     )
 
@@ -149,10 +159,9 @@ class AssetsViewModel internal constructor(
         assetsPeriodFlow(),
         retryVersion,
         _allocationMode,
-        _adjustBalanceWallet,
         _ratesSnapshot,
-    ) { period, _, allocMode, adjustWallet, ratesSnapshot ->
-        ObserveTuple(period, allocMode, adjustWallet, ratesSnapshot)
+    ) { period, _, allocMode, ratesSnapshot ->
+        ObserveTuple(period, allocMode, ratesSnapshot)
     }.flatMapLatest { tuple ->
         combine(
             walletRepository.observeAll(),
@@ -166,7 +175,6 @@ class AssetsViewModel internal constructor(
                 nonTransferTxs = nonTransferTxs,
                 debtSummary = debtSummary,
                 allocationMode = tuple.allocMode,
-                adjustWallet = tuple.adjustWallet,
                 ratesSnapshot = tuple.ratesSnapshot,
             ).copy(rates = tuple.ratesSnapshot?.rates)
         }.onStart { emit(AssetsUiState()) }
@@ -278,36 +286,34 @@ class AssetsViewModel internal constructor(
     }
 
     fun openAdjustBalance(item: WalletAssetItem): WalletBalanceAdjustmentTarget {
-        // Each displayed sheet has an independent identity, even when reopened
-        // for the same unchanged wallet. Old click callbacks cannot target it.
-        return WalletBalanceAdjustmentTarget(UUID.randomUUID().toString(), item).also { _adjustBalanceWallet.value = it }
+        // A new sheet has its own identity; a stale origin cannot open a sheet.
+        return WalletBalanceAdjustmentTarget(UUID.randomUUID().toString(), item).also {
+            if (ledgerOrigin.isCurrent()) _adjustBalanceWallet.value = it
+        }
     }
+
+    fun isAdjustmentOriginCurrent(): Boolean = ledgerOrigin.isCurrent()
 
     fun closeAdjustBalance(target: WalletBalanceAdjustmentTarget) {
         _adjustBalanceWallet.compareAndSet(target, null)
     }
 
     fun submitAdjustBalance(target: WalletBalanceAdjustmentTarget, newBalanceCents: Long) {
-        if (_adjustBalanceWallet.value !== target) return
-        submitAdjustBalance(target.item.wallet.id, target.item.wallet.currencyCode, newBalanceCents, target)
-    }
-
-    internal fun submitAdjustBalance(
-        walletId: Long, expectedCurrencyCode: String, newBalanceCents: Long,
-        displayedTarget: WalletBalanceAdjustmentTarget? = null,
-    ) {
+        if (_adjustBalanceWallet.value !== target || !ledgerOrigin.isCurrent()) return
         val submission = Any()
         if (!adjustBalanceSubmission.compareAndSet(null, submission)) return
         val job = viewModelScope.launch {
             try {
-                if (displayedTarget != null && _adjustBalanceWallet.value !== displayedTarget) return@launch
+                if (_adjustBalanceWallet.value !== target || !ledgerOrigin.isCurrent()) return@launch
                 ledgerOrigin.run {
-                    walletRepository.adjustPersonalBalance(walletId, expectedCurrencyCode, Money(newBalanceCents))
+                    walletRepository.adjustPersonalBalance(
+                        target.item.wallet.id,
+                        target.item.wallet.currencyCode,
+                        Money(newBalanceCents),
+                    )
                 }
                 if (!ledgerOrigin.isCurrent()) return@launch
-                if (displayedTarget == null || _adjustBalanceWallet.value === displayedTarget) {
-                    _adjustBalanceWallet.value = null
-                }
+                _adjustBalanceWallet.compareAndSet(target, null)
                 _feedback.emit(
                     UiFeedback(
                         message = context.getString(R.string.wallet_adjust_success),
@@ -327,8 +333,8 @@ class AssetsViewModel internal constructor(
                 adjustBalanceSubmission.compareAndSet(submission, null)
             }
         }
-        // Also release if the ViewModel scope was cancelled before body entry.
-        // The exact token prevents a late completion clearing a newer request.
+        // Release even if the scope is cancelled before the coroutine body starts.
+        // A late completion cannot clear a newer submission.
         job.invokeOnCompletion { adjustBalanceSubmission.compareAndSet(submission, null) }
     }
 
