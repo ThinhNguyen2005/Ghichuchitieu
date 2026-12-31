@@ -9,6 +9,8 @@ import com.notepay.core.platform.widget.WidgetUpdateCoordinator.WidgetKind
 import com.notepay.data.datastore.AppSettingsDataStore
 import com.notepay.data.datastore.BudgetSettings
 import com.notepay.data.datastore.BudgetSettingsStore
+import com.notepay.data.local.DatabaseReadiness
+import com.notepay.R
 import com.notepay.data.remote.CurrencyRateRepository
 import com.notepay.data.remote.CurrencyRateSnapshot
 import com.notepay.domain.analytics.DailyPulse
@@ -17,6 +19,8 @@ import com.notepay.domain.money.Money
 import com.notepay.domain.repository.TransactionRepository
 import com.notepay.domain.repository.WalletRepository
 import com.notepay.domain.usecase.GetMonthlySummaryUseCase
+import io.mockk.coEvery
+import io.mockk.verify
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.CancellationException
@@ -36,6 +40,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.IOException
@@ -1193,6 +1198,81 @@ class WidgetUpdateCoordinatorTest {
         transactions = emptyList(),
     )
 
+    @Test
+    fun `slow unavailable spent glance cannot overwrite a recovered generation`() = runTest {
+        val coordinator = WidgetUpdateCoordinator()
+        val context = RuntimeEnvironment.getApplication()
+        val manager = mockk<AppWidgetManager>(relaxed = true)
+        val commits = mutableListOf<RemoteViews>()
+        every { manager.updateAppWidget(any<Int>(), any<RemoteViews>()) } answers {
+            commits.add(secondArg())
+        }
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val blocked = mockk<DatabaseReadiness> {
+            coEvery { ensureReady() } coAnswers {
+                entered.complete(Unit)
+                release.await()
+                false
+            }
+        }
+        val oldEntry = createSpentGlanceEntryPoint(
+            createWallet(1L, "Synthetic A"), flowOf(createSummary(12, 100L)), flowOf(false),
+        )
+        every { oldEntry.databaseReadiness() } returns blocked
+        val newEntry = createSpentGlanceEntryPoint(
+            createWallet(2L, "Synthetic B"), flowOf(createSummary(12, 200L)), flowOf(false),
+        )
+        val recoveredViews = mockk<RemoteViews>()
+        val old = async {
+            WidgetUpdateHelper.updateSpentGlanceWidgetsNow(
+                context, manager, intArrayOf(91), coordinator = coordinator,
+                entryPointProvider = { oldEntry },
+                viewFactory = { _, _ -> error("Blocked database must not read financial state") },
+            )
+        }
+        entered.await()
+        val recovered = WidgetUpdateHelper.updateSpentGlanceWidgetsNow(
+            context, manager, intArrayOf(91), coordinator = coordinator,
+            entryPointProvider = { newEntry }, viewFactory = { _, _ -> recoveredViews },
+        )
+        release.complete(Unit)
+        assertThat(recovered).isEqualTo(UpdateResult.COMMITTED)
+        assertThat(old.await()).isEqualTo(UpdateResult.STALE_DROPPED)
+        assertThat(commits).containsExactly(recoveredViews)
+        verify(exactly = 0) { oldEntry.walletRepository() }
+    }
+
+    @Test
+    fun `daily pulse masks before probing blocked storage and unavailable is gated`() = runTest {
+        val coordinator = WidgetUpdateCoordinator()
+        val context = RuntimeEnvironment.getApplication()
+        val manager = mockk<AppWidgetManager>(relaxed = true)
+        val commits = mutableListOf<RemoteViews>()
+        every { manager.updateAppWidget(any<Int>(), any<RemoteViews>()) } answers {
+            commits.add(secondArg())
+        }
+        val mask = mockk<RemoteViews>()
+        val blocked = mockk<DatabaseReadiness> {
+            coEvery { ensureReady() } coAnswers {
+                assertThat(commits).containsExactly(mask)
+                false
+            }
+        }
+        val entry = createDailyPulseEntryPoint(flowOf(true))
+        every { entry.databaseReadiness() } returns blocked
+        val result = DailyPulseWidgetUpdater.updateNow(
+            context, manager, intArrayOf(92), coordinator = coordinator,
+            entryPointProvider = { entry },
+            maskFactory = { mask },
+            viewFactory = { _, _, _ -> error("Blocked database must not read financial state") },
+        )
+        assertThat(result).isEqualTo(UpdateResult.COMMITTED)
+        assertThat(commits).hasSize(2)
+        assertThat(commits.last().layoutId).isEqualTo(R.layout.widget_storage_unavailable)
+        verify(exactly = 0) { entry.transactionRepository() }
+    }
+
     private fun createSpentGlanceEntryPoint(
         wallet: Wallet,
         summaryFlow: Flow<GetMonthlySummaryUseCase.Summary>,
@@ -1211,6 +1291,9 @@ class WidgetUpdateCoordinatorTest {
             every { homeBalanceHidden } returns hiddenFlow
         }
         return mockk<WidgetEntryPoint>(relaxed = true) {
+            every { databaseReadiness() } returns mockk<DatabaseReadiness> {
+                coEvery { ensureReady() } returns true
+            }
             every { walletRepository() } returns walletRepo
             every { getMonthlySummaryUseCase() } returns summaryUseCase
             every { budgetSettingsStore() } returns budgetStore
@@ -1241,6 +1324,9 @@ class WidgetUpdateCoordinatorTest {
             every { homeBalanceHidden } returns hiddenFlow
         }
         return mockk<WidgetEntryPoint>(relaxed = true) {
+            every { databaseReadiness() } returns mockk<DatabaseReadiness> {
+                coEvery { ensureReady() } returns true
+            }
             every { transactionRepository() } returns txRepo
             every { walletRepository() } returns walletRepo
             every { currencyRateRepository() } returns rateRepo

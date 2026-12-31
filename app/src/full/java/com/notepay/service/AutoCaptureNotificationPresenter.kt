@@ -382,3 +382,20 @@ internal fun NotePayNotificationListenerService.showErrorNotification(
 
     manager.notify(NotePayNotificationListenerService.NOTIFICATION_ID + 1, notification)
 }
+
+
+/** Report a blocked storage gate once; never reserve a dedupe key or save a transaction. */
+internal suspend fun NotePayNotificationListenerService.ensureStorageReadyForCapture(): Boolean {
+    if (databaseReadiness.ensureReady()) {
+        storageFailureReported.set(false)
+        return true
+    }
+    if (storageFailureReported.compareAndSet(false, true) && NotificationHelper.hasNotificationPermission(this)) {
+        try {
+            showErrorNotification(getString(R.string.storage_unavailable_title), getString(R.string.storage_capture_paused))
+        } catch (_: SecurityException) {
+            // Permission can be revoked during notification delivery.
+        }
+    }
+    return false
+}

@@ -1,6 +1,8 @@
 package com.notepay.worker
 
 import android.content.Context
+import androidx.work.workDataOf
+import com.notepay.data.local.DatabaseReadiness
 import androidx.hilt.work.HiltWorker
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
@@ -28,12 +30,14 @@ class SharedWalletSyncWorker @AssistedInject constructor(
     @Assisted context: Context,
     @Assisted workerParams: WorkerParameters,
     private val sharedWalletRepository: SharedWalletRepository,
+    private val databaseReadiness: DatabaseReadiness,
 ) : CoroutineWorker(context, workerParams) {
 
     override suspend fun doWork(): Result {
         if (!sharedWalletRepository.isCloudConfigured) {
             return Result.success()
         }
+        if (!databaseReadiness.ensureReady()) return Result.failure(workDataOf("reason" to "storage_unavailable"))
         return try {
             val outcome = sharedWalletRepository.syncAllSharedWallets()
             val summary = outcome.getOrNull()
