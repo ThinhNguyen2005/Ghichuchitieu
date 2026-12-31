@@ -19,8 +19,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Coordinates asynchronous widget refreshes per widget kind and ID so older, slower snapshots
- * cannot overwrite newer commits, every update (fetch and commit) shares one timeout deadline,
- * cancellation propagates cleanly via cancellable locks, and BroadcastReceiver pending results
+ * cannot overwrite newer commits, each coordinated refresh shares one cooperative timeout deadline,
+ * cancellation propagates cleanly via cancellable locks (not a hard Binder deadline), and BroadcastReceiver pending results
  * finish exactly once.
  */
 internal class WidgetUpdateCoordinator {
@@ -91,30 +91,33 @@ internal class WidgetUpdateCoordinator {
     ): UpdateResult {
         if (widgetIds.isEmpty()) return UpdateResult.SKIPPED
         val tokens = claimTokens(kind, widgetIds.distinct())
-        var privacyFailure: UpdateResult? = null
-        val hidden = try {
-            withTimeoutOrNull(minOf(timeoutMs, PRIVACY_READ_TIMEOUT_MS)) { readHidden() }
-                ?: true.also { privacyFailure = UpdateResult.TIMED_OUT }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            true.also { privacyFailure = UpdateResult.FAILED }
-        }
-        if (hidden) {
-            rememberMaskDemand(kind, tokens)
-            val masked = publishPendingMasks(kind, tokens.keys, maskedData, commit, timeoutMs)
-            if (masked != UpdateResult.COMMITTED) return masked
-        } else {
-            synchronized(stateLock) {
-                tokens.forEach { (id, generation) ->
-                    val key = WidgetKey(kind, id)
-                    if (latestGenerations[key] == generation) pendingMasks.remove(key)
-                }
-            }
-        }
-        privacyFailure?.let { return it }
         return try {
+            // One cooperative deadline for the preference, redaction retries and domain commit.
+            // A synchronous framework/Binder call already in progress cannot be preempted.
             withTimeoutOrNull(timeoutMs) {
+                var privacyFailure: UpdateResult? = null
+                val privacyReadBudget = minOf((timeoutMs / 2).coerceAtLeast(1L), PRIVACY_READ_TIMEOUT_MS)
+                val hidden = try {
+                    withTimeoutOrNull(privacyReadBudget) { readHidden() }
+                        ?: true.also { privacyFailure = UpdateResult.TIMED_OUT }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    true.also { privacyFailure = UpdateResult.FAILED }
+                }
+                if (hidden) {
+                    rememberMaskDemand(kind, tokens)
+                    val masked = publishPendingMasks(kind, tokens.keys, maskedData, commit, timeoutMs)
+                    if (masked != UpdateResult.COMMITTED) return@withTimeoutOrNull masked
+                } else {
+                    synchronized(stateLock) {
+                        tokens.forEach { (id, generation) ->
+                            val key = WidgetKey(kind, id)
+                            if (latestGenerations[key] == generation) pendingMasks.remove(key)
+                        }
+                    }
+                }
+                privacyFailure?.let { return@withTimeoutOrNull it }
                 val data = fetch(hidden)
                 if (commitIfCurrent(kind, tokens, data, commit) > 0) UpdateResult.COMMITTED else UpdateResult.STALE_DROPPED
             } ?: UpdateResult.TIMED_OUT

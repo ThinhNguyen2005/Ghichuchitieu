@@ -992,6 +992,82 @@ class WidgetUpdateCoordinatorTest {
         )
         assertThat(attempts).isEqualTo(3)
         assertThat(result).isEqualTo(UpdateResult.TIMED_OUT)
+        assertThat(testScheduler.currentTime).isEqualTo(WidgetUpdateCoordinator.DEFAULT_TIMEOUT_MS)
+        assertThat(commits).containsExactly("previous visible", "mask").inOrder()
+    }
+
+    @Test
+    fun `privacy read mask and fetch share one cooperative deadline`() = runTest {
+        val coordinator = WidgetUpdateCoordinator()
+        val commits = mutableListOf<String>()
+        val startedAt = testScheduler.currentTime
+        val result = coordinator.runPrivacyAwareUpdate(
+            kind = WidgetKind.SPENT_GLANCE,
+            widgetIds = intArrayOf(83),
+            timeoutMs = 1_000L,
+            readHidden = {
+                delay(200L)
+                true
+            },
+            maskedData = { "mask" },
+            fetch = {
+                delay(600L)
+                "hidden content"
+            },
+            commit = { _, data ->
+                if (data == "mask") delay(400L)
+                commits.add(data)
+            },
+        )
+        assertThat(result).isEqualTo(UpdateResult.TIMED_OUT)
+        assertThat(commits).containsExactly("mask")
+        assertThat(testScheduler.currentTime - startedAt).isEqualTo(1_000L)
+    }
+
+    @Test
+    fun `privacy lookup reserves redaction time and deadline preserves unfulfilled mask demand`() = runTest {
+        val coordinator = WidgetUpdateCoordinator()
+        val ids = intArrayOf(84)
+        val commits = mutableListOf("previous visible")
+        val startedAt = testScheduler.currentTime
+        val timedOut = coordinator.runPrivacyAwareUpdate(
+            kind = WidgetKind.DAILY_PULSE,
+            widgetIds = ids,
+            timeoutMs = 1_000L,
+            readHidden = {
+                delay(3_000L)
+                false
+            },
+            maskedData = { "mask" },
+            fetch = { error("must not query with unknown privacy preference") },
+            commit = { _, value ->
+                delay(900L)
+                commits.add(value)
+            },
+        )
+        assertThat(timedOut).isEqualTo(UpdateResult.TIMED_OUT)
+        assertThat(testScheduler.currentTime - startedAt).isEqualTo(1_000L)
+        assertThat(commits).containsExactly("previous visible")
+
+        val blocked = coordinator.runUpdate(
+            kind = WidgetKind.DAILY_PULSE,
+            widgetIds = ids,
+            fetch = { "visible" },
+            commit = { _, value -> commits.add(value) },
+        )
+        assertThat(blocked).isEqualTo(UpdateResult.STALE_DROPPED)
+        val recovered = coordinator.runPrivacyAwareUpdate(
+            kind = WidgetKind.DAILY_PULSE,
+            widgetIds = ids,
+            readHidden = { true },
+            maskedData = { "mask" },
+            fetch = {
+                assertThat(commits.last()).isEqualTo("mask")
+                throw IOException("database unavailable")
+            },
+            commit = { _, value -> commits.add(value) },
+        )
+        assertThat(recovered).isEqualTo(UpdateResult.FAILED)
         assertThat(commits).containsExactly("previous visible", "mask").inOrder()
     }
 

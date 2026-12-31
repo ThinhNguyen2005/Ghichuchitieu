@@ -372,6 +372,22 @@ object WidgetUpdateHelper {
         }
     }
 
+    /** Refresh the only financial widget scoped to the selected default wallet, off the UI thread. */
+    fun notifyDefaultWalletChanged(context: Context) {
+        val appContext = context.applicationContext
+        widgetScope.launch {
+            try {
+                val manager = AppWidgetManager.getInstance(appContext) ?: return@launch
+                val ids = manager.getAppWidgetIds(ComponentName(appContext, SpentGlanceWidgetReceiver::class.java))
+                updateSpentGlanceWidgetsNow(appContext, manager, ids)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // The wallet selection has already committed; a launcher failure cannot undo it.
+            }
+        }
+    }
+
     fun notifyWidgetsDataChanged(context: Context) {
         val appContext = context.applicationContext
         val appWidgetManager = AppWidgetManager.getInstance(appContext) ?: return

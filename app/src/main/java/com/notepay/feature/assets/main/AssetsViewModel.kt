@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.notepay.R
 import com.notepay.core.common.suspendRunCatching
+import com.notepay.core.platform.widget.WidgetUpdateHelper
 import com.notepay.core.designsystem.feedback.FeedbackType
 import com.notepay.core.designsystem.feedback.UiFeedback
 import com.notepay.data.remote.CurrencyRateRepository
@@ -46,6 +47,7 @@ class AssetsViewModel internal constructor(
     private val transferBetweenWalletsUseCase: TransferBetweenWalletsUseCase,
     private val currencyRateRepository: CurrencyRateRepository,
     savedStateHandle: SavedStateHandle = SavedStateHandle(),
+    private val onDefaultWalletChanged: (Context) -> Unit = WidgetUpdateHelper::notifyDefaultWalletChanged,
 ) : ViewModel() {
 
     @Inject
@@ -336,6 +338,13 @@ class AssetsViewModel internal constructor(
         viewModelScope.launch {
             try {
                 walletRepository.setActive(walletId)
+                try {
+                    onDefaultWalletChanged(context)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // The wallet mutation succeeded. Widget failure must not report it as failed.
+                }
                 _feedback.tryEmit(
                     UiFeedback(
                         message = context.getString(R.string.feedback_wallet_set_active),

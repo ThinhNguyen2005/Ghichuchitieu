@@ -1,0 +1,60 @@
+name: Set up Robolectric API 34
+description: Cache and verify NotePay's pinned Robolectric framework from Maven Central
+
+runs:
+  using: composite
+  steps:
+    - name: Locate pinned Robolectric SDK
+      id: sdk
+      shell: bash
+      run: |
+        set -euo pipefail
+        version=14-robolectric-10818077-i7
+        sha512=7cdc0b1306e7865f1acd25a363073149654caee5b8e278c5ae37ff4724185724eff39f0b0111800b521e640bb28698d9d2e655134a801569a0f07470e7b5f455
+        maven_path="org/robolectric/android-all-instrumented/$version/android-all-instrumented-$version.jar"
+        {
+          printf 'sha512=%s\n' "$sha512"
+          printf 'maven_path=%s\n' "$maven_path"
+          printf 'jar=%s\n' "$HOME/.m2/repository/$maven_path"
+        } >> "$GITHUB_OUTPUT"
+
+    - name: Restore pinned Robolectric SDK
+      uses: actions/cache@v5
+      with:
+        path: ${{ steps.sdk.outputs.jar }}
+        key: robolectric-sdk-${{ steps.sdk.outputs.sha512 }}
+
+    - name: Verify or fetch Robolectric SDK
+      shell: bash
+      env:
+        ROBOLECTRIC_SDK_JAR: ${{ steps.sdk.outputs.jar }}
+        ROBOLECTRIC_SDK_MAVEN_PATH: ${{ steps.sdk.outputs.maven_path }}
+        ROBOLECTRIC_SDK_SHA512: ${{ steps.sdk.outputs.sha512 }}
+      run: |
+        set -euo pipefail
+        directory="$(dirname "$ROBOLECTRIC_SDK_JAR")"
+        verify() { printf '%s  %s\n' "$ROBOLECTRIC_SDK_SHA512" "$1" | sha512sum --check; }
+        if [[ -f "$ROBOLECTRIC_SDK_JAR" ]] && verify "$ROBOLECTRIC_SDK_JAR"; then
+          exit 0
+        fi
+        mkdir -p "$directory"
+        temporary="$(mktemp "$directory/.android-all.XXXXXX")"
+        trap 'rm -f "$temporary"' EXIT
+        # Both are official Maven Central hostnames. Never use a mismatched response.
+        for host in repo.maven.apache.org repo1.maven.org; do
+          if curl --fail --silent --show-error --proto '=https' --proto-redir '=https' \
+              --location --max-redirs 3 --retry 2 --retry-max-time 90 \
+              --connect-timeout 15 --max-time 90 --output "$temporary" \
+              --write-out "%{http_code} · %{size_download} bytes · $host\n" \
+              "https://$host/maven2/$ROBOLECTRIC_SDK_MAVEN_PATH"; then
+            if verify "$temporary"; then
+              mv -- "$temporary" "$ROBOLECTRIC_SDK_JAR"
+              exit 0
+            fi
+            echo "Actual SHA-512 received from $host:"
+            sha512sum "$temporary"
+          fi
+        done
+        echo "No official Maven Central endpoint returned the pinned Robolectric SDK." >&2
+        exit 1
+
