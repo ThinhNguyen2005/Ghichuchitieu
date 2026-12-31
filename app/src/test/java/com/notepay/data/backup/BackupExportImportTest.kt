@@ -488,6 +488,21 @@ class BackupExportImportTest {
     }
 
     @Test
+    fun transactionRestorePredicateIncludesHiddenUnresolvedRowsButNotResolvedStates() = runTest {
+        val dao = database.transactionDao()
+        database.walletDao().upsert(syntheticWallet())
+        val baseline = syntheticTransaction()
+        assertThat(dao.hasUnresolvedForRestore()).isFalse()
+        for (status in listOf("LOCAL_ONLY", "SYNCED", "PENDING", "FAILED", "QUARANTINED", "UNKNOWN")) {
+            // Query must not inherit getAll()'s visible-row filter.
+            for (deletedAt in listOf<Long?>(null, 99L)) {
+                dao.upsert(baseline.copy(syncStatus = status, deletedAtEpochMs = deletedAt))
+                assertThat(dao.hasUnresolvedForRestore()).isEqualTo(status !in setOf("LOCAL_ONLY", "SYNCED"))
+            }
+        }
+    }
+
+    @Test
     fun restoreRejectsEveryUnresolvedOutboxStatusAndOrphanedPendingTombstone() = runTest {
         val wallet = syntheticWallet()
         val tx = syntheticTransaction()
