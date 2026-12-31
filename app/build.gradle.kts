@@ -1,4 +1,5 @@
 import org.gradle.api.GradleException
+import org.gradle.testing.jacoco.plugins.JacocoTaskExtension
 import java.io.File
 import java.util.Properties
 
@@ -67,6 +68,8 @@ val resolvedVersionCode = providers.environmentVariable("NOTEPAY_VERSION_CODE")
         }
     }
 
+val unitTestCoverageEnabled = providers.gradleProperty("notepay.enableUnitTestCoverage").orNull == "true"
+
 // Local QA may suppress, never authorize, the optional cloud receipt fallback.
 val disableSmartReceiptForQa = providers.gradleProperty("notepay.qa.disableSmartReceiptFallback")
     .map { value -> value.toBooleanStrict() }
@@ -123,6 +126,7 @@ android {
 
     buildTypes {
         debug {
+            enableUnitTestCoverage = unitTestCoverageEnabled
             buildConfigField("boolean", "ALLOW_SMART_RECEIPT_FALLBACK", (!disableSmartReceiptForQa.get()).toString())
             isMinifyEnabled = false
             applicationIdSuffix = ".debug"
@@ -178,6 +182,13 @@ android {
             isReturnDefaultValues = false
             all {
                 it.jvmArgs("-XX:+EnableDynamicAgentLoading", "-Xmx768m")
+                if (unitTestCoverageEnabled && it.name.endsWith("DebugUnitTest")) {
+                    it.extensions.getByType(JacocoTaskExtension::class.java).apply {
+                        // Robolectric loads application classes without a JVM code-source location.
+                        isIncludeNoLocationClasses = true
+                        includes = listOf("com.notepay.domain.*", "com.notepay.data.*")
+                    }
+                }
             }
         }
     }
