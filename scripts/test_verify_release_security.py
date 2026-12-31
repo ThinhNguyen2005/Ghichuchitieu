@@ -15,6 +15,7 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 import verify_release_security as vrs  # noqa: E402
+import verify_compiled_release as vcr  # noqa: E402
 
 
 MINIMAL_CLEAN_MANIFEST = """<?xml version="1.0" encoding="utf-8"?>
@@ -345,6 +346,241 @@ android {
             with contextlib.redirect_stdout(io.StringIO()):
                 rc_strict = vrs.main(["--repo-root", str(root), "--fail-on-warning"])
             self.assertEqual(rc_strict, 1)
+
+
+
+class CompiledManifestPolicyTest(unittest.TestCase):
+    """Synthetic decoded XML controls, separate from actual official parser CI."""
+
+    IDS = {"file_paths": 0x7F150001, "backup_rules": 0x7F150002, "data_extraction_rules": 0x7F150003}
+
+    @staticmethod
+    def fixture(play=True):
+        package = "com.notepay" if play else "com.notepay.full"
+        # Literal independent positive fixture: don't generate it from production policy.
+        full = "" if play else """
+          <service android:name="com.notepay.service.NotePayNotificationListenerService" android:exported="true"
+                   android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter><action android:name="android.service.notification.NotificationListenerService"/></intent-filter>
+          </service>
+          <receiver android:name="com.notepay.service.NotificationActionReceiver" android:exported="false"/>
+        """
+        return f'''<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="{package}">
+          <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="36"/>
+          <application android:allowBackup="false" android:usesCleartextTraffic="false"
+                       android:fullBackupContent="@ref/0x7f150002" android:dataExtractionRules="@xml/data_extraction_rules">
+            <activity android:name="com.notepay.MainActivity" android:exported="true">
+              <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+            </activity>
+            <receiver android:name="com.notepay.core.platform.widget.QuickActionWidgetReceiver" android:exported="true">
+              <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter>
+            </receiver>
+            <receiver android:name="com.notepay.core.platform.widget.SpentGlanceWidgetReceiver" android:exported="true">
+              <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter>
+            </receiver>
+            <receiver android:name="com.notepay.core.platform.widget.DailyPulseWidgetReceiver" android:exported="true">
+              <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter>
+            </receiver>
+            <service android:name="androidx.work.impl.background.systemjob.SystemJobService" android:exported="true"
+                     android:enabled="@bool/enable_system_job_service_default" android:permission="android.permission.BIND_JOB_SERVICE"/>
+            <receiver android:name="androidx.work.impl.diagnostics.DiagnosticsReceiver" android:exported="true"
+                      android:permission="android.permission.DUMP">
+              <intent-filter><action android:name="androidx.work.diagnostics.REQUEST_DIAGNOSTICS"/></intent-filter>
+            </receiver>
+            <receiver android:name="androidx.profileinstaller.ProfileInstallReceiver" android:exported="true"
+                      android:permission="android.permission.DUMP">
+              <intent-filter><action android:name="androidx.profileinstaller.action.INSTALL_PROFILE"/></intent-filter>
+              <intent-filter><action android:name="androidx.profileinstaller.action.SKIP_FILE"/></intent-filter>
+              <intent-filter><action android:name="androidx.profileinstaller.action.SAVE_PROFILE"/></intent-filter>
+              <intent-filter><action android:name="androidx.profileinstaller.action.BENCHMARK_OPERATION"/></intent-filter>
+            </receiver>
+            <service android:name="com.google.android.gms.auth.api.signin.RevocationBoundService" android:exported="true"
+                     android:permission="com.google.android.gms.auth.api.signin.permission.REVOCATION_NOTIFICATION"
+                     android:visibleToInstantApps="true"/>
+            <activity android:name="com.google.firebase.auth.internal.GenericIdpActivity" android:exported="true">
+              <intent-filter><action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/><category android:name="android.intent.category.BROWSABLE"/>
+                <data android:host="firebase.auth" android:path="/" android:scheme="genericidp"/>
+              </intent-filter>
+            </activity>
+            <activity android:name="com.google.firebase.auth.internal.RecaptchaActivity" android:exported="true">
+              <intent-filter><action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/><category android:name="android.intent.category.BROWSABLE"/>
+                <data android:host="firebase.auth" android:path="/" android:scheme="recaptcha"/>
+              </intent-filter>
+            </activity>
+            <provider android:name="androidx.core.content.FileProvider" android:authorities="{package}.fileprovider"
+                      android:exported="false" android:grantUriPermissions="true">
+              <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@0x7f150001"/>
+            </provider>
+            <provider android:name="androidx.startup.InitializationProvider" android:authorities="{package}.androidx-startup" android:exported="false"/>
+            <provider android:name="com.google.firebase.provider.FirebaseInitProvider" android:authorities="{package}.firebaseinitprovider" android:exported="false"/>
+            <provider android:name="com.google.mlkit.common.internal.MlKitInitProvider" android:authorities="{package}.mlkitinitprovider" android:exported="false"/>
+            <service android:name="com.notepay.PrivateFixture"/>
+            {full}
+          </application>
+        </manifest>'''
+
+    def verify(self, xml, play=True, ids=None):
+        package = "com.notepay" if play else "com.notepay.full"
+        return vcr.check_manifest_security(vcr.ET.fromstring(xml), package, play, self.IDS if ids is None else ids)
+
+    def reject(self, xml, reason, *, play=True, ids=None):
+        with self.assertRaises(vcr.VerificationError) as caught:
+            self.verify(xml, play, ids)
+        self.assertEqual(str(caught.exception), reason)
+
+    def test_literal_positive_manifest_both_variants(self):
+        self.assertEqual(self.verify(self.fixture(True)), (10, 4))
+        self.assertEqual(self.verify(self.fixture(False), False), (11, 4))
+
+    def test_core_flags_require_explicit_safe_values(self):
+        cases = (
+            ('android:allowBackup="false"', 'android:allowBackup="true"', "compiled allowBackup must explicitly be false"),
+            ('android:allowBackup="false"', '', "compiled allowBackup must explicitly be false"),
+            ('android:usesCleartextTraffic="false"', 'android:usesCleartextTraffic="true"', "compiled cleartext must explicitly be false"),
+            ('android:usesCleartextTraffic="false"', '', "compiled cleartext must explicitly be false"),
+            ('android:usesCleartextTraffic="false"', 'android:usesCleartextTraffic="@bool/unknown"', "compiled boolean attribute unresolved"),
+            ('<application ', '<application android:debuggable="true" ', "compiled application debuggable"),
+            ('<application ', '<application android:testOnly="true" ', "compiled application testOnly"),
+            ('<application ', '<application android:networkSecurityConfig="@xml/unknown" ', "compiled network security override unreviewed"),
+            ('<application ', '<application android:backupAgent=".Unknown" ', "compiled backup agent unreviewed"),
+            ('<application ', '<application android:permission="fixture.permission" ', "compiled application permission unreviewed"),
+            ('android:targetSdkVersion="36"', 'android:targetSdkVersion="16"', "compiled SDK policy unresolved or below reviewed floor"),
+        )
+        for before, after, reason in cases:
+            with self.subTest(reason=reason, after=after):
+                self.reject(self.fixture().replace(before, after, 1), reason)
+
+    def test_backup_resource_metadata_is_exact(self):
+        self.reject(self.fixture().replace('android:dataExtractionRules="@xml/data_extraction_rules"', ""),
+                    "compiled backup policy resource missing or mismatched")
+        self.reject(self.fixture().replace("@ref/0x7f150002", "@ref/0x7f150001"),
+                    "compiled backup policy resource missing or mismatched")
+        self.reject(self.fixture().replace("@xml/data_extraction_rules", "@xml/other"),
+                    "compiled backup policy resource missing or mismatched")
+
+    def test_exported_set_is_exact_not_prefix_or_permission_allowlist(self):
+        mutants = (
+            '<service android:name="androidx.work.UnknownExport" android:exported="true" android:permission="android.permission.DUMP"/>',
+            '<activity-alias android:name="com.notepay.UnknownAlias" android:targetActivity="com.notepay.MainActivity" android:exported="true"/>',
+            '<service android:name="com.notepay.DisabledUnknown" android:exported="true" android:enabled="false"/>',
+        )
+        for snippet in mutants:
+            with self.subTest(snippet=snippet):
+                self.reject(self.fixture().replace("</application>", snippet + "</application>"),
+                            "compiled exported component set differs from reviewed variant policy")
+        self.reject(self.fixture().replace('android:name="com.notepay.MainActivity" android:exported="true"',
+                                           'android:name="com.notepay.MainActivity" android:exported="false"'),
+                    "compiled exported component set differs from reviewed variant policy")
+
+    def test_implicit_or_ambiguous_export_flags_fail(self):
+        self.reject(self.fixture().replace('android:name="com.notepay.MainActivity" android:exported="true"',
+                                           'android:name="com.notepay.MainActivity"'),
+                    "filtered compiled component lacks explicit exported flag")
+        self.reject(self.fixture().replace('android:name="com.notepay.PrivateFixture"',
+                                           'android:name="com.notepay.PrivateFixture" android:exported="@bool/unknown"'),
+                    "compiled boolean attribute unresolved")
+        self.reject(self.fixture().replace("</application>",
+                    '<service android:name="com.notepay.PrivateFixture"/></application>'), "duplicate compiled component")
+
+    def test_reviewed_permissions_and_intent_filters_cannot_expand(self):
+        self.reject(self.fixture().replace('android:permission="android.permission.BIND_JOB_SERVICE"', ""),
+                    "compiled exported component permission differs from reviewed policy")
+        self.reject(self.fixture().replace("android.permission.DUMP", "fixture.permission", 1),
+                    "compiled exported component permission differs from reviewed policy")
+        self.reject(self.fixture().replace('android:host="firebase.auth"', 'android:host="fixture.invalid"', 1),
+                    "compiled exported component intent filters differ from reviewed policy")
+        self.reject(self.fixture().replace('android:path="/"', 'android:pathPrefix="/"', 1),
+                    "compiled exported component intent filters differ from reviewed policy")
+        self.reject(self.fixture().replace('android:scheme="recaptcha"', 'android:scheme="genericidp"', 1),
+                    "compiled exported component intent filters differ from reviewed policy")
+        self.reject(self.fixture().replace('android:name="android.appwidget.action.APPWIDGET_UPDATE"/>',
+                  'android:name="android.appwidget.action.APPWIDGET_UPDATE"/><action android:name="fixture.EXTRA"/>', 1),
+                    "compiled exported component intent filters differ from reviewed policy")
+        self.reject(self.fixture().replace("<intent-filter>", '<intent-filter android:priority="999">', 1),
+                    "exported intent filter attributes differ from reviewed policy")
+        self.reject(self.fixture().replace('android:visibleToInstantApps="true"', 'android:visibleToInstantApps="false"'),
+                    "compiled exported component instant-app visibility differs from reviewed policy")
+
+    def test_provider_authority_export_grants_and_metadata(self):
+        cases = (
+            ("com.notepay.fileprovider", "com.notepay.fileprovider;fixture.additional", "compiled provider authority or private export flag differs from reviewed policy"),
+            ('android:exported="false" android:grantUriPermissions="true"', 'android:exported="true" android:grantUriPermissions="true"', "compiled provider exported"),
+            ('android:grantUriPermissions="true"', 'android:grantUriPermissions="false"', "compiled provider URI grant policy differs from reviewed policy"),
+            ('android:grantUriPermissions="true"', 'android:grantUriPermissions="true" android:readPermission="fixture.READ"', "compiled FileProvider permission override unreviewed"),
+            ('@0x7f150001', '@0x7f150002', "compiled FileProvider path metadata missing or mismatched"),
+            ('android:name="android.support.FILE_PROVIDER_PATHS"', 'android:name="fixture.unknown"', "compiled FileProvider path metadata missing or mismatched"),
+            ('<provider android:name="androidx.startup.InitializationProvider"', '<provider android:grantUriPermissions="true" android:name="androidx.startup.InitializationProvider"', "compiled provider URI grant policy differs from reviewed policy"),
+            ('</application>', '<provider android:name="fixture.UnreviewedProvider" android:authorities="fixture.other" android:exported="false"/></application>', "compiled provider set differs from reviewed policy"),
+        )
+        for before, after, reason in cases:
+            with self.subTest(reason=reason, after=after):
+                self.reject(self.fixture().replace(before, after, 1), reason)
+        self.reject(self.fixture().replace("</provider>",
+                    '<grant-uri-permission android:pathPrefix="/"/></provider>', 1),
+                    "compiled provider URI grant policy differs from reviewed policy")
+
+    def test_listener_is_full_only_and_action_receiver_private(self):
+        play = self.fixture().replace("</application>",
+            '<service android:name="com.notepay.service.NotePayNotificationListenerService" android:exported="false"/></application>')
+        self.reject(play, "Play notification listener or action receiver present")
+        self.reject(self.fixture(False).replace('android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"', ""),
+                    "compiled exported component permission differs from reviewed policy", play=False)
+        self.reject(self.fixture(False).replace('android:name="com.notepay.service.NotificationActionReceiver" android:exported="false"',
+                                                'android:name="com.notepay.service.NotificationActionReceiver" android:exported="true"'),
+                    "compiled exported component set differs from reviewed variant policy", play=False)
+
+    def test_resource_table_decoders_fail_on_absent_conflicting_or_wrong_mapping(self):
+        apk = """
+         spec resource 0x7f150001 com.notepay:xml/file_paths: flags=0x00000000
+         resource 0x7f150001 com.notepay:xml/file_paths: t=0x03
+         resource 0x7f150002 com.notepay:xml/backup_rules: t=0x03
+         resource 0x7f150003 com.notepay:xml/data_extraction_rules: t=0x03
+        """
+        self.assertEqual(vcr.apk_resource_ids(apk, "com.notepay"), self.IDS)
+        for bad in (apk.replace("xml/file_paths", "xml/unknown"),
+                    apk + "\nresource 0x7f150004 com.notepay:xml/file_paths:",
+                    apk.replace("0x7f150003", "0x7f150002"),
+                    apk.replace("0x7f150001", "0x01150001")):
+            with self.assertRaises(vcr.VerificationError):
+                vcr.apk_resource_ids(bad, "com.notepay")
+        bundle = "Package 'com.notepay':\n0x7f150001 - xml/file_paths\n\t(default)\n"
+        self.assertEqual(vcr.bundle_resource_id(bundle, "com.notepay", "file_paths"), self.IDS["file_paths"])
+        for bad in (bundle.replace("com.notepay", "fixture.pkg"),
+                    bundle.replace("xml/file_paths", "xml/unknown"),
+                    bundle + "\n0x7f150004 - xml/file_paths",
+                    bundle.replace("0x7f150001", "0x01150001")):
+            with self.assertRaises(vcr.VerificationError):
+                vcr.bundle_resource_id(bad, "com.notepay", "file_paths")
+        self.reject(self.fixture(), "compiled backup policy resource missing or mismatched",
+                    ids={**self.IDS, "backup_rules": 0x7F150099})
+
+    def test_extra_aab_module_and_sensitive_mismatch_rejected_without_echo(self):
+        import io
+        import contextlib
+        from unittest.mock import patch
+
+        sentinel = "SYNTHETIC_MARKER_NEVER_OUTPUT"
+        apk = self.fixture().replace("</application>",
+            f'<service android:name="fixture.{sentinel}" android:exported="true"/></application>')
+        with self.assertRaises(vcr.VerificationError) as caught:
+            self.verify(apk)
+        self.assertNotIn(sentinel, str(caught.exception))
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, "w") as bundle:
+            bundle.writestr("base/manifest/AndroidManifest.xml", b"fixture")
+            bundle.writestr("extra/manifest/AndroidManifest.xml", b"fixture")
+        data.seek(0)
+        with self.assertRaisesRegex(vcr.VerificationError, "^compiled AAB module layout unreviewed$"):
+            vcr.check_zip(data, False)
+        # The CLI must fail without the official decoder; don't silently use source XML.
+        stderr = io.StringIO()
+        with patch.object(sys, "argv", ["gate", "apk", "unused.apk", "--package", "com.notepay",
+                                       "--name", "1.0", "--code", "1", "--play", "--aapt", "aapt",
+                                       "--apksigner", "apksigner"]), contextlib.redirect_stderr(stderr):
+            self.assertEqual(vcr.main(), 1)
+        self.assertEqual(stderr.getvalue().strip(), "FAIL: Android build and XML decoder tools required")
 
 
 if __name__ == "__main__":

@@ -122,6 +122,28 @@ class SharedWalletSyncCoordinatorTest {
     }
 
     @Test
+    fun `deleteSharedTransaction rejects reconciled income without tombstone or outbox`() = runTest {
+        val wallet = seedWallet()
+        val tx = TransactionEntity(
+            amountCents = 50_000_00L, type = "INCOME", category = "OTHER", note = "Reconciliation",
+            occurredAt = 5_000L, walletId = wallet.id, createdAt = 5_000L, createdByUserId = "uid-owner",
+        )
+        val incomeId = database.transactionDao().upsert(tx)
+        val expenseId = database.transactionDao().upsert(tx.copy(type = "EXPENSE", category = "FOOD"))
+        database.billSplitDao().upsert(com.notepay.data.local.entity.BillSplitEntity(
+            transactionId = expenseId, debtorName = "An", amountCents = tx.amountCents,
+            isPaid = true, memoCode = "TEST", paidAt = 6_000L, createdAt = 1_000L,
+            reconciliationTxId = incomeId,
+        ))
+        assertFailsWith<com.notepay.domain.model.ReconciledTransactionException> {
+            newCoordinator().deleteSharedTransaction(wallet, incomeId, nowEpochMs = 10_000L)
+        }
+        assertThat(database.transactionDao().getById(incomeId)?.deletedAtEpochMs).isNull()
+        assertThat(database.syncOutboxDao().getAll()).isEmpty()
+        assertThat(database.billSplitDao().countByReconciliationTxId(incomeId)).isEqualTo(1)
+    }
+
+    @Test
     fun `deleteSharedTransaction writes generated operationId to both transactions and sync_outbox`() = runTest {
         val wallet = seedWallet()
         val txId = database.transactionDao().upsert(

@@ -1,24 +1,27 @@
 package com.notepay.feature.backup
 
 import android.content.Context
-import androidx.core.content.edit
 import android.net.Uri
+import androidx.core.content.edit
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.notepay.data.backup.DataExporter
-import com.notepay.data.backup.DataImporter
 import com.notepay.R
+import com.notepay.core.common.AppLogger
+import com.notepay.core.common.DiagnosticEvent
 import com.notepay.core.designsystem.feedback.FeedbackDuration
 import com.notepay.core.designsystem.feedback.FeedbackType
 import com.notepay.core.designsystem.feedback.UiFeedback
+import com.notepay.data.backup.DataExporter
+import com.notepay.data.backup.DataImporter
+import com.notepay.di.IoDispatcher
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -31,6 +34,7 @@ class BackupRestoreViewModel @Inject constructor(
     private val dataExporter: DataExporter,
     private val dataImporter: DataImporter,
     @param:ApplicationContext private val context: Context,
+    @param:IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) : ViewModel() {
 
     private val prefs by lazy {
@@ -44,7 +48,7 @@ class BackupRestoreViewModel @Inject constructor(
     val feedback = _feedback.asSharedFlow()
 
     init {
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(ioDispatcher) {
             val lastBackup = loadLastBackupDate()
             _state.update { it.copy(lastBackupDate = lastBackup) }
         }
@@ -54,7 +58,7 @@ class BackupRestoreViewModel @Inject constructor(
         if (_state.value.isExporting) return
         _state.update { it.copy(isExporting = true) }
 
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(ioDispatcher) {
             try {
                 val json = dataExporter.exportToJson()
                 context.contentResolver.openOutputStream(uri)?.use { stream ->
@@ -79,11 +83,12 @@ class BackupRestoreViewModel @Inject constructor(
                 )
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
+            } catch (_: Exception) {
+                AppLogger.record(DiagnosticEvent.BACKUP_EXPORT_FAILED)
                 _state.update { it.copy(isExporting = false) }
                 _feedback.emit(
                     UiFeedback(
-                        context.getString(R.string.backup_export_error_format, e.message.orEmpty()),
+                        context.getString(R.string.backup_export_error),
                         type = FeedbackType.Error,
                     ),
                 )
@@ -95,7 +100,7 @@ class BackupRestoreViewModel @Inject constructor(
         if (_state.value.isImporting) return
         _state.update { it.copy(isImporting = true) }
 
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(ioDispatcher) {
             try {
                 val json = dataImporter.readFromFile(uri)
                 dataImporter.importFromJson(json)
@@ -108,11 +113,12 @@ class BackupRestoreViewModel @Inject constructor(
                 )
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
+            } catch (_: Exception) {
+                AppLogger.record(DiagnosticEvent.BACKUP_IMPORT_FAILED)
                 _state.update { it.copy(isImporting = false) }
                 _feedback.emit(
                     UiFeedback(
-                        context.getString(R.string.backup_import_error_format, e.message.orEmpty()),
+                        context.getString(R.string.backup_import_error),
                         type = FeedbackType.Error,
                     ),
                 )

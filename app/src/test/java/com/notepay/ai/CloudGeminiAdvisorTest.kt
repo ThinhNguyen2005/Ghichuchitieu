@@ -270,14 +270,14 @@ class CloudGeminiAdvisorTest {
     }
 
     @Test
-    fun `parseError extracts Google API status and message and handles non-JSON body`() {
+    fun `parseError keeps fixed diagnostics while preserving known provider classifications`() {
         val jsonError = GeminiRestClient.parseError(
             403,
             """{"error":{"code":403,"message":"API_KEY_INVALID","status":"PERMISSION_DENIED"}}""",
         )
         assertThat(jsonError.httpStatus).isEqualTo(403)
         assertThat(jsonError.apiStatus).isEqualTo("PERMISSION_DENIED")
-        assertThat(jsonError.message).isEqualTo("API_KEY_INVALID")
+        assertThat(jsonError.message).isEqualTo("Gemini API HTTP 403")
         assertThat(jsonError.isInvalidApiKey()).isTrue()
 
         val plainError = GeminiRestClient.parseError(502, "<html>Bad Gateway</html>")
@@ -285,4 +285,22 @@ class CloudGeminiAdvisorTest {
         assertThat(plainError.apiStatus).isNull()
         assertThat(plainError.message).isEqualTo("Gemini API HTTP 502")
     }
+    @Test
+    fun `provider payload text does not survive in diagnostic exceptions`() {
+        val marker = "SYNTHETIC_ACCOUNT_OCR_NOTE_EMAIL_TOKEN"
+        val response = """{"error":{"message":"API_KEY_INVALID $marker","status":"$marker"}}"""
+        val apiError = GeminiRestClient.parseError(400, response)
+        assertThat(apiError.isInvalidApiKey()).isTrue()
+        assertThat(apiError.apiStatus).isNull()
+        assertThat(apiError.cause).isNull()
+        assertThat(apiError.stackTraceToString()).doesNotContain(marker)
+
+        val parseError = runCatching { GeminiRestClient.extractTextFromResponse(marker) }.exceptionOrNull()
+        assertThat(parseError).isInstanceOf(java.io.IOException::class.java)
+        checkNotNull(parseError)
+        assertThat(parseError.message).isEqualTo("Gemini response could not be decoded")
+        assertThat(parseError.cause).isNull()
+        assertThat(parseError.stackTraceToString()).doesNotContain(marker)
+    }
+
 }
