@@ -815,6 +815,42 @@ class ProductionLedgerJourneyTest {
         }.joinToString(", ")
     }
 
+    private fun scrollReconciliationTo(
+        matcher: SemanticsMatcher,
+        sheetScroll: SemanticsMatcher,
+    ): SemanticsNodeInteraction {
+        val inSheet = matcher and hasAnyAncestor(sheetScroll)
+        val gutterPx = with(compose.density) { 8.dp.toPx() }
+        for (step in 0..8) {
+            val viewportNode = awaitDisplayed(sheetScroll)
+            val viewport = viewportNode.getUnclippedBoundsInRoot()
+            val visible = displayedIndices(inSheet)
+            check(visible.size <= 1) { "Ambiguous reconciliation control" }
+            if (visible.size == 1) {
+                val target = awaitDisplayed(inSheet)
+                val bounds = target.getUnclippedBoundsInRoot()
+                val middleY = bounds.top + (bounds.bottom - bounds.top) / 2
+                if (middleY > viewport.top && middleY < viewport.bottom) return target
+            }
+            if (step == 8) break
+            val before = viewportNode.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value()
+            // Swipe the outer Column's own 20dp content padding, not the
+            // nested income list or another route behind the modal.
+            viewportNode.performTouchInput {
+                swipe(
+                    start = Offset(gutterPx, height * 0.8f),
+                    end = Offset(gutterPx, height * 0.2f),
+                    durationMillis = 400,
+                )
+            }
+            compose.waitForIdle()
+            val after = awaitDisplayed(sheetScroll).fetchSemanticsNode()
+                .config[SemanticsProperties.VerticalScrollAxisRange].value()
+            assertTrue("Reconciliation sheet did not scroll toward the control: $before to $after", after > before)
+        }
+        throw AssertionError("Reconciliation control remains outside its visible sheet viewport")
+    }
+
     private fun chooseActualReconciliationCandidate(incomeId: Long) {
         assertLocalReconciliationFixture(incomeId)
         val transfer = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.RadioButton) and
@@ -823,6 +859,9 @@ class ProductionLedgerJourneyTest {
         val candidate = hasText("QA Receipt") and hasText(signedReceiptAmount) and hasClickAction()
         val expand = SemanticsMatcher.keyIsDefined(SemanticsActions.Expand)
         val collapse = SemanticsMatcher.keyIsDefined(SemanticsActions.Collapse)
+        // The outer payment Column contains the transfer radio. Neither the
+        // underlying history list nor the nested income LazyColumn does.
+        val sheetScroll = hasScrollAction() and hasAnyDescendant(transfer)
         var beforeExpand = "<not captured>"
         var afterExpand = "<not captured>"
         try {
@@ -834,30 +873,42 @@ class ProductionLedgerJourneyTest {
                 assertEquals("One actual visible partially expanded sheet handle", 1, visibleExpand.size)
                 val handle = awaitDisplayed(expand)
                 val bounds = handle.getUnclippedBoundsInRoot()
-                // Normal user upward drag only when Material exposes the actual
-                // Expand action and the handle has room above it in this viewport.
-                assertTrue("Partial sheet must leave room for an upward drag: $bounds", bounds.top >= 180.dp)
-                val dragPx = with(compose.density) { 180.dp.toPx() }
-                handle.performTouchInput {
-                    swipe(
-                        start = center,
-                        end = Offset(center.x, center.y - dragPx),
-                        durationMillis = 300,
+                // Expand semantics can remain visible even with the handle
+                // already at the status bar. Drag only if the measured
+                // viewport has physical room; otherwise prove usable height.
+                if (bounds.top >= 180.dp) {
+                    val dragPx = with(compose.density) { 180.dp.toPx() }
+                    handle.performTouchInput {
+                        swipe(
+                            start = center,
+                            end = Offset(center.x, center.y - dragPx),
+                            durationMillis = 300,
+                        )
+                    }
+                    compose.waitUntil(TIMEOUT) {
+                        displayedIndices(expand).isEmpty() && displayedIndices(collapse).size == 1
+                    }
+                    val expandedBounds = awaitDisplayed(collapse).getUnclippedBoundsInRoot()
+                    assertTrue("Actual sheet handle moved up: $bounds to $expandedBounds", expandedBounds.top < bounds.top)
+                } else {
+                    val viewport = awaitDisplayed(sheetScroll).getUnclippedBoundsInRoot()
+                    assertTrue(
+                        "Near-top handle must have an actual usable sheet viewport: $bounds / $viewport",
+                        bounds.top <= 32.dp && viewport.top <= bounds.bottom + 8.dp &&
+                            viewport.bottom - viewport.top >= 400.dp,
                     )
                 }
-                compose.waitUntil(TIMEOUT) {
-                    displayedIndices(expand).isEmpty() && displayedIndices(collapse).size == 1
-                }
-                val expandedBounds = awaitDisplayed(collapse).getUnclippedBoundsInRoot()
-                assertTrue("Actual sheet handle moved up: $bounds to $expandedBounds", expandedBounds.top < bounds.top)
                 compose.onNode(transfer).assertIsSelected()
             }
             afterExpand = reconciliationUiEvidence(candidate)
-            scrollAndClick(candidate)
+            val chooseTitle = hasText(label(R.string.billsplit_choose_matching_transaction))
+            scrollReconciliationTo(chooseTitle, sheetScroll).assertIsDisplayed()
+            scrollReconciliationTo(candidate, sheetScroll).assertIsEnabled().performTouchInput { click() }
             val selected = hasContentDescription(label(R.string.billsplit_selected))
-            scrollTo(candidate and (selected or hasAnyDescendant(selected))).assertIsDisplayed()
+            awaitDisplayed(candidate and (selected or hasAnyDescendant(selected)) and hasAnyAncestor(sheetScroll))
+                .assertIsDisplayed()
             val confirm = clickText(R.string.billsplit_confirm_reconcile)
-            scrollTo(confirm).assertIsEnabled().performTouchInput { click() }
+            scrollReconciliationTo(confirm, sheetScroll).assertIsEnabled().performTouchInput { click() }
         } catch (failure: Throwable) {
             throw AssertionError(
                 "Eligible synthetic receipt ID=$incomeId; beforeExpand=$beforeExpand; afterExpand=$afterExpand; " +
