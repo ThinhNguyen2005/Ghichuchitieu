@@ -30,12 +30,10 @@ import org.robolectric.annotation.Config
 import kotlin.test.assertFailsWith
 
 /**
- * Verifies the full supported Room migration matrix (v1..v11 -> v12 on origin/main)
+ * Verifies the full supported Room migration matrix (v1..v12 -> v13)
  * using synthetic fixtures only, including integrity checks, balance consistency,
  * relational links, sync outbox preservation, and close/reopen persistence.
- *
- * Note: Schema v13 (12 -> 13) is added separately in PR #103 and is intentionally
- * out of scope for this origin/main (v12) branch.
+ * Legacy bill splits must not acquire fabricated reconciliation links.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -50,7 +48,7 @@ class MigrationMatrixAndRecoveryTest {
     )
 
     @Test
-    fun migrationMatrix_everySupportedVersionUpgradesToV12WithIntegrityAndReopenConsistency() = runTest {
+    fun migrationMatrix_everySupportedVersionUpgradesToV13WithIntegrityAndReopenConsistency() = runTest {
         val context = RuntimeEnvironment.getApplication()
         for (fromVersion in 1 until TARGET_SCHEMA_VERSION) {
             val dbName = "migration_matrix_v${fromVersion}_to_${TARGET_SCHEMA_VERSION}.db"
@@ -92,7 +90,7 @@ class MigrationMatrixAndRecoveryTest {
     }
 
     @Test
-    fun migrationFromV10ToV12_deduplicatesSyncKeysAndPreservesOutboxAfterReopen() = runTest {
+    fun migrationFromV10ToV13_deduplicatesSyncKeysAndPreservesOutboxAfterReopen() = runTest {
         val context = RuntimeEnvironment.getApplication()
         val dbName = "migration_v10_dedup_reopen.db"
         try {
@@ -102,7 +100,7 @@ class MigrationMatrixAndRecoveryTest {
 
             val migrations = ALL_MIGRATIONS.copyOfRange(9, ALL_MIGRATIONS.size)
             helper.runMigrationsAndValidate(dbName, TARGET_SCHEMA_VERSION, true, *migrations).use { migratedDb ->
-                assertSqliteIntegrityAndForeignKeys(migratedDb, "v10 dedup -> v12")
+                assertSqliteIntegrityAndForeignKeys(migratedDb, "v10 dedup -> v13")
                 assertUniqueSyncKeyConstraints(migratedDb)
             }
 
@@ -224,7 +222,7 @@ class MigrationMatrixAndRecoveryTest {
             }
             openRoomDatabase(dbName).let { room ->
                 try {
-                    assertSqliteIntegrityAndForeignKeys(room.openHelper.writableDatabase, "verified repair -> v12")
+                    assertSqliteIntegrityAndForeignKeys(room.openHelper.writableDatabase, "verified repair -> v13")
                     assertV10DedupSnapshot(room)
                 } finally {
                     room.close()
@@ -308,7 +306,7 @@ class MigrationMatrixAndRecoveryTest {
         }
 
     @Test
-    fun migrationV6ToV12_keepsOlderReleaseLinkedRowsAcrossNullSyncKeys() = runTest {
+    fun migrationV6ToV13_keepsOlderReleaseLinkedRowsAcrossNullSyncKeys() = runTest {
         val context = RuntimeEnvironment.getApplication()
         val dbName = "migration_v6_linked_rows.db"
         try {
@@ -321,7 +319,7 @@ class MigrationMatrixAndRecoveryTest {
                 true,
                 *ALL_MIGRATIONS.copyOfRange(5, ALL_MIGRATIONS.size),
             ).use { db ->
-                assertSqliteIntegrityAndForeignKeys(db, "v6 linked -> v12")
+                assertSqliteIntegrityAndForeignKeys(db, "v6 linked -> v13")
                 db.query("SELECT COUNT(*) FROM transactions WHERE remote_id IS NOT NULL OR operation_id IS NOT NULL").use { cursor ->
                     assertThat(cursor.moveToFirst()).isTrue()
                     assertThat(cursor.getInt(0)).isEqualTo(0)
@@ -340,9 +338,9 @@ class MigrationMatrixAndRecoveryTest {
     }
 
     @Test
-    fun migrationFromV11ToV12_preservesFullDatasetAndHotQueryIndicesAcrossReopen() = runTest {
+    fun migrationFromV11ToV13_preservesFullDatasetAndHotQueryIndicesAcrossReopen() = runTest {
         val context = RuntimeEnvironment.getApplication()
-        val dbName = "migration_v11_to_12_indices_reopen.db"
+        val dbName = "migration_v11_to_13_indices_reopen.db"
         try {
             helper.createDatabase(dbName, 11).use { db ->
                 seedLegacyData(db, 11)
@@ -353,8 +351,9 @@ class MigrationMatrixAndRecoveryTest {
                 TARGET_SCHEMA_VERSION,
                 true,
                 NotePayDatabase.MIGRATION_11_12,
+                NotePayDatabase.MIGRATION_12_13,
             ).use { migratedDb ->
-                assertSqliteIntegrityAndForeignKeys(migratedDb, "v11 -> v12")
+                assertSqliteIntegrityAndForeignKeys(migratedDb, "v11 -> v13")
                 assertHotQueryIndices(migratedDb)
             }
 
@@ -379,14 +378,14 @@ class MigrationMatrixAndRecoveryTest {
     }
 
     @Test
-    fun freshV12Database_foreignKeysAndReopenPersistAllEntities() = runTest {
+    fun freshV13Database_foreignKeysAndReopenPersistAllEntities() = runTest {
         val context = RuntimeEnvironment.getApplication()
-        val dbName = "fresh_v12_reopen.db"
+        val dbName = "fresh_v13_reopen.db"
         try {
             openRoomDatabase(dbName).let { db ->
                 try {
-                    seedFreshV12Entities(db)
-                    assertSqliteIntegrityAndForeignKeys(db.openHelper.writableDatabase, "fresh v12")
+                    seedFreshV13Entities(db)
+                    assertSqliteIntegrityAndForeignKeys(db.openHelper.writableDatabase, "fresh v13")
                 } finally {
                     db.close()
                 }
@@ -394,8 +393,8 @@ class MigrationMatrixAndRecoveryTest {
 
             openRoomDatabase(dbName).let { reopened ->
                 try {
-                    assertFreshV12Entities(reopened)
-                    assertSqliteIntegrityAndForeignKeys(reopened.openHelper.writableDatabase, "reopened v12")
+                    assertFreshV13Entities(reopened)
+                    assertSqliteIntegrityAndForeignKeys(reopened.openHelper.writableDatabase, "reopened v13")
                 } finally {
                     reopened.close()
                 }
@@ -482,7 +481,7 @@ class MigrationMatrixAndRecoveryTest {
             if (version >= 3 && id == WALLET_SECONDARY_ID) {
                 put("linked_package_name", "com.example.bank")
                 put("bank_bin", "970400")
-                put("account_number", "1000000001")
+                put("account_number", "SYNTHETIC-ACCOUNT-ID")
                 put("account_name", "SYNTH A")
             }
             if (version >= 8) {
@@ -665,7 +664,7 @@ class MigrationMatrixAndRecoveryTest {
             ContentValues().apply {
                 put("id", 1L)
                 put("person_name", "Synthetic User A")
-                put("phone_number", "0900000001")
+                putNull("phone_number")
                 put("type", "LEND")
                 put("original_amount_cents", 400_000L)
                 put("wallet_id", WALLET_PRIMARY_ID)
@@ -681,7 +680,7 @@ class MigrationMatrixAndRecoveryTest {
             ContentValues().apply {
                 put("id", 2L)
                 put("person_name", "Synthetic User B")
-                put("phone_number", "0900000002")
+                putNull("phone_number")
                 put("type", "BORROW")
                 put("original_amount_cents", 150_000L)
                 put("wallet_id", WALLET_SECONDARY_ID)
@@ -805,7 +804,7 @@ class MigrationMatrixAndRecoveryTest {
         val secondary = wallets.getValue(WALLET_SECONDARY_ID)
         assertThat(secondary.name).isEqualTo("Synthetic Bank")
         assertThat(secondary.initialBalanceCents).isEqualTo(2_500_000L)
-        assertThat(secondary.accountNumber).isEqualTo(if (fromVersion >= 3) "1000000001" else null)
+        assertThat(secondary.accountNumber).isEqualTo(if (fromVersion >= 3) "SYNTHETIC-ACCOUNT-ID" else null)
         assertThat(secondary.currencyCode).isEqualTo(if (fromVersion >= 8) "USD" else "VND")
         assertThat(secondary.purpose).isEqualTo(if (fromVersion >= 9) "SAVINGS" else "PERSONAL")
         assertThat(secondary.targetAmountCents).isEqualTo(if (fromVersion >= 9) 5_000_000L else null)
@@ -865,6 +864,7 @@ class MigrationMatrixAndRecoveryTest {
             assertThat(splits.getValue(1L).transactionId).isEqualTo(TX_LUNCH_ID)
             assertThat(splits.getValue(2L).isPaid).isTrue()
             assertThat(splits.getValue(2L).paidAt).isEqualTo(10_700L)
+            assertThat(splits.values.all { it.reconciliationTxId == null }).isTrue()
         } else {
             assertThat(db.billSplitDao().getAll()).isEmpty()
         }
@@ -997,12 +997,12 @@ class MigrationMatrixAndRecoveryTest {
         }
     }
 
-    private suspend fun seedFreshV12Entities(db: NotePayDatabase) {
-        seedFreshV12Core(db)
-        seedFreshV12Dependents(db)
+    private suspend fun seedFreshV13Entities(db: NotePayDatabase) {
+        seedFreshV13Core(db)
+        seedFreshV13Dependents(db)
     }
 
-    private suspend fun seedFreshV12Core(db: NotePayDatabase) {
+    private suspend fun seedFreshV13Core(db: NotePayDatabase) {
         db.walletDao().upsert(
             WalletEntity(
                 id = WALLET_PRIMARY_ID,
@@ -1061,7 +1061,7 @@ class MigrationMatrixAndRecoveryTest {
         )
     }
 
-    private suspend fun seedFreshV12Dependents(db: NotePayDatabase) {
+    private suspend fun seedFreshV13Dependents(db: NotePayDatabase) {
         db.billSplitDao().upsert(
             BillSplitEntity(
                 id = 10L,
@@ -1135,7 +1135,7 @@ class MigrationMatrixAndRecoveryTest {
         val deletedAt: Long? = null,
     )
 
-    private suspend fun assertFreshV12Entities(db: NotePayDatabase) {
+    private suspend fun assertFreshV13Entities(db: NotePayDatabase) {
         assertThat(db.walletDao().getAll()).hasSize(2)
         assertThat(db.transactionDao().getByTransferGroupId(TRANSFER_GROUP_ID)).hasSize(2)
         assertThat(db.billSplitDao().getByMemoCode("SYNTH-V12")?.transactionId).isEqualTo(100L)
@@ -1172,11 +1172,12 @@ class MigrationMatrixAndRecoveryTest {
             "index_subscriptions_is_active_next_due_date",
             "index_wallets_is_shared",
             "index_debt_payments_wallet_id",
+            "index_bill_splits_reconciliation_tx_id",
         )
     }
 
     private companion object {
-        const val TARGET_SCHEMA_VERSION = 12
+        const val TARGET_SCHEMA_VERSION = 13
         const val WALLET_PRIMARY_ID = 1L
         const val WALLET_SECONDARY_ID = 2L
         const val TX_SALARY_ID = 10L
@@ -1199,6 +1200,7 @@ class MigrationMatrixAndRecoveryTest {
             NotePayDatabase.MIGRATION_9_10,
             NotePayDatabase.MIGRATION_10_11,
             NotePayDatabase.MIGRATION_11_12,
+            NotePayDatabase.MIGRATION_12_13,
         )
     }
 

@@ -1,5 +1,6 @@
 package com.notepay.feature.debt.detail
 
+import com.notepay.domain.model.ReconciledTransactionException
 import android.content.Context
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
@@ -268,6 +269,8 @@ class DebtDetailViewModel @Inject constructor(
                 )
             } catch (e: CancellationException) {
                 throw e
+            } catch (_: ReconciledTransactionException) {
+                _feedback.emit(UiFeedback(context.getString(R.string.feedback_reconciliation_locked), type = FeedbackType.Error))
             } catch (_: Exception) {
                 _isSubmitting.value = false
                 _feedback.emit(
@@ -298,6 +301,10 @@ class DebtDetailViewModel @Inject constructor(
                     _events.emit(DebtDetailUiEvent.DebtDeleted)
                 }.onFailure {
                     _isSubmitting.value = false
+                    if (it is ReconciledTransactionException) {
+                        _feedback.emit(UiFeedback(context.getString(R.string.feedback_reconciliation_locked), type = FeedbackType.Error))
+                        return@onFailure
+                    }
                     _feedback.emit(
                         UiFeedback(
                             message = context.getString(R.string.debt_delete_failed),

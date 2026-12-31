@@ -185,6 +185,12 @@
     <string name="feedback_bill_split_marked_paid">Marked as paid</string>
     <string name="feedback_bill_split_mark_failed">Couldn\'t mark as paid</string>
     <string name="feedback_bill_split_reconciled">Marked as paid &amp; reconciled</string>
+    <string name="feedback_bill_split_nothing_settled">No unpaid splits to settle</string>
+    <string name="feedback_bill_split_partial_settled">Marked %1$d of %2$d splits paid (remaining were already settled)</string>
+    <string name="feedback_bill_split_reconcile_invalid_tx">Selected income transaction is invalid for reconciliation</string>
+    <string name="feedback_bill_split_reconcile_tx_used">This income transaction was already used to reconcile another split</string>
+    <string name="feedback_bill_split_reconcile_amount_mismatch">Income amount (%1$s) doesn\'t match total debt (%2$s)</string>
+    <string name="feedback_bill_split_reconcile_partial_conflict">Debt items changed; please refresh before reconciling</string>
     <string name="feedback_bill_split_deleted">Bill split deleted</string>
     <string name="feedback_bill_split_delete_failed">Couldn\'t delete bill split</string>
     <string name="feedback_vietqr_saved">VietQR settings updated</string>
@@ -1806,4 +1812,6 @@ Would you like to add it to recurring bills so NotePay can track it automaticall
     <string name="storage_retry">Try again</string>
     <string name="storage_widget_open">Open NotePay to check</string>
     <string name="storage_capture_paused">Data could not be opened. Automatic transactions have not been saved. Open NotePay to check.</string>
+    <string name="feedback_reconciliation_locked">Cannot change or delete data linked to a reconciliation.</string>
+    <string name="feedback_bill_split_reconcile_shared_unsupported">Transaction reconciliation supports only local personal wallets. For shared wallets, record payment manually.</string>
 </resources>
