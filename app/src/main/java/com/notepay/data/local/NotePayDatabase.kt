@@ -212,28 +212,7 @@ abstract class NotePayDatabase : RoomDatabase() {
         }
         val MIGRATION_10_11 = object : androidx.room.migration.Migration(10, 11) {
             override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
-                db.execSQL(
-                    """
-                    DELETE FROM `transactions`
-                    WHERE `remote_id` IS NOT NULL
-                      AND `id` NOT IN (
-                          SELECT MAX(`id`) FROM `transactions`
-                          WHERE `remote_id` IS NOT NULL
-                          GROUP BY `remote_id`
-                      )
-                    """.trimIndent(),
-                )
-                db.execSQL(
-                    """
-                    DELETE FROM `transactions`
-                    WHERE `operation_id` IS NOT NULL
-                      AND `id` NOT IN (
-                          SELECT MAX(`id`) FROM `transactions`
-                          WHERE `operation_id` IS NOT NULL
-                          GROUP BY `operation_id`
-                      )
-                    """.trimIndent(),
-                )
+                MigrationSyncKeyDedup.run(db)
                 db.execSQL("DROP INDEX IF EXISTS `index_transactions_remote_id`")
                 db.execSQL("DROP INDEX IF EXISTS `index_transactions_operation_id`")
                 db.execSQL(

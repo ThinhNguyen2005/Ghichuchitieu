@@ -68,13 +68,16 @@ class BillSplitRepositoryImpl @Inject constructor(
         val payloadHash = createPayloadHash(amountsByDebtor)
         return withContext(dispatcher) {
             database.withTransaction {
+                // A matching receipt prevents duplicate writes, but cannot confirm a
+                // split against a transaction that was deleted or is no longer an expense.
+                val transaction = requireNotNull(database.transactionDao().getById(transactionId))
+                require(transaction.type == TransactionType.EXPENSE.name && transaction.deletedAtEpochMs == null)
+
                 val receipt = dao.getCreateReceipt(requestId)
                 if (receipt != null) {
                     return@withTransaction receipt.transactionId == transactionId && receipt.payloadHash == payloadHash
                 }
 
-                val transaction = requireNotNull(database.transactionDao().getById(transactionId))
-                require(transaction.type == TransactionType.EXPENSE.name && transaction.deletedAtEpochMs == null)
                 require(totalCents <= transaction.amountCents)
 
                 val createdAt = Clock.System.now().toEpochMilliseconds()

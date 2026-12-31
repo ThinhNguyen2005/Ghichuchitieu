@@ -338,7 +338,7 @@ class DatabaseMigrationTest {
             db.execSQL(
                 """
                 INSERT INTO transactions (id, amount_cents, type, category, note, occurred_at, wallet_id, created_at, remote_id, operation_id, sync_status)
-                VALUES (10, 10000, 'EXPENSE', 'FOOD', 'Older remote dup', 1000, 1, 1000, 'rem-dup', 'op-old-rem', 'SYNCED')
+                VALUES (10, 12000, 'EXPENSE', 'FOOD', 'Newer remote dup', 1100, 1, 1100, 'rem-dup', 'op-new-rem', 'SYNCED')
                 """.trimIndent(),
             )
             db.execSQL(
@@ -351,13 +351,13 @@ class DatabaseMigrationTest {
             db.execSQL(
                 """
                 INSERT INTO transactions (id, amount_cents, type, category, note, occurred_at, wallet_id, created_at, remote_id, operation_id, sync_status)
-                VALUES (20, 20000, 'EXPENSE', 'FOOD', 'Older op dup', 2000, 1, 2000, 'rem-20', 'op-dup', 'PENDING')
+                VALUES (20, 22000, 'EXPENSE', 'FOOD', 'Newer op dup', 2100, 1, 2100, NULL, 'op-dup', 'PENDING')
                 """.trimIndent(),
             )
             db.execSQL(
                 """
                 INSERT INTO transactions (id, amount_cents, type, category, note, occurred_at, wallet_id, created_at, remote_id, operation_id, sync_status)
-                VALUES (21, 22000, 'EXPENSE', 'FOOD', 'Newer op dup', 2100, 1, 2100, 'rem-21', 'op-dup', 'PENDING')
+                VALUES (21, 22000, 'EXPENSE', 'FOOD', 'Newer op dup', 2100, 1, 2100, NULL, 'op-dup', 'PENDING')
                 """.trimIndent(),
             )
             // Multiple LOCAL_ONLY rows with NULL remote_id and operation_id -> both preserved.

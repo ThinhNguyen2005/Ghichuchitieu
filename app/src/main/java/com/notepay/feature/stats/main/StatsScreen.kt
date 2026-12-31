@@ -1,6 +1,8 @@
 package com.notepay.feature.stats.main
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -50,12 +52,14 @@ import com.notepay.core.designsystem.formatter.MoneyFormatter
 import com.notepay.core.designsystem.theme.AppTheme
 import com.notepay.core.navigation.NotePayAnimatedContent
 import com.notepay.core.navigation.rememberMainTabBottomClearance
+import com.notepay.domain.analytics.StatsRange
 import com.notepay.domain.money.Money
 import com.notepay.feature.stats.main.component.AiInsightsCarousel
 import com.notepay.feature.stats.main.component.BudgetProgressBar
 import com.notepay.feature.stats.main.component.SpendingPredictionCard
 import com.notepay.feature.stats.main.component.StatsDashboard
 import com.notepay.feature.stats.main.component.StatsMetric
+import com.notepay.feature.stats.main.component.StatsPeriodControlBar
 import com.notepay.feature.subscription.main.AddSubscriptionDialogState
 import com.notepay.feature.subscription.main.sheet.AddSubscriptionBottomSheet
 import kotlinx.coroutines.launch
@@ -87,6 +91,12 @@ private enum class StatsContentState {
     CONTENT,
 }
 
+private fun StatsUiState.contentState(): StatsContentState = when {
+    isLoading -> StatsContentState.LOADING
+    !hasAnyTransactions -> StatsContentState.EMPTY
+    else -> StatsContentState.CONTENT
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun StatsScreen(
@@ -106,12 +116,6 @@ fun StatsScreen(
     }
     var showAmounts by rememberSaveable { mutableStateOf(true) }
 
-    val contentState = when {
-        state.isLoading -> StatsContentState.LOADING
-        !state.hasAnyTransactions -> StatsContentState.EMPTY
-        else -> StatsContentState.CONTENT
-    }
-
     Box(modifier = Modifier.fillMaxSize()) {
         AppAtmosphericBackground(
             modifier = Modifier.matchParentSize(),
@@ -126,18 +130,25 @@ fun StatsScreen(
             )
 
             NotePayAnimatedContent(
-                targetState = contentState,
+                targetState = state,
+                contentKey = { it.contentState() },
                 label = "stats-content",
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),
             ) { target ->
-                when (target) {
+                // Outgoing content retains its own data during the loading transition.
+                when (target.contentState()) {
                     StatsContentState.LOADING -> StatsLoadingState()
-                    StatsContentState.EMPTY -> StatsEmptyState()
+                    StatsContentState.EMPTY -> StatsEmptyState(
+                        state = target,
+                        onPreviousMonth = viewModel::previousPeriod,
+                        onNextMonth = viewModel::nextPeriod,
+                        onSelectRange = viewModel::selectRange,
+                    )
                     StatsContentState.CONTENT -> {
                         StatsDashboard(
-                            state = state,
+                            state = target,
                             showAmounts = showAmounts,
                             onPreviousMonth = viewModel::previousPeriod,
                             onNextMonth = viewModel::nextPeriod,
@@ -146,10 +157,10 @@ fun StatsScreen(
                             onTransactionClick = onTransactionClick,
                             supportingContent = { metric ->
                                 StatsSupportingContent(
-                                    state = state,
+                                    state = target,
                                     metric = metric,
                                     showAmounts = showAmounts,
-                                    onConfigureBudget = { onConfigureBudget(state.selectedWallet?.id) },
+                                    onConfigureBudget = { onConfigureBudget(target.selectedWallet?.id) },
                                     onAdviceFeedback = viewModel::sendAdviceFeedback,
                                     onAddSubscription = viewModel::showAddSubscription,
                                     onGenerateLocalAdvice = viewModel::generateLocalAdvice,
@@ -295,20 +306,32 @@ private fun StatsLoadingState() {
 }
 
 @Composable
-private fun StatsEmptyState() {
+internal fun StatsEmptyState(
+    state: StatsUiState,
+    onPreviousMonth: () -> Unit,
+    onNextMonth: () -> Unit,
+    onSelectRange: (StatsRange) -> Unit,
+) {
     val bottomClearance = rememberMainTabBottomClearance(LocalWindowLayout.current.usesNavigationRail)
-    Box(
+    Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(start = 24.dp, top = 24.dp, end = 24.dp, bottom = bottomClearance),
-        contentAlignment = Alignment.Center,
+            .verticalScroll(rememberScrollState())
+            .padding(start = 16.dp, top = 12.dp, end = 16.dp, bottom = bottomClearance),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
+        // A bounded query cannot prove the ledger is empty. Keep period navigation
+        // visible so older-only histories remain reachable through ALL.
+        StatsPeriodControlBar(state, onPreviousMonth, onNextMonth, onSelectRange)
         EmptyStateWithAction(
             icon = Icons.Outlined.PieChart,
             iconTint = MaterialTheme.colorScheme.primary,
             iconBackground = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
             title = stringResource(R.string.stats_empty_title),
-            description = stringResource(R.string.stats_empty_description),
+            description = stringResource(
+                if (state.currentPeriod?.range == StatsRange.ALL) R.string.stats_empty_description
+                else R.string.stats_empty,
+            ),
         )
     }
 }

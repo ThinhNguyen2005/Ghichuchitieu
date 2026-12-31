@@ -270,6 +270,51 @@ class BillSplitDaoTest {
     }
 
     @Test
+    fun createOnce_committedReceiptRejectsSoftDeletedParentWithoutNewRows() = runTest {
+        val transactionId = seedWalletAndTransaction()
+        val repository = BillSplitRepositoryImpl(billSplitDao, BillSplitMapper(), db, Dispatchers.IO)
+        val amounts = listOf("An" to 1_000_000L, "Bình" to 2_000_000L)
+        val requestId = "committed-request"
+        assertThat(repository.createOnce(requestId, transactionId, amounts)).isTrue()
+        val originalRows = billSplitDao.getAll()
+        val originalReceipt = requireNotNull(billSplitDao.getCreateReceipt(requestId))
+
+        // The same operation against an active parent is still an idempotent replay.
+        assertThat(repository.createOnce(requestId, transactionId, amounts)).isTrue()
+        assertThat(billSplitDao.getAll()).containsExactlyElementsIn(originalRows)
+
+        // Persist the same tombstone that the shared-transaction delete path writes.
+        transactionDao.markSoftDeleted(
+            id = transactionId,
+            deletedAtEpochMs = 30_000L,
+            updatedAtEpochMs = 30_000L,
+            syncStatus = "SYNCED",
+        )
+        assertThat(transactionDao.getById(transactionId)?.deletedAtEpochMs).isEqualTo(30_000L)
+        assertFailsWith<IllegalArgumentException> { repository.createOnce(requestId, transactionId, amounts) }
+        assertThat(billSplitDao.getAll()).containsExactlyElementsIn(originalRows)
+        assertThat(billSplitDao.getCreateReceipt(requestId)).isEqualTo(originalReceipt)
+    }
+
+    @Test
+    fun createOnce_hardDeletedParentClearsReceiptAndCannotReplayAgainstMissingTransaction() = runTest {
+        val transactionId = seedWalletAndTransaction()
+        val repository = BillSplitRepositoryImpl(billSplitDao, BillSplitMapper(), db, Dispatchers.IO)
+        val requestId = "deleted-request"
+        val amounts = listOf("An" to 1_000_000L)
+        assertThat(repository.createOnce(requestId, transactionId, amounts)).isTrue()
+        assertThat(billSplitDao.getCreateReceipt(requestId)).isNotNull()
+
+        transactionDao.delete(transactionId)
+        assertThat(transactionDao.getById(transactionId)).isNull()
+        assertThat(billSplitDao.getCreateReceipt(requestId)).isNull()
+        assertThat(billSplitDao.getAll()).isEmpty()
+        assertFailsWith<IllegalArgumentException> { repository.createOnce(requestId, transactionId, amounts) }
+        assertThat(billSplitDao.getAll()).isEmpty()
+        assertThat(billSplitDao.getCreateReceipt(requestId)).isNull()
+    }
+
+    @Test
     fun createOnce_rejectsExpenseReducedWhileEditingWithoutConsumingDraft() = runTest {
         val transactionId = seedWalletAndTransaction()
         val repository = BillSplitRepositoryImpl(billSplitDao, BillSplitMapper(), db, Dispatchers.IO)
