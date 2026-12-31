@@ -5,6 +5,8 @@ import com.notepay.domain.analytics.SmartTipItem
 import com.notepay.domain.money.Money
 import com.notepay.domain.model.Transaction
 import com.notepay.domain.model.Wallet
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
 
 enum class HomeBackgroundPreset(val id: String) {
     WARM_SILK("warm_silk"),
@@ -45,12 +47,12 @@ data class BudgetProjection(
 data class HomeUiState(
     val selectedWalletId: Long? = null,
     val activeWallet: Wallet? = null,
-    val wallets: List<Wallet> = emptyList(),
-    val walletsSummary: List<WalletSummary> = emptyList(),
+    val wallets: ImmutableList<Wallet> = persistentListOf(),
+    val walletsSummary: ImmutableList<WalletSummary> = persistentListOf(),
     val currentBalance: Money = Money.ZERO,
     val monthlyIncome: Money = Money.ZERO,
     val monthlyExpense: Money = Money.ZERO,
-    val recentTransactions: List<Transaction> = emptyList(),
+    val recentTransactions: ImmutableList<Transaction> = persistentListOf(),
     val monthLabel: String = "",
     val selectedMonth: Int = 1,
     val selectedYear: Int = 2026,
@@ -59,7 +61,7 @@ data class HomeUiState(
     val dueRemindersCount: Int = 0,
     val streakDays: Int = 0,
     val isSmartInsightsDismissed: Boolean = false,
-    val smartTips: List<SmartTipItem> = emptyList(),
+    val smartTips: ImmutableList<SmartTipItem> = persistentListOf(),
     val activeSmartTipIndex: Int = 0,
     val backgroundPreset: HomeBackgroundPreset = HomeBackgroundPreset.WARM_SILK,
     val customBackgroundPath: String? = null,

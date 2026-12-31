@@ -13,6 +13,7 @@ import com.notepay.feature.assets.main.assetsPeriodAt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.datetime.TimeZone
+import java.math.BigInteger
 import kotlin.time.Clock
 
 /**
@@ -50,21 +51,24 @@ internal object BudgetThresholdAlertChecker {
         }
     }
 
+    private val hundred = BigInteger.valueOf(100L)
+    private val eighty = BigInteger.valueOf(80L)
+
     internal fun evaluatePercentage(
         context: Context,
         walletName: String,
         spentCents: Long,
         budgetCents: Long,
     ): UiFeedback? {
-        if (budgetCents <= 0L) return null
-        val pct = ((spentCents * 100L) / budgetCents).toInt()
+        if (budgetCents <= 0L || spentCents <= 0L) return null
+        val pct = BigInteger.valueOf(spentCents).multiply(hundred).divide(BigInteger.valueOf(budgetCents))
         return when {
-            pct >= 100 -> UiFeedback(
+            pct >= hundred -> UiFeedback(
                 message = context.getString(R.string.budget_followup_exceeded_format, walletName, pct),
                 type = FeedbackType.Warning,
                 duration = FeedbackDuration.Long,
             )
-            pct >= 80 -> UiFeedback(
+            pct >= eighty -> UiFeedback(
                 message = context.getString(R.string.budget_followup_warning_format, walletName, pct),
                 type = FeedbackType.Warning,
                 duration = FeedbackDuration.Long,

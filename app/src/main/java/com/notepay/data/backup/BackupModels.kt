@@ -34,11 +34,6 @@ data class CustomCategoryDto(
     val isIncome: Boolean,
 )
 
-data class AutoCaptureBackupData(
-    val autoCaptureEnabled: Boolean,
-    val enabledPackages: Set<String>,
-)
-
 data class BackupPreferences(
     val themeColor: String,
     val themeCustomColor: String = "#1B7F4F",
@@ -59,11 +54,7 @@ data class BackupPreferences(
     val homeSmartTipsDismissed: Boolean = false,
     val homeBalanceHidden: Boolean = false,
     val monthlyBudgetCents: Long = 0L,
-    val cloudAiEnabled: Boolean = true,
     val cloudModelName: String = AiSettingsDataStore.DEFAULT_MODEL,
-    val smartReceiptAiEnabled: Boolean = false,
-    val autoCaptureEnabled: Boolean? = null,
-    val enabledPackages: Set<String>? = null,
     val categoryHabits: Map<String, Int> = emptyMap(),
     val categoryHabitStrings: Map<String, String> = emptyMap(),
     val categoryHabitStringSets: Map<String, Set<String>> = emptyMap(),

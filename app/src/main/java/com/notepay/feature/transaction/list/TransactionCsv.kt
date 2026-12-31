@@ -3,6 +3,7 @@ package com.notepay.feature.transaction.list
 import android.content.ContentResolver
 import android.net.Uri
 import com.notepay.core.common.AppLogger
+import com.notepay.core.common.DiagnosticEvent
 import com.notepay.domain.export.sanitizeAndEscapeCsvField
 import com.notepay.domain.model.Transaction
 import com.notepay.domain.model.TransactionType
@@ -18,7 +19,6 @@ import kotlin.time.Clock
 /** MIME type của tệp xuất — dùng chung cho launcher SAF và phần ghi tệp. */
 internal const val CsvMimeType = "text/csv"
 
-private const val Tag = "TransactionCsv"
 
 /**
  * BOM UTF-8. Excel trên Windows chỉ nhận ra tệp là UTF-8 khi có BOM; thiếu nó thì mọi dấu
@@ -107,10 +107,10 @@ internal suspend fun writeCsvToUri(
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (_: IOException) {
-        AppLogger.w(Tag, "Không ghi được tệp CSV")
+        AppLogger.record(DiagnosticEvent.CSV_WRITE_FAILED)
         false
     } catch (_: SecurityException) {
-        AppLogger.w(Tag, "Không có quyền ghi URI đã chọn")
+        AppLogger.record(DiagnosticEvent.CSV_PERMISSION_DENIED)
         false
     }
 }
