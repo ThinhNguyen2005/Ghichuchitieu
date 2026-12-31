@@ -11,6 +11,8 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -38,6 +40,8 @@ class CurrencyConverterViewModel @Inject constructor(
 ) : ViewModel() {
 
     private var refreshJob: Job? = null
+    // Request identity is owned by the ViewModel on the main dispatcher.
+    private var refreshGeneration = 0L
 
     private val _uiState = MutableStateFlow(
         CurrencyConverterUiState(
@@ -49,14 +53,7 @@ class CurrencyConverterViewModel @Inject constructor(
     val uiState: StateFlow<CurrencyConverterUiState> = _uiState.asStateFlow()
 
     init {
-        refreshJob = viewModelScope.launch {
-            withContext(ioDispatcher) {
-                currencyRateRepository.readCachedSnapshot()
-            }?.let { cached ->
-                _uiState.update { it.copy(rates = cached) }
-            }
-            fetchRatesInternal(forceRefresh = false)
-        }
+        startRefresh(forceRefresh = false, readCache = true)
     }
 
     fun setAmount(value: String) {
@@ -100,23 +97,34 @@ class CurrencyConverterViewModel @Inject constructor(
         }
     }
 
-    fun refreshRates(forceRefresh: Boolean = true) {
-        refreshJob?.cancel()
-        refreshJob = viewModelScope.launch {
-            fetchRatesInternal(forceRefresh = forceRefresh)
-        }
-    }
+    fun refreshRates(forceRefresh: Boolean = true) = startRefresh(forceRefresh, readCache = false)
 
-    private suspend fun fetchRatesInternal(forceRefresh: Boolean) {
+    private fun startRefresh(forceRefresh: Boolean, readCache: Boolean) {
+        // Invalidate the previous request before cancelling it: its upstream
+        // cleanup may finish only after this request has started.
+        val generation = ++refreshGeneration
+        refreshJob?.cancel()
         _uiState.update { it.copy(isLoading = true, refreshFailed = false) }
-        try {
-            val snapshot = currencyRateRepository.getVndRates(forceRefresh = forceRefresh)
-            _uiState.update { it.copy(rates = snapshot, isLoading = false, refreshFailed = false) }
-        } catch (cancelled: CancellationException) {
-            _uiState.update { it.copy(isLoading = false) }
-            throw cancelled
-        } catch (_: Exception) {
-            _uiState.update { it.copy(isLoading = false, refreshFailed = true) }
+        refreshJob = viewModelScope.launch {
+            try {
+                if (readCache) {
+                    withContext(ioDispatcher) { currencyRateRepository.readCachedSnapshot() }?.let { cached ->
+                        if (generation == refreshGeneration) _uiState.update { it.copy(rates = cached) }
+                    }
+                }
+                val snapshot = currencyRateRepository.getVndRates(forceRefresh = forceRefresh)
+                currentCoroutineContext().ensureActive()
+                if (generation == refreshGeneration) {
+                    _uiState.update { it.copy(rates = snapshot, isLoading = false, refreshFailed = false) }
+                }
+            } catch (cancelled: CancellationException) {
+                if (generation == refreshGeneration) _uiState.update { it.copy(isLoading = false) }
+                throw cancelled
+            } catch (_: Exception) {
+                if (generation == refreshGeneration) {
+                    _uiState.update { it.copy(isLoading = false, refreshFailed = true) }
+                }
+            }
         }
     }
 

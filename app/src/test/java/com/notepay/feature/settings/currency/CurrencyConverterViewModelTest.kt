@@ -8,12 +8,20 @@ import com.notepay.data.remote.CurrencyRateSnapshot
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Rule
 import org.junit.Test
 import java.math.BigDecimal
+import kotlin.coroutines.Continuation
+import kotlin.coroutines.resume
+import kotlin.coroutines.suspendCoroutine
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class CurrencyConverterViewModelTest {
@@ -116,5 +124,92 @@ class CurrencyConverterViewModelTest {
         vm.selectTargetCurrency("USD")
         // Explicit fixture rate 0.0000392 USD/VND, not a live exchange quote.
         assertThat(vm.convertedAmount()).isEqualTo(BigDecimal("39.20"))
+    }
+
+    @Test
+    fun `cancelled noncooperative success after successor cannot overwrite live quote or controls`() = runTest {
+        val oldContinuation = CompletableDeferred<Continuation<CurrencyRateSnapshot>>()
+        val staleRates = offlineRates.copy(lastUpdatedUtc = "synthetic-delayed-response", isOfflineFallback = false)
+        val repo = mockk<CurrencyRateRepository> {
+            every { offlineFallbackSnapshot() } returns offlineRates
+            every { readCachedSnapshot() } returns null
+            coEvery { getVndRates(false) } coAnswers {
+                // Deliberately non-cancellable suspension: actual late success,
+                // not a cooperative mock which just throws on Job.cancel().
+                suspendCoroutine { oldContinuation.complete(it) }
+            }
+            coEvery { getVndRates(true) } returns liveRates
+        }
+        val vm = CurrencyConverterViewModel(repo, mainDispatcherRule.testDispatcher)
+        val old = oldContinuation.await()
+        var resumed = false
+        try {
+            vm.refreshRates()
+            runCurrent()
+            assertThat(vm.uiState.value.rates).isEqualTo(liveRates)
+            vm.setAmount("25000")
+            vm.selectTargetCurrency("GBP")
+            old.resume(staleRates)
+            resumed = true
+            runCurrent()
+            assertThat(vm.uiState.value.rates).isEqualTo(liveRates)
+            assertThat(vm.uiState.value.isLoading).isFalse()
+            assertThat(vm.uiState.value.refreshFailed).isFalse()
+            assertThat(vm.uiState.value.amountInput).isEqualTo("25000")
+            assertThat(vm.uiState.value.targetCurrency).isEqualTo("GBP")
+        } finally {
+            if (!resumed) old.resume(staleRates)
+        }
+    }
+
+    @Test
+    fun `old cleanup cannot end a newer loading request or overwrite user input`() = runTest {
+        val oldStarted = CompletableDeferred<Unit>()
+        val releaseOldCleanup = CompletableDeferred<Unit>()
+        val oldCleaned = CompletableDeferred<Unit>()
+        val successorStarted = CompletableDeferred<Unit>()
+        val releaseSuccessor = CompletableDeferred<Unit>()
+        val repo = mockk<CurrencyRateRepository> {
+            every { offlineFallbackSnapshot() } returns offlineRates
+            every { readCachedSnapshot() } returns null
+            coEvery { getVndRates(false) } coAnswers {
+                try {
+                    oldStarted.complete(Unit)
+                    awaitCancellation()
+                } finally {
+                    withContext(NonCancellable) { releaseOldCleanup.await() }
+                    oldCleaned.complete(Unit)
+                }
+            }
+            coEvery { getVndRates(true) } coAnswers {
+                successorStarted.complete(Unit)
+                releaseSuccessor.await()
+                liveRates
+            }
+        }
+        val vm = CurrencyConverterViewModel(repo, mainDispatcherRule.testDispatcher)
+        try {
+            oldStarted.await()
+            vm.refreshRates()
+            successorStarted.await()
+            vm.setAmount("25000")
+
+            releaseOldCleanup.complete(Unit)
+            oldCleaned.await()
+            runCurrent()
+            assertThat(vm.uiState.value.isLoading).isTrue()
+            assertThat(vm.uiState.value.refreshFailed).isFalse()
+            assertThat(vm.uiState.value.rates).isEqualTo(offlineRates)
+            assertThat(vm.uiState.value.amountInput).isEqualTo("25000")
+
+            releaseSuccessor.complete(Unit)
+            runCurrent()
+            assertThat(vm.uiState.value.rates).isEqualTo(liveRates)
+            assertThat(vm.uiState.value.isLoading).isFalse()
+            assertThat(vm.uiState.value.amountInput).isEqualTo("25000")
+        } finally {
+            releaseOldCleanup.complete(Unit)
+            releaseSuccessor.complete(Unit)
+        }
     }
 }
