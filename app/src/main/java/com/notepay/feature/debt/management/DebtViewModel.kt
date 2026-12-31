@@ -38,7 +38,7 @@ import kotlin.time.Instant
 import javax.inject.Inject
 
 sealed interface DebtUiEvent {
-    data class DebtCreated(val debtId: Long) : DebtUiEvent
+    data class DebtCreated(val debtId: Long, val draftId: String? = null) : DebtUiEvent
 }
 
 @HiltViewModel
@@ -63,8 +63,10 @@ class DebtViewModel @Inject constructor(
     private val pendingCreated = MutableStateFlow<DebtUiEvent.DebtCreated?>(null)
     val events = pendingCreated.filterNotNull()
 
-    fun acknowledgeDebtCreated(debtId: Long): Boolean =
-        pendingCreated.compareAndSet(DebtUiEvent.DebtCreated(debtId), null)
+    fun acknowledgeDebtCreated(debtId: Long): Boolean {
+        val outcome = pendingCreated.value ?: return false
+        return outcome.debtId == debtId && pendingCreated.compareAndSet(outcome, null)
+    }
 
     private val _feedback = MutableSharedFlow<UiFeedback>(extraBufferCapacity = 1)
     val feedback = _feedback.asSharedFlow()
@@ -135,6 +137,7 @@ class DebtViewModel @Inject constructor(
         dueDate: Instant?,
         note: String,
         syncWithWallet: Boolean,
+        draftId: String? = null,
     ) {
         if (pendingCreated.value != null || !_isSubmitting.compareAndSet(false, true)) return
         viewModelScope.launch {
@@ -159,7 +162,7 @@ class DebtViewModel @Inject constructor(
 
                 val result = createDebtUseCase(debt, syncWithWallet, transactionNote)
                 result.onSuccess { debtId ->
-                    pendingCreated.value = DebtUiEvent.DebtCreated(debtId)
+                    pendingCreated.value = DebtUiEvent.DebtCreated(debtId, draftId)
                 }.onFailure {
                     _isSubmitting.value = false
                     _createSheetFeedback.emit(
@@ -178,6 +181,7 @@ class DebtViewModel @Inject constructor(
                                     dueDate = dueDate,
                                     note = note,
                                     syncWithWallet = syncWithWallet,
+                                    draftId = draftId,
                                 )
                             },
                         ),

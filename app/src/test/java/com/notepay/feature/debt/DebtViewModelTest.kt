@@ -418,6 +418,7 @@ class DebtViewModelTest {
             walletId = null,
             dueDate = null,
             note = "Synthetic draft",
+            draftId = "restored",
             syncWithWallet = false,
         )
 
@@ -431,7 +432,7 @@ class DebtViewModelTest {
             viewModel.events.collect { seen += it }
         }
         advanceUntilIdle()
-        assertThat(seen).containsExactly(DebtUiEvent.DebtCreated(301L))
+        assertThat(seen).containsExactly(DebtUiEvent.DebtCreated(301L, "restored"))
 
         submitDraft()
         coVerify(exactly = 1) { createDebtUseCase(any(), any(), any()) }
@@ -449,7 +450,7 @@ class DebtViewModelTest {
         coEvery { createDebtUseCase(any(), any(), any()) } returns Result.success(302L)
         submitDraft()
         advanceUntilIdle()
-        assertThat(reattached).containsExactly(DebtUiEvent.DebtCreated(302L))
+        assertThat(reattached).containsExactly(DebtUiEvent.DebtCreated(302L, "restored"))
         assertThat(viewModel.acknowledgeDebtCreated(301L)).isFalse()
         assertThat(viewModel.acknowledgeDebtCreated(302L)).isTrue()
         coVerify(exactly = 2) { createDebtUseCase(any(), any(), any()) }

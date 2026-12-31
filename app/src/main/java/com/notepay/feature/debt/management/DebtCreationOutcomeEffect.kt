@@ -24,8 +24,10 @@ internal fun ObserveDebtCreationOutcome(
     onDismissDraft: () -> Unit,
     onViewDebt: (Long) -> Unit,
     onFeedback: suspend (UiFeedback) -> Boolean,
+    activeDraftId: String? = null,
 ) {
     val lifecycleOwner = LocalLifecycleOwner.current
+    val currentDraftId by rememberUpdatedState(activeDraftId)
     val currentAcknowledge by rememberUpdatedState(onAcknowledge)
     val currentDismissDraft by rememberUpdatedState(onDismissDraft)
     val currentViewDebt by rememberUpdatedState(onViewDebt)
@@ -39,7 +41,7 @@ internal fun ObserveDebtCreationOutcome(
         // A resumed collector dismisses the draft, then acknowledges its outcome.
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             outcomes.collect { outcome ->
-                currentDismissDraft()
+                if (outcome.draftId == currentDraftId) currentDismissDraft()
                 if (currentAcknowledge(outcome.debtId)) {
                     scope.launch {
                         currentFeedback(

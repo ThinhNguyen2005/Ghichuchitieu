@@ -75,6 +75,30 @@ class DebtCreationOutcomeLifecycleTest {
         composeRule.runOnIdle { owner.registry.currentState = Lifecycle.State.DESTROYED }
     }
 
+    @Test
+    fun lateSuccessAcknowledgesAWithoutClosingNewDraftB() {
+        val pending = MutableStateFlow<DebtUiEvent.DebtCreated?>(null)
+        val outcomes = pending.filterNotNull()
+        val active = androidx.compose.runtime.mutableStateOf("A")
+        val dismissals = AtomicInteger()
+        val feedbacks = AtomicInteger()
+        composeRule.setContent {
+            ObserveDebtCreationOutcome(
+                outcomes = outcomes,
+                activeDraftId = active.value,
+                onAcknowledge = { id -> pending.compareAndSet(DebtUiEvent.DebtCreated(id, "A"), null) },
+                onDismissDraft = { dismissals.incrementAndGet() },
+                onViewDebt = {},
+                onFeedback = { feedbacks.incrementAndGet(); true },
+            )
+        }
+        composeRule.runOnIdle { active.value = "B" }
+        composeRule.runOnIdle { pending.value = DebtUiEvent.DebtCreated(321L, "A") }
+        composeRule.waitUntil(timeoutMillis = 5_000) { feedbacks.get() == 1 }
+        assertNull(pending.value)
+        assertEquals(0, dismissals.get())
+    }
+
     private class ScreenOwner : LifecycleOwner {
         val registry = LifecycleRegistry(this)
         override val lifecycle: Lifecycle get() = registry

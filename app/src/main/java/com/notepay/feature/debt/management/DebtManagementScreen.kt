@@ -94,12 +94,12 @@ fun DebtManagementScreen(
     viewModel: DebtViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-    var showCreateSheet by rememberSaveable { mutableStateOf(false) }
+    var creationDraftId by rememberSaveable { mutableStateOf<String?>(null) }
     var isSearchActive by remember { mutableStateOf(false) }
 
     LaunchedEffect(initialShowCreate) {
         if (initialShowCreate) {
-            showCreateSheet = true
+            if (creationDraftId == null) creationDraftId = java.util.UUID.randomUUID().toString()
             onClearShowCreate()
         }
     }
@@ -126,8 +126,9 @@ fun DebtManagementScreen(
 
     ObserveDebtCreationOutcome(
         outcomes = viewModel.events,
+        activeDraftId = creationDraftId,
         onAcknowledge = viewModel::acknowledgeDebtCreated,
-        onDismissDraft = { showCreateSheet = false },
+        onDismissDraft = { creationDraftId = null },
         onViewDebt = { id -> if (isTwoPane) selectedDebtId = id else onDebtClick(id) },
         onFeedback = onFeedback,
     )
@@ -151,16 +152,16 @@ fun DebtManagementScreen(
         onDebtClick = { debtId ->
             if (isTwoPane) selectedDebtId = debtId else onDebtClick(debtId)
         },
-        onAddClick = { showCreateSheet = true },
+        onAddClick = { if (creationDraftId == null) creationDraftId = java.util.UUID.randomUUID().toString() },
         onClosePane = { selectedDebtId = null },
         onFeedback = onFeedback,
         modifier = modifier,
     )
 
-    if (showCreateSheet) {
+    creationDraftId?.let { draftId ->
         CreateDebtBottomSheet(
             wallets = uiState.wallets,
-            onDismiss = { showCreateSheet = false },
+            onDismiss = { creationDraftId = null },
             onConfirm = { name, phone, type, amount, walletId, dueDate, note, sync ->
                 viewModel.createDebt(
                     personName = name,
@@ -170,7 +171,8 @@ fun DebtManagementScreen(
                     walletId = walletId,
                     dueDate = dueDate,
                     note = note,
-                    syncWithWallet = sync
+                    syncWithWallet = sync,
+                    draftId = draftId,
                 )
             },
             isSubmitting = uiState.isSubmitting,
