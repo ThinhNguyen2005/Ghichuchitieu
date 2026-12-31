@@ -87,7 +87,7 @@ domain models, policies, analytics, repository interfaces
 data/local/platform implementations and adapters
 ```
 
-The `domain` package is pure Kotlin: no Android, Compose or resource imports. Room, DataStore, files and platform APIs stay in `data` and `platform`, and localized text plus visual mapping are resolved at the `ui` boundary. Design tokens for the "Sand & Ink" visual language live in `ui/theme`.
+The intended boundary keeps business logic in `domain` independent of Android, Compose and resources; the current code is not fully isolated. See [ADR 001](docs/adr/001-dependency-injection.md) for known exceptions. Room, DataStore, files and platform APIs belong in data/platform adapters, and presentation owns localized text and visual mapping. Design tokens for the "Sand & Ink" visual language live in `ui/theme`.
 
 Full details, boundaries and source-of-truth policies: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). See [Architecture decisions and RFC process](docs/adr/README.md) for the reasons behind these boundaries and how to change them.
 
