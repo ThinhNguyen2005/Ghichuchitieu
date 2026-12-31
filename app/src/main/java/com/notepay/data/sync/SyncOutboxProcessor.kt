@@ -58,6 +58,8 @@ class SyncOutboxProcessor internal constructor(
         database: NotePayDatabase,
     ) : this(outboxDao, transactionDao, remoteGateway, json, { System.currentTimeMillis() }, database)
 
+    internal fun currentEpochMs(): Long = nowEpochMs()
+
     suspend fun enqueueTransactionUpsert(
         walletRemoteId: String,
         transaction: TransactionEntity,
@@ -66,6 +68,7 @@ class SyncOutboxProcessor internal constructor(
             ?: UUID.randomUUID().toString()
         val now = nowEpochMs()
         val effectiveUpdatedAt = transaction.updatedAtEpochMs.takeIf { it > 0L } ?: now
+        alignLegacyLocalSyncMetadata(transaction, opId, effectiveUpdatedAt)
         val payload = OutboxTransactionPayload(
             operationId = opId,
             remoteId = transaction.remoteId,
@@ -96,6 +99,25 @@ class SyncOutboxProcessor internal constructor(
             ),
         )
         return opId
+    }
+
+    private suspend fun alignLegacyLocalSyncMetadata(
+        transaction: TransactionEntity,
+        effectiveOpId: String,
+        effectiveUpdatedAt: Long,
+    ) {
+        if (transaction.id <= 0L) return
+        if (transaction.updatedAtEpochMs > 0L && !transaction.operationId.isNullOrBlank()) return
+        val currentLocal = transactionDao.getById(transaction.id) ?: return
+        val needsOpId = currentLocal.operationId.isNullOrBlank()
+        val needsTimestamp = currentLocal.updatedAtEpochMs <= 0L
+        if (!needsOpId && !needsTimestamp) return
+        transactionDao.upsert(
+            currentLocal.copy(
+                operationId = if (needsOpId) effectiveOpId else currentLocal.operationId,
+                updatedAtEpochMs = if (needsTimestamp) effectiveUpdatedAt else currentLocal.updatedAtEpochMs,
+            ),
+        )
     }
 
     suspend fun enqueueTransactionSoftDelete(
@@ -288,7 +310,7 @@ class SyncOutboxProcessor internal constructor(
         if (existing == null) return false
         val hasPendingDifferentOp =
             existing.syncStatus == SyncStatus.PENDING.name && existing.operationId != remoteOperationId
-        val localIsNewer = existing.updatedAtEpochMs > remoteUpdatedMs && remoteUpdatedMs > 0L
+        val localIsNewer = existing.updatedAtEpochMs > remoteUpdatedMs
         return hasPendingDifferentOp || localIsNewer
     }
 
