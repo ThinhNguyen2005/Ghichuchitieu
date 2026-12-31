@@ -130,6 +130,30 @@ class WalletBalanceAdjustmentTest {
     }
 
     @Test
+    fun `wallet archived after displaying balance is rejected without changing any rows`() = runTest {
+        val active = wallet(1L, 100L)
+        val other = wallet(2L, 999L)
+        database.walletDao().upsert(active)
+        database.walletDao().upsert(other)
+        val entries = listOf(entry(1L, 1L, 50L, "INCOME"), entry(2L, 2L, 30L, "EXPENSE"))
+        for (row in entries) database.transactionDao().upsert(row)
+        val displayed = checkNotNull(repository.getById(1L))
+        assertThat(displayed.isArchived).isFalse()
+
+        // Exercise the real archive operation after the adjustment sheet's snapshot.
+        repository.setArchived(displayed.id, true)
+        val archived = active.copy(isArchived = true)
+        assertThat(database.walletDao().getById(1L)).isEqualTo(archived)
+
+        assertFailsWith<IllegalArgumentException> {
+            repository.adjustPersonalBalance(displayed.id, displayed.currencyCode, Money(200L))
+        }
+        assertThat(database.walletDao().getById(1L)).isEqualTo(archived)
+        assertThat(database.walletDao().getById(2L)).isEqualTo(other)
+        assertEntriesUnchanged(entries)
+    }
+
+    @Test
     fun `invalid persisted ledger type or amount rejects adjustment`() = runTest {
         val first = wallet(1L, 100L)
         val second = wallet(2L, 200L)

@@ -64,6 +64,7 @@ class WalletRepositoryImpl @Inject constructor(
             require(!wallet.isShared && wallet.remoteId == null && wallet.syncStatus == SyncStatus.LOCAL_ONLY.name) {
                 "Balance adjustment requires a personal local wallet"
             }
+            require(!wallet.isArchived) { "Archived wallet cannot be adjusted" }
             val type = WalletType.fromString(wallet.walletType, wallet.iconKey)
             require(type.isInvestment || type == WalletType.SAVINGS) { "Wallet does not support balance adjustment" }
             require(wallet.currencyCode.equals(expectedCurrencyCode, ignoreCase = true)) { "Wallet currency changed" }
