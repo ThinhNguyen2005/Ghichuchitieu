@@ -306,7 +306,8 @@ class CloudGeminiAdvisorTest {
             val result = advisor.testConnection("  AIzaSyFakeKey123  ")
 
             assertThat(result.isSuccess).isTrue()
-            assertThat(result.getOrNull()).isEqualTo("Sẵn sàng.")
+            assertThat(result.getOrNull()).isEqualTo(context.getString(R.string.ai_test_success))
+            assertThat(result.getOrNull()).doesNotContain("Sẵn sàng.")
             coVerify(exactly = 1) { aiSettings.setCloudModelName(AiSettingsDataStore.DEFAULT_MODEL) }
         }
 
