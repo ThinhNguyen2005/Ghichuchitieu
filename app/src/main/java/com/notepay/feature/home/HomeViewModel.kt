@@ -179,9 +179,10 @@ class HomeViewModel @Inject constructor(
 
     fun toggleBalanceHidden() {
         viewModelScope.launch {
-            appSettingsDataStore.setHomeBalanceHidden(!state.value.isBalanceHidden)
+            val hide = !state.value.isBalanceHidden
+            appSettingsDataStore.setHomeBalanceHidden(hide)
             try {
-                WidgetUpdateHelper.notifyWidgetsDataChanged(context)
+                WidgetUpdateHelper.notifyPrivacyChanged(context, hidden = hide)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
