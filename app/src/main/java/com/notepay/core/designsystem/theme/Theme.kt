@@ -50,7 +50,6 @@ fun NotePayTheme(
     },
     appLanguage: String = LocaleHelper.LANG_SYSTEM,
     reduceMotion: Boolean = false,
-    themeTraits: ThemeTraits = ThemeTraits(),
     seasonalThemesEnabled: Boolean = true,
     content: @Composable () -> Unit,
 ) {
@@ -180,7 +179,6 @@ fun NotePayTheme(
             LocalAppTypography provides appTypography,
             LocalAppShapes provides appShapes,
             LocalAppDimensions provides appDimensions,
-            LocalThemeTraits provides themeTraits,
             LocalSeasonalAccent provides seasonalAccent,
         ) {
             MaterialTheme(

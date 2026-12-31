@@ -43,7 +43,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.notepay.R
 import com.notepay.core.designsystem.component.surface.AppSurfaceCard
-import com.notepay.core.designsystem.component.surface.CardBorder
 import com.notepay.core.designsystem.feedback.FeedbackType
 import com.notepay.core.designsystem.feedback.UiFeedback
 import com.notepay.core.designsystem.formatter.MoneyFormatter
@@ -255,7 +254,7 @@ internal fun TransferDetailsCopyCard(
         modifier = modifier.fillMaxWidth(),
         shape = AppTheme.shapes.corner20,
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = CardBorder.of(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f), 1.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
         useShadow = false,
         contentPadding = PaddingValues(16.dp),
     ) {

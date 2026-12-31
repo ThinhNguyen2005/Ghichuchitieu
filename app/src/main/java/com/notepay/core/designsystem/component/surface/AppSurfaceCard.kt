@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -22,8 +21,8 @@ import com.notepay.core.designsystem.theme.AppTheme
 import com.notepay.core.navigation.notePayPressScale
 
 /**
- * Reusable NotePay surface card primitive consolidating shape, hairline border (via [CardBorder]),
- * dual-layer iOS shadow (always applied before [Surface]'s internal clip), [LocalCardBackground],
+ * Reusable NotePay surface card primitive consolidating shape, hairline border,
+ * dual-layer iOS shadow (always applied before [Surface]'s internal clip),
  * accessibility [role] when clickable (default [Role.Button]), and tactile press-scale feedback.
  */
 @Composable
@@ -32,7 +31,7 @@ fun AppSurfaceCard(
     containerColor: Color = AppTheme.colors.surface,
     contentColor: Color = AppTheme.colors.textPrimary,
     shape: Shape = AppTheme.shapes.corner24,
-    border: BorderStroke? = CardBorder.neutral,
+    border: BorderStroke? = BorderStroke(0.5.dp, AppTheme.colors.hairline),
     elevated: Boolean = false,
     useShadow: Boolean = true,
     onClick: (() -> Unit)? = null,
@@ -61,12 +60,10 @@ fun AppSurfaceCard(
         )
 
     val cardContent: @Composable () -> Unit = {
-        CompositionLocalProvider(LocalCardBackground provides containerColor) {
-            Column(
-                modifier = Modifier.padding(contentPadding),
-                content = content,
-            )
-        }
+        Column(
+            modifier = Modifier.padding(contentPadding),
+            content = content,
+        )
     }
 
     if (onClick != null) {

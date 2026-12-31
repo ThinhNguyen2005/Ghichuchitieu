@@ -50,7 +50,6 @@ import androidx.compose.ui.unit.dp
 import com.notepay.R
 import com.notepay.core.designsystem.component.feedback.EmptyStateWithAction
 import com.notepay.core.designsystem.component.surface.AppSurfaceCard
-import com.notepay.core.designsystem.component.surface.CardBorder
 import com.notepay.core.designsystem.formatter.MoneyFormatter
 import com.notepay.core.designsystem.formatter.PresentationDateFormatter
 import com.notepay.core.designsystem.theme.AppTheme
@@ -301,7 +300,7 @@ internal fun BillSplitOverview(
                             onClick = onChangeReceiveAccount,
                             shape = AppTheme.shapes.capsule,
                             color = if (hasQrConfigured) AppTheme.colors.surface else AppTheme.colors.sand,
-                            border = CardBorder.neutral,
+                            border = BorderStroke(0.5.dp, AppTheme.colors.hairline),
                             modifier = Modifier.defaultMinSize(minHeight = 40.dp),
                         ) {
                             Box(
@@ -437,7 +436,7 @@ internal fun DebtorGroupRow(
             onClick = onShare,
             shape = AppTheme.shapes.corner16,
             containerColor = if (hasQrConfigured) AppTheme.colors.ink else AppTheme.colors.surface,
-            border = if (hasQrConfigured) null else CardBorder.neutral,
+            border = if (hasQrConfigured) null else BorderStroke(0.5.dp, AppTheme.colors.hairline),
             modifier = Modifier.size(52.dp),
         ) {
             Box(modifier = Modifier.size(52.dp), contentAlignment = Alignment.Center) {
