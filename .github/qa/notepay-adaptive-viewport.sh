@@ -70,10 +70,11 @@ names = [(case.get("classname", ""), case.get("name", "")) for case in cases]
 assert cases, "No executed tests"
 assert not any(case.find(tag) is not None for case in cases for tag in ("failure", "error", "skipped")), names
 if sys.argv[2] == "standard":
-    assert len(cases) >= 42, f"Expected prior 41 tests plus the production scenario, got {len(cases)}"
+    assert len(cases) >= 43, f"Expected prior 41 tests plus production and negative control, got {len(cases)}"
     matrix = {name for cls, name in names if cls.endswith(".AdaptiveLargeFontMatrixTest")}
     assert len(matrix) == 7, f"Missing adaptive matrix methods: {matrix}"
     assert any(cls.endswith(".BillSplitFlowUiTest") and name == expected for cls, name in names), names
+    assert any(cls.endswith(".BillSplitFlowUiTest") and name == "intentionallyEllipsizedText_isRejectedByLayoutAssertion" for cls, name in names), names
 else:
     assert len(cases) == 1 and names[0][1] == expected and names[0][0].endswith(".BillSplitFlowUiTest"), names
 print("Executed and passed:", len(cases), sys.argv[2])

@@ -2,6 +2,8 @@ package com.notepay.feature.billsplit
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.Text
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
@@ -25,6 +27,7 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -221,6 +224,28 @@ class BillSplitFlowUiTest {
         }
     }
 
+    @Test
+    fun intentionallyEllipsizedText_isRejectedByLayoutAssertion() {
+        val label = "Long financial status 123.456.789.012 đ"
+        composeRule.setContent {
+            NotePayTheme(darkTheme = false) {
+                Text(
+                    text = label,
+                    modifier = Modifier.width(48.dp),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        val failure = runCatching { assertFullTextVisible(label) }.exceptionOrNull()
+        assertTrue(
+            "Expected layout assertion to reject actual truncation, got $failure",
+            failure is AssertionError &&
+                (failure.message.orEmpty().contains("Exceeded max lines") ||
+                    failure.message.orEmpty().contains("Ellipsized text")),
+        )
+    }
+
     private fun assertStatusAboveSave(statusLabel: String, saveLabel: String) {
         assertFullTextVisible(statusLabel)
         assertFullTextVisible(saveLabel)
@@ -244,8 +269,14 @@ class BillSplitFlowUiTest {
             assertTrue("Empty text layout for $label", layout.lineCount > 0)
             for (line in 0 until layout.lineCount) {
                 assertFalse("Ellipsized text for $label", layout.isLineEllipsized(line))
-                assertTrue("Clipped line for $label", layout.getLineLeft(line) >= -2f &&
-                    layout.getLineRight(line) <= layout.size.width + 2f)
+                val left = layout.getLineLeft(line)
+                val right = layout.getLineRight(line)
+                assertTrue(
+                    "Clipped line for $label: line=$line, left=$left, right=$right, " +
+                        "size=${layout.size}, paragraphWidth=${layout.multiParagraph.width}, " +
+                        "constraints=${layout.layoutInput.constraints}",
+                    left >= -2f && right <= layout.size.width + 2f,
+                )
             }
         }
     }

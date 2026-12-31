@@ -186,6 +186,8 @@ private fun SheetPrimaryButton(
     ) {
         Text(
             text = label,
+            // Give centered text the same width as its paragraph; let the height grow.
+            modifier = Modifier.fillMaxWidth(),
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.Bold,
             textAlign = TextAlign.Center,

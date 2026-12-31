@@ -1,8 +1,8 @@
 # Third-party assets and trademarks
 
-## Release blocker for an open-source publication
+## Distribution review
 
-The project source is now published under the GNU General Public License v3.0, but that license covers the code and original assets only, not the third-party marks described below.
+The audited `main` snapshot (`5d628a9`) has no root `LICENSE` file. The project owner has not confirmed a license in this audit. Third-party marks, fonts and notices must be evaluated independently; see [the provenance inventory](THIRD_PARTY_NOTICES.md).
 
 The repository currently bundles bank logos and VietQR bank metadata in `app/src/main/assets/vietqr/` (`banks.json` plus `logos/*.png`), synced by `scripts/sync-vietqr-banks.ps1`. The standalone NAPAS and VietQR wordmarks that used to sit in `app/src/main/res/drawable/` (`logo_napas.png`, `logo_vietqr.png`) are no longer referenced by any screen and were removed. No provenance, license, permission record, or attribution file accompanies the remaining assets in this repository.
 
@@ -10,7 +10,7 @@ Do not assume that finding a logo online grants redistribution rights. Bank name
 
 ## Recommended safe path
 
-1. Before making the repository public, remove the bundled third-party logo PNGs from Git history and current sources unless their provenance is documented.
+1. Before the next distribution, document permission for retained third-party logo PNGs or replace them in the shipped sources and artifacts. Decide separately whether any action on existing distributions or history is necessary.
 2. Replace them in the open-source default build with generic Material icons and plain bank names. Keep any optional proprietary branding in a separate, untracked distribution overlay only after permission.
 3. Add a `NOTICE` or attribution record for every retained third-party asset: filename, source URL, copyright owner, license/permission, version/date, and required attribution.
 4. Do not imply endorsement, partnership, certification, or affiliation with banks, NAPAS, or VietQR.
@@ -21,4 +21,4 @@ Do not assume that finding a logo online grants redistribution rights. Bank name
 
 ## App icon
 
-The launcher vectors in `res/drawable/` are project assets, covered by the repository's GPL-3.0 license (see [LICENSE](../LICENSE)). Keep them original.
+The launcher vectors in `res/drawable/` are project assets. Keep them original; this file does not declare a project license.
