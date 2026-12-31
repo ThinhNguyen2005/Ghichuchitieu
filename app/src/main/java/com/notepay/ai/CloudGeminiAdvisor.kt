@@ -69,21 +69,12 @@ class CloudGeminiAdvisor internal constructor(
         return (listOf(configured, AiSettingsDataStore.DEFAULT_MODEL) + AiSettingsDataStore.AVAILABLE_MODELS).distinct()
     }
 
-    private fun sanitizeAiErrorMessage(e: Exception?): String {
-        if (e is GeminiApiException) {
-            if (e.isInvalidApiKey()) {
-                return context.getString(R.string.ai_error_invalid_api_key)
-            }
-            if (e.httpStatus == 404 || e.apiStatus == "NOT_FOUND") {
-                return context.getString(R.string.ai_error_model_deprecated_fallback, AiSettingsDataStore.DEFAULT_MODEL)
-            }
-        }
-        val raw = e?.message.orEmpty().lowercase()
+    private fun sanitizeAiErrorMessage(error: Exception?): String {
+        val apiError = error as? GeminiApiException
         return when {
-            raw.contains("grpcerror") || raw.contains("404") || raw.contains("no longer available") ->
+            apiError?.isInvalidApiKey() == true -> context.getString(R.string.ai_error_invalid_api_key)
+            apiError?.isModelUnavailable() == true ->
                 context.getString(R.string.ai_error_model_deprecated_fallback, AiSettingsDataStore.DEFAULT_MODEL)
-            raw.contains("api_key_invalid") || raw.contains("api key not valid") ->
-                context.getString(R.string.ai_error_invalid_api_key)
             else -> context.getString(R.string.ai_test_failure)
         }
     }
