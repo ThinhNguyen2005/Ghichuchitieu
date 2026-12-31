@@ -6,6 +6,8 @@ import com.notepay.domain.model.CurrencyConverter
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.math.BigDecimal
@@ -26,9 +28,17 @@ data class CurrencyRateSnapshot(
 )
 
 @Singleton
-class CurrencyRateRepository @Inject constructor(
-    @param:ApplicationContext private val context: Context,
+class CurrencyRateRepository internal constructor(
+    private val context: Context,
+    private val openConnection: (URL) -> HttpURLConnection,
 ) {
+    @Inject
+    constructor(@ApplicationContext context: Context) : this(context, { it.openConnection() as HttpURLConnection })
+
+    private val cacheWriteLock = Any()
+    private var refreshGeneration = 0L
+    private var latestCommittedRefresh: Pair<Long, CurrencyRateSnapshot>? = null
+
     private val preferences by lazy {
         context.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
     }
@@ -41,14 +51,29 @@ class CurrencyRateRepository @Inject constructor(
                 return@withContext cached
             }
 
+            val generation = synchronized(cacheWriteLock) { ++refreshGeneration }
+            val requestContext = currentCoroutineContext()
             try {
+                requestContext.ensureActive()
                 val fresh = fetchWithFallback()
-                writeCache(fresh)
-                fresh
+                synchronized(cacheWriteLock) {
+                    // Blocking HTTP may finish after cancellation or after a newer
+                    // request writes its snapshot. Neither may replace that cache.
+                    requestContext.ensureActive()
+                    val committed = latestCommittedRefresh
+                    if (committed != null && committed.first > generation) {
+                        committed.second
+                    } else {
+                        writeCache(fresh)
+                        latestCommittedRefresh = generation to fresh
+                        fresh
+                    }
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                cached ?: throw error
+                requestContext.ensureActive()
+                readCachedSnapshot() ?: cached ?: throw error
             }
         }
 
@@ -62,8 +87,9 @@ class CurrencyRateRepository @Inject constructor(
         }
 
     fun readCachedSnapshot(): CurrencyRateSnapshot? = runCatching {
-        if (preferences.getInt(KEY_CACHE_VERSION, 0) != CACHE_VERSION) return null
-        val encodedRates = preferences.getString(KEY_RATES, null) ?: return null
+        val snapshot = preferences.all
+        if (snapshot[KEY_CACHE_VERSION] != CACHE_VERSION) return null
+        val encodedRates = snapshot[KEY_RATES] as? String ?: return null
         val json = JSONObject(encodedRates)
         val rates = buildMap {
             val keys = json.keys()
@@ -81,10 +107,10 @@ class CurrencyRateRepository @Inject constructor(
         CurrencyRateSnapshot(
             baseCode = BASE_CURRENCY,
             rates = rates,
-            lastUpdatedUtc = preferences.getString(KEY_LAST_UPDATED, "") ?: "",
-            nextUpdateEpochSeconds = preferences.getLong(KEY_NEXT_UPDATE, 0L),
+            lastUpdatedUtc = snapshot[KEY_LAST_UPDATED] as? String ?: "",
+            nextUpdateEpochSeconds = snapshot[KEY_NEXT_UPDATE] as? Long ?: 0L,
             isOfflineFallback = false,
-            sourceName = preferences.getString(KEY_SOURCE_NAME, SOURCE_ER_API) ?: SOURCE_ER_API,
+            sourceName = snapshot[KEY_SOURCE_NAME] as? String ?: SOURCE_ER_API,
         )
     }.getOrNull()
 
@@ -107,11 +133,12 @@ class CurrencyRateRepository @Inject constructor(
         )
     }
 
-    private fun fetchWithFallback(): CurrencyRateSnapshot = try {
+    private suspend fun fetchWithFallback(): CurrencyRateSnapshot = try {
         fetchFromErApiUsd()
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (primaryError: Exception) {
+        currentCoroutineContext().ensureActive()
         try {
             fetchFromFawazApi()
         } catch (cancelled: CancellationException) {
@@ -194,7 +221,7 @@ class CurrencyRateRepository @Inject constructor(
     }
 
     private fun httpGetJson(endpoint: String): JSONObject {
-        val connection = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+        val connection = openConnection(URL(endpoint)).apply {
             requestMethod = "GET"
             connectTimeout = CONNECT_TIMEOUT_MS
             readTimeout = READ_TIMEOUT_MS
