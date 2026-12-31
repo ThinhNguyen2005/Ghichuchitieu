@@ -29,7 +29,7 @@ splashScreen = "1.2.0"
 backdrop = "2.0.0"
 coil = "3.2.0"
 mlkitGenaiPrompt = "1.0.0-beta4"
-guavaAndroid = "33.7.2-android"
+guavaAndroid = "33.8.0-android"
 mlkitTextRecognitionPlay = "19.0.2"
 material3 = "1.4.0"
 # Material 3 Adaptive: WindowSizeClass + Posture cho layout tablet/foldable.

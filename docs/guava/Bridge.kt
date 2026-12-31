@@ -15,5 +15,5 @@ fun main() = runBlocking {
     val cancelled = launch(start = CoroutineStart.UNDISPATCHED) { cancelTarget.await() }
     cancelled.cancelAndJoin()
     check(cancelTarget.isCancelled)
-    println("4/4 actual coroutines-guava bridge checks passed against Guava 33.7.2-android")
+    println("4/4 actual coroutines-guava bridge checks passed against ${Futures::class.java.protectionDomain.codeSource.location}")
 }

@@ -316,7 +316,7 @@ dependencies {
     constraints {
         // ML Kit uses kotlinx-coroutines-guava, which currently requests Guava 32.0.0-jre.
         implementation(libs.guava.android) {
-            because("GHSA-xxph-c9ww-hj94 / CVE-2026-102554 is fixed in Guava 33.7.2-android")
+            because("Guava 33.8.0 includes fixes for CVE-2026-102554 and CVE-2026-118042")
         }
     }
     // Both flavors use the dynamic GMS Latin OCR module to avoid bundling ~40 MB of native OCR binaries.
