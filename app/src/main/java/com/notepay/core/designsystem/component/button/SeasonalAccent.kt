@@ -101,16 +101,14 @@ private fun BlossomCornerOverlay(modifier: Modifier = Modifier) {
             .graphicsLayer { clip = false }
             .drawWithCache {
                 val r = 4.2.dp.toPx()
-                val leftCenters = listOf(
+                val centers = listOf(
                     Offset(14.dp.toPx(), 1.dp.toPx()),
                     Offset(24.dp.toPx(), 5.dp.toPx()),
-                )
-                val rightCenters = listOf(
                     Offset(size.width - 14.dp.toPx(), 1.dp.toPx()),
                     Offset(size.width - 24.dp.toPx(), 5.dp.toPx()),
                 )
                 onDrawBehind {
-                    (leftCenters + rightCenters).forEach { center ->
+                    centers.forEach { center ->
                         drawFivePetalFlower(
                             center = center,
                             petalRadius = r,

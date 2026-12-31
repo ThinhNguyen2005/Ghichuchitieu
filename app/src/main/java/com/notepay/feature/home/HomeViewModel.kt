@@ -13,7 +13,6 @@ import com.notepay.core.platform.widget.WidgetUpdateHelper
 import com.notepay.data.datastore.AppSettingsDataStore
 import com.notepay.domain.analytics.HomeSmartTipGenerator
 import com.notepay.domain.analytics.SmartTipInput
-import com.notepay.domain.analytics.SmartTipItem
 import com.notepay.domain.analytics.SmartTipWalletSnapshot
 import com.notepay.domain.model.Transaction
 import com.notepay.domain.model.Wallet
@@ -207,7 +206,6 @@ class HomeViewModel @Inject constructor(
 
     private data class HomeDataSnapshot(
         val baseState: HomeUiState,
-        val smartTipPool: List<SmartTipItem>,
         val epochDay: Long,
     )
 
@@ -291,7 +289,7 @@ class HomeViewModel @Inject constructor(
 
     val state = combine(homeDataFlow, homePrefsFlow) { snapshot, prefs ->
         val (_, selectedTipIndex) = HomeSmartTipGenerator.selectTip(
-            pool = snapshot.smartTipPool,
+            pool = snapshot.baseState.smartTips,
             epochDay = snapshot.epochDay,
             rotationOffset = prefs.smartTipRotation,
         )
@@ -303,7 +301,6 @@ class HomeViewModel @Inject constructor(
         }
         snapshot.baseState.copy(
             isSmartInsightsDismissed = prefs.isSmartTipsDismissed,
-            smartTips = snapshot.smartTipPool.toImmutableList(),
             activeSmartTipIndex = selectedTipIndex,
             backgroundPreset = resolvedPreset,
             customBackgroundPath = prefs.customBackgroundPath,
@@ -373,6 +370,7 @@ class HomeViewModel @Inject constructor(
             monthlyIncome = activeSummary?.monthlyIncome ?: Money.ZERO,
             monthlyExpense = activeSummary?.monthlyExpense ?: Money.ZERO,
             recentTransactions = summary.transactions.take(MaxRecentTransactions).toImmutableList(),
+            smartTips = tipPool.toImmutableList(),
             monthLabel = context.getString(
                 R.string.home_month_label_format,
                 summary.month,
@@ -389,7 +387,6 @@ class HomeViewModel @Inject constructor(
 
         return HomeDataSnapshot(
             baseState = baseState,
-            smartTipPool = tipPool,
             epochDay = epochDay,
         )
     }
