@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.number
 import kotlinx.datetime.toLocalDateTime
+import java.math.BigInteger
 import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -95,11 +96,7 @@ class BudgetAlertNotifier internal constructor(
         val scopedWalletId = if (walletBudget != null) activeWallet?.id else null
         val effectiveBudget = walletBudget ?: globalBudget ?: return
 
-        val budgetScope = if (scopedWalletId != null) "$SCOPE_WALLET_PREFIX$scopedWalletId" else SCOPE_GLOBAL
-        // Numeric wallet IDs may be reused by restore. The durable ledger epoch
-        // is stable across restart/re-auth, but changes on a committed restore.
-        // Older unstamped threshold entries have no proven origin.
-        val scopeKey = permit?.let { "ledger:${it.epoch}:$budgetScope" } ?: budgetScope
+        val scopeKey = receiptScope(permit?.epoch, scopedWalletId)
         val lastNotifiedThreshold = appSettingsDataStore.getBudgetAlertThreshold(scopeKey, monthKey)
 
         val totalExpense = if (local != null) {
@@ -110,7 +107,12 @@ class BudgetAlertNotifier internal constructor(
 
         val spentCents = totalExpense.amountInCents
         val limitCents = effectiveBudget.amountInCents
-        val percent = ((spentCents.toDouble() / limitCents.toDouble()) * 100).toInt()
+        if (spentCents <= 0L) return
+        // The overspent title does not display percent; cap only its unused
+        // presentation integer, after exact threshold comparison arithmetic.
+        val percent = BigInteger.valueOf(spentCents).multiply(BigInteger.valueOf(100L))
+            .divide(BigInteger.valueOf(limitCents))
+            .min(BigInteger.valueOf(Int.MAX_VALUE.toLong())).toInt()
 
         val canNotify = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
@@ -120,6 +122,14 @@ class BudgetAlertNotifier internal constructor(
         notifyThreshold(scopeKey, monthKey, lastNotifiedThreshold, totalExpense, effectiveBudget, percent) {
             localLedger == null || localLedger.currentPermit() === permit
         }
+    }
+
+    // Numeric wallet IDs may be reused by restore. The durable epoch is stable
+    // across restart/re-auth, but changes when restore commits. Unstamped
+    // historical thresholds have no proven ledger origin.
+    private fun receiptScope(epoch: String?, walletId: Long?): String {
+        val budgetScope = if (walletId != null) "$SCOPE_WALLET_PREFIX$walletId" else SCOPE_GLOBAL
+        return epoch?.let { "ledger:$it:$budgetScope" } ?: budgetScope
     }
 
     private suspend fun notifyThreshold(

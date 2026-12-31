@@ -624,10 +624,21 @@ class DebtAndBillSplitAtomicityTest {
         val expenseId = addTransactionUseCase(sampleTransaction(1L, TransactionType.EXPENSE)).getOrThrow()
         seedSplit(1L, expenseId, false, null)
         seedSplit(2L, expenseId, false, null)
-        val outcome = settleBillSplitsUseCase.settleWithReconciliation(
-            listOf(1L, 2L), incomeId, Instant.fromEpochMilliseconds(30_000L),
-        ).getOrThrow()
-        assertThat(outcome).isEqualTo(com.notepay.domain.model.BillSplitSettlementResult.Settled(2, true))
+        val paidAt = Instant.fromEpochMilliseconds(30_000L)
+        val outcome = settleBillSplitsUseCase.settleWithReconciliation(listOf(1L, 2L), incomeId, paidAt).getOrThrow()
+        assertThat(outcome).isEqualTo(com.notepay.domain.model.BillSplitSettlementResult.IncomeAlreadyUsed)
+        assertThat(database.billSplitDao().getById(1L)?.isPaid).isFalse()
+        assertThat(database.billSplitDao().getById(2L)?.isPaid).isFalse()
+        assertThat(database.billSplitDao().countByReconciliationTxId(incomeId)).isEqualTo(0)
+        assertThat(database.debtDao().getPaymentById(paymentId)?.transactionId).isEqualTo(incomeId)
+        assertThat(database.debtDao().getById(debtId)?.isSettled).isTrue()
+        // Explicit synthetic legacy dual-link fixture: new repository writes
+        // cannot create it; deletion must still preserve pre-existing history.
+        for (splitId in listOf(1L, 2L)) {
+            assertThat(database.billSplitDao().markAsPaidWithReconciliation(
+                splitId, paidAt.toEpochMilliseconds(), incomeId,
+            )).isEqualTo(1)
+        }
         assertFailsWith<ReconciledTransactionException> { debtRepository.deletePayment(paymentId) }
         assertFailsWith<ReconciledTransactionException> { debtRepository.deleteDebt(debtId) }
         assertThat(database.debtDao().getPaymentById(paymentId)?.transactionId).isEqualTo(incomeId)
@@ -648,13 +659,32 @@ class DebtAndBillSplitAtomicityTest {
         val expenseId = requireNotNull(database.debtDao().getPaymentById(paymentId)?.transactionId)
         val incomeId = addTransactionUseCase(sampleTransaction(1L, TransactionType.INCOME)).getOrThrow()
         val otherExpenseId = addTransactionUseCase(sampleTransaction(1L, TransactionType.EXPENSE)).getOrThrow()
+        assertFailsWith<IllegalArgumentException> {
+            billSplitRepository.upsert(com.notepay.domain.model.BillSplit(
+                transactionId = expenseId, debtorName = "Blocked new split", amount = Money(50_000_00L),
+                memoCode = "blocked-new-split",
+            ))
+        }
+        assertThat(database.billSplitDao().getAll()).isEmpty()
+        assertThat(database.debtDao().getPaymentById(paymentId)?.transactionId).isEqualTo(expenseId)
+        // Raw fixture models a legacy dual relationship, never a permitted new split.
         seedSplit(1L, expenseId, false, null)
         seedSplit(2L, expenseId, false, null)
         seedSplit(3L, otherExpenseId, false, null)
         seedSplit(4L, otherExpenseId, false, null)
         val paidAt = Instant.fromEpochMilliseconds(30_000L)
+        val oldSplits = database.billSplitDao().getAll()
         assertThat(settleBillSplitsUseCase.settleWithReconciliation(listOf(1L, 2L), incomeId, paidAt).getOrThrow())
-            .isEqualTo(com.notepay.domain.model.BillSplitSettlementResult.Settled(2, true))
+            .isEqualTo(com.notepay.domain.model.BillSplitSettlementResult.InvalidIncomeTransaction)
+        assertThat(settleBillSplitsUseCase(listOf(1L, 2L), paidAt).isFailure).isTrue()
+        assertThat(database.billSplitDao().getAll()).containsExactlyElementsIn(oldSplits)
+        assertThat(database.debtDao().getPaymentById(paymentId)?.transactionId).isEqualTo(expenseId)
+        // Only the synthetic legacy fixture acquires the pre-existing double link.
+        for (splitId in listOf(1L, 2L)) {
+            assertThat(database.billSplitDao().markAsPaidWithReconciliation(
+                splitId, paidAt.toEpochMilliseconds(), incomeId,
+            )).isEqualTo(1)
+        }
         assertFailsWith<ReconciledTransactionException> { debtRepository.deletePayment(paymentId) }
         assertFailsWith<ReconciledTransactionException> { debtRepository.deleteDebt(debtId) }
         assertThat(database.debtDao().getPaymentById(paymentId)?.transactionId).isEqualTo(expenseId)
@@ -662,6 +692,15 @@ class DebtAndBillSplitAtomicityTest {
         assertThat(database.billSplitDao().countByReconciliationTxId(incomeId)).isEqualTo(2)
         assertThat(settleBillSplitsUseCase.settleWithReconciliation(listOf(3L, 4L), incomeId, paidAt).getOrThrow())
             .isEqualTo(com.notepay.domain.model.BillSplitSettlementResult.IncomeAlreadyUsed)
+        assertThat(database.billSplitDao().getById(3L)?.isPaid).isFalse()
+        assertThat(database.billSplitDao().getById(4L)?.isPaid).isFalse()
+        val legitimateIncome = addTransactionUseCase(sampleTransaction(1L, TransactionType.INCOME)).getOrThrow()
+        assertThat(settleBillSplitsUseCase.settleWithReconciliation(
+            listOf(3L, 4L), legitimateIncome, paidAt,
+        ).getOrThrow()).isEqualTo(com.notepay.domain.model.BillSplitSettlementResult.Settled(2, true))
+        assertThat(database.billSplitDao().countByReconciliationTxId(incomeId)).isEqualTo(2)
+        assertThat(database.billSplitDao().countByReconciliationTxId(legitimateIncome)).isEqualTo(2)
+        assertThat(database.debtDao().getPaymentById(paymentId)?.transactionId).isEqualTo(expenseId)
     }
 
     @Test

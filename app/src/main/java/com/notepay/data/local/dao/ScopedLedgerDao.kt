@@ -12,6 +12,7 @@ import com.notepay.data.local.entity.DebtPaymentEntity
 import com.notepay.data.local.entity.SyncOutboxEntity
 import com.notepay.data.local.entity.TransactionEntity
 import com.notepay.data.local.entity.WalletEntity
+import com.notepay.data.local.model.WalletBalanceEntry
 import com.notepay.data.local.model.WalletStatsProjection
 import kotlinx.coroutines.flow.Flow
 
@@ -83,12 +84,23 @@ interface ScopedWalletQueries {
     @Query("SELECT w.* FROM wallets w WHERE " + LedgerVisibleSql.WALLET + " ORDER BY w.created_at,w.id")
     suspend fun getWallets(accountScope: String?): List<WalletEntity>
 
+    // Only the selected personal wallet's initial balance changes; metadata and rows remain untouched.
+    @Query("UPDATE wallets SET initial_balance_cents=:initialBalance WHERE id=:walletId AND scope_key='LOCAL' AND is_shared=0 AND remote_id IS NULL")
+    suspend fun updateLocalInitialBalance(walletId: Long, initialBalance: Long): Int
+
     @Query("SELECT * FROM wallets WHERE scope_key=:scope AND remote_id=:remoteId")
     suspend fun getOwnedWalletCandidates(scope: String, remoteId: String): List<WalletEntity>
 
 }
 
 interface ScopedTransactionQueries {
+    @Query("SELECT t.amount_cents AS amountCents,t.type FROM transactions t WHERE t.wallet_id=:walletId AND t.scope_key='LOCAL' AND t.deleted_at_epoch_ms IS NULL")
+    suspend fun getLocalBalanceEntries(walletId: Long): List<WalletBalanceEntry>
+
+    // Corrupt/legacy foreign rows must not be silently interpreted as zero.
+    @Query("SELECT EXISTS(SELECT 1 FROM transactions WHERE wallet_id=:walletId AND scope_key!='LOCAL')")
+    suspend fun hasUnownedBalanceEntries(walletId: Long): Boolean
+
     @Query("SELECT t.*" + LedgerVisibleSql.TRANSACTIONS +
         " AND t.occurred_at BETWEEN :startMillis AND :endMillis ORDER BY t.occurred_at DESC,t.id DESC")
     suspend fun getTransactionsInRange(accountScope: String?, startMillis: Long, endMillis: Long): List<TransactionEntity>

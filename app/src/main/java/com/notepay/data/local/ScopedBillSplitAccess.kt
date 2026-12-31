@@ -69,19 +69,21 @@ class ScopedBillSplitAccess @Inject constructor(
     }
 
     suspend fun markAsPaid(id: Long, paidAt: Long): Int {
-        if (getById(id)==null) return 0
+        val split = getById(id) ?: return 0
+        require(!dao.hasDebtPaymentLink(split.transactionId)) { "Transaction has linked financial history" }
         return dao.markLocalSplitPaid(id,paidAt)
     }
 
     suspend fun markAsPaidWithReconciliation(id: Long, paidAt: Long, incomeId: Long): Int {
-        checkNotNull(getById(id))
+        val split = checkNotNull(getById(id))
+        require(!dao.hasDebtPaymentLink(split.transactionId)) { "Transaction has linked financial history" }
         val income=checkNotNull(dao.getTransaction(null,incomeId))
         require(income.type=="INCOME" && !income.isInternalTransfer && income.transferGroupId==null)
         require(!dao.hasDebtPaymentLink(incomeId)) { "Transaction has linked financial history" }
         return dao.markLocalSplitReconciled(id,paidAt,incomeId)
     }
 
-    /** Global integrity blocker only; never expose another owner's reconciliation detail. */
-    suspend fun countByReconciliationTxId(id: Long): Int =
-        database.billSplitDao().countByReconciliationTxId(id).coerceAtMost(1)
+    /** Global integrity blocker only; never expose another owner's linked history. */
+    suspend fun isIncomeAlreadyUsed(id: Long): Boolean =
+        database.billSplitDao().countByReconciliationTxId(id) > 0 || dao.hasDebtPaymentLink(id)
 }

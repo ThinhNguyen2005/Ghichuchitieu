@@ -124,6 +124,9 @@ class ScopedDebtAccess @Inject constructor(
         // Never delete an unrelated or multiply-linked legacy transaction merely
         // because a payment contains its ID. An invalid graph is preserved.
         payment.transactionId?.let { transactionId ->
+            if (database.billSplitDao().hasReconciliationForTransaction(transactionId)) {
+                throw com.notepay.domain.model.ReconciledTransactionException()
+            }
             val wallet = payment.walletId?.let { requireWritableWallet(it) }
             val currency = debt.walletId?.let { requireWritableWallet(it).currencyCode } ?: "VND"
             require(wallet?.currencyCode == currency) { "Payment wallet is incompatible with debt" }

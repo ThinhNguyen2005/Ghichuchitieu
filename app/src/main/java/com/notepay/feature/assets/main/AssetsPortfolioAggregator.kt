@@ -50,7 +50,7 @@ internal object AssetsPortfolioAggregator {
         nonTransferTxs: List<Transaction>,
         debtSummary: DebtSummary,
         allocationMode: AllocationMode,
-        adjustWallet: WalletAssetItem?,
+        adjustWallet: WalletBalanceAdjustmentTarget?,
         ratesSnapshot: CurrencyRateSnapshot?,
     ): AssetsUiState {
         val rates = ratesSnapshot?.rates

@@ -53,6 +53,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -475,13 +476,15 @@ fun AssetsScreen(
         }
 
         state.adjustBalanceWallet?.let { target ->
-            AdjustBalanceBottomSheet(
-                item = target,
-                onDismiss = { viewModel.closeAdjustBalance() },
-                onConfirm = { newBalanceCents ->
-                    viewModel.submitAdjustBalance(target.wallet.id, newBalanceCents)
-                },
-            )
+            key(target.requestId) {
+                AdjustBalanceBottomSheet(
+                    item = target.item,
+                    onDismiss = { viewModel.closeAdjustBalance(target) },
+                    onConfirm = { newBalanceCents ->
+                        viewModel.submitAdjustBalance(target, newBalanceCents)
+                    },
+                )
+            }
         }
 
         if (showSharedWalletHub) {

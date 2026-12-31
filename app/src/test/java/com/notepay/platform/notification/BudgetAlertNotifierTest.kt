@@ -166,6 +166,27 @@ class BudgetAlertNotifierTest {
     }
 
     @Test
+    fun `exact long budget boundaries do not notify one minor unit early`() = runTest {
+        val limit = 1_000_000_000_000_000_000L
+        coEvery { appSettingsDataStore.budgetAlertsEnabled } returns flowOf(true)
+        coEvery { walletRepository.getById(1L) } returns TestData.wallet(id = 1L, budgetLimit = Money(limit))
+        coEvery { appSettingsDataStore.getBudgetAlertThreshold("wallet_1", fixedMonthKey) } returns 0
+        every { getMonthlySummaryUseCase.invoke(2026, 9, 1L) } returnsMany listOf(
+            flowOf(summaryOf(799_999_999_999_999_999L)), flowOf(summaryOf(800_000_000_000_000_000L)),
+            flowOf(summaryOf(limit - 1)), flowOf(summaryOf(limit)),
+        )
+        notifier.checkAndNotify(1L)
+        coVerify(exactly = 0) { NotificationHelper.sendBudgetAlert(any(), any(), any(), any(), any()) }
+        notifier.checkAndNotify(1L)
+        coVerify(exactly = 1) { NotificationHelper.sendBudgetAlert(any(), false, any(), any(), 80) }
+        coEvery { appSettingsDataStore.getBudgetAlertThreshold("wallet_1", fixedMonthKey) } returns 80
+        notifier.checkAndNotify(1L)
+        coVerify(exactly = 0) { NotificationHelper.sendBudgetAlert(any(), true, any(), any(), any()) }
+        notifier.checkAndNotify(1L)
+        coVerify(exactly = 1) { NotificationHelper.sendBudgetAlert(any(), true, any(), any(), 100) }
+    }
+
+    @Test
     fun `checkAndNotify when spending reaches 100 percent sends exceeded alert and records 100`() = runTest {
         coEvery { appSettingsDataStore.budgetAlertsEnabled } returns flowOf(true)
         coEvery { appSettingsDataStore.getBudgetAlertThreshold("wallet_1", fixedMonthKey) } returns 80

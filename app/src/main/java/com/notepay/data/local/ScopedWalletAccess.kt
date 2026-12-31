@@ -1,6 +1,10 @@
 package com.notepay.data.local
 
 import com.notepay.data.local.entity.WalletEntity
+import com.notepay.domain.model.TransactionType
+import com.notepay.domain.model.WalletType
+import com.notepay.domain.money.Money
+import java.math.BigDecimal
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -50,6 +54,32 @@ class ScopedWalletAccess @Inject constructor(
                 check(dao.updateWallet(local) == 1)
                 incoming.id
             }
+        }
+    }
+
+    suspend fun adjustPersonalBalance(walletId: Long, expectedCurrencyCode: String, targetBalance: Money) {
+        val current = checkNotNull(authority.permit.value) { "Ledger unavailable" }
+        authority.transact(current) {
+            val wallet = requireNotNull(dao.getWallet(null, walletId)) { "Wallet is unavailable" }
+            val type = WalletType.valueOf(wallet.walletType)
+            require(type.isInvestment || type == WalletType.SAVINGS) { "Wallet does not support balance adjustment" }
+            require(wallet.currencyCode.equals(expectedCurrencyCode, ignoreCase = true)) { "Wallet currency changed" }
+            require(!dao.hasUnownedBalanceEntries(walletId)) { "Wallet contains unverified financial history" }
+
+            // Compute from current authorized ledger, include both transfer legs,
+            // exclude tombstones. Exact intermediate totals can exceed Long.
+            val netLedger = dao.getLocalBalanceEntries(walletId).fold(BigDecimal.ZERO) { net, entry ->
+                require(entry.amountCents > 0L) { "Invalid ledger amount" }
+                val amount = BigDecimal.valueOf(entry.amountCents)
+                when (entry.type) {
+                    TransactionType.INCOME.name -> net.add(amount)
+                    TransactionType.EXPENSE.name -> net.subtract(amount)
+                    else -> throw IllegalArgumentException("Invalid ledger transaction type")
+                }
+            }
+            val adjustedInitial = BigDecimal.valueOf(targetBalance.amountInCents)
+                .subtract(netLedger).longValueExact()
+            check(dao.updateLocalInitialBalance(walletId, adjustedInitial) == 1)
         }
     }
 

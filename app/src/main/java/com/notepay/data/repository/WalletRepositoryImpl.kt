@@ -4,6 +4,7 @@ import com.notepay.data.local.ScopedWalletAccess
 import com.notepay.data.mapper.WalletMapper
 import com.notepay.di.IoDispatcher
 import com.notepay.domain.model.Wallet
+import com.notepay.domain.money.Money
 import com.notepay.domain.repository.WalletRepository
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -39,6 +40,9 @@ class WalletRepositoryImpl @Inject constructor(
     override suspend fun upsert(wallet: Wallet): Long = access.upsertLocal(mapper.toEntity(wallet))
 
     override suspend fun upsertAndSetActive(wallet: Wallet): Long = access.upsertLocalAndSetActive(mapper.toEntity(wallet))
+
+    override suspend fun adjustPersonalBalance(walletId: Long, expectedCurrencyCode: String, targetBalance: Money) =
+        access.adjustPersonalBalance(walletId, expectedCurrencyCode, targetBalance)
 
     override suspend fun delete(id: Long) = access.deleteLocal(id)
 

@@ -65,7 +65,7 @@
       "financial port",
       "restore-sensitive device settings"
     ],
-    "sha256": "bd7e91c00c783a6e82c029777158b10c9393a05b7aad8cd0c44f674e15b75d12"
+    "sha256": "5a088d7ce373aad30b13688c730a9d9bd5dcfb6049cd69ef4a43569a87cdbf43"
   },
   "app/src/main/java/com/notepay/core/platform/widget/DailyPulseWidgetUpdater.kt": {
     "reason": [
@@ -108,14 +108,14 @@
     "reason": [
       "user callback/sheet/navigation ownership"
     ],
-    "sha256": "92a3a7b08273b9939297a4062bd842d23850c0d5a4059b905d3539a1eced57cf"
+    "sha256": "88f9238e94ef3c23687725eccac9714b5b61cc14f4f1a48d5211b11d24ead352"
   },
   "app/src/main/java/com/notepay/feature/assets/main/AssetsViewModel.kt": {
     "reason": [
       "financial port",
       "authority/restore/export"
     ],
-    "sha256": "b020d227694472e939e71ed3a8564df98415b468c9179a8379a7d6c71705eb9b"
+    "sha256": "fbc556173e0e3b7f889a78c52d38eeda0a8dcf4e0a054bab61af2846f10019f3"
   },
   "app/src/main/java/com/notepay/feature/assets/main/QuickTransferViewModel.kt": {
     "reason": [
@@ -461,7 +461,7 @@
     "reason": [
       "financial port"
     ],
-    "sha256": "ce21df0e90f69f15ccbac8afacb6d0fe6964ceb79375e90e6a2f69ca202e33db"
+    "sha256": "6143c1e2ddd791b550023b241aaa2db6d598d84ed62684b5ea291ec841424c06"
   },
   "app/src/main/java/com/notepay/feature/transaction/form/TransactionFormPersistenceDelegate.kt": {
     "reason": [

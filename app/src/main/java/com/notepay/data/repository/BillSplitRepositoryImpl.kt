@@ -193,7 +193,7 @@ class BillSplitRepositoryImpl @Inject constructor(
                 return@transact BillSplitSettlementResult.InvalidIncomeTransaction
             }
 
-            if (dao.countByReconciliationTxId(incomeTxId) > 0) {
+            if (dao.isIncomeAlreadyUsed(incomeTxId)) {
                 return@transact BillSplitSettlementResult.IncomeAlreadyUsed
             }
 
@@ -214,13 +214,10 @@ class BillSplitRepositoryImpl @Inject constructor(
             }
             for (split in unpaidSplits) {
                 val parentTx = database.scopedLedgerDao().getTransaction(null,split.transactionId)
-                val parentWallet = parentTx?.let { database.scopedLedgerDao().getWallet(null,it.walletId) }
-                if (parentTx == null || parentWallet == null || parentWallet.currencyCode != incomeWallet.currencyCode) {
-                    return@transact BillSplitSettlementResult.InvalidIncomeTransaction
-                }
-                if (parentTx.type != TransactionType.EXPENSE.name || parentTx.isInternalTransfer ||
-                    parentTx.transferGroupId != null
-                ) {
+                    ?: return@transact BillSplitSettlementResult.InvalidIncomeTransaction
+                val parentWallet = database.scopedLedgerDao().getWallet(null,parentTx.walletId)
+                    ?: return@transact BillSplitSettlementResult.InvalidIncomeTransaction
+                if (!isEligibleReconciliationParent(parentTx, parentWallet, incomeWallet)) {
                     return@transact BillSplitSettlementResult.InvalidIncomeTransaction
                 }
                 if (!isLocalReconciliation(parentTx, parentWallet)) {
@@ -283,6 +280,15 @@ class BillSplitRepositoryImpl @Inject constructor(
         val localTransaction = tx.remoteId.isNullOrBlank() && tx.syncStatus == SyncStatus.LOCAL_ONLY.name &&
             tx.deletedAtEpochMs == null
         return localWallet && localTransaction
+    }
+
+    private suspend fun isEligibleReconciliationParent(
+        tx: TransactionEntity, wallet: WalletEntity, incomeWallet: WalletEntity,
+    ): Boolean {
+        if (wallet.currencyCode != incomeWallet.currencyCode || tx.type != TransactionType.EXPENSE.name || isTransfer(tx)) {
+            return false
+        }
+        return !database.scopedLedgerDao().hasDebtPaymentLink(tx.id)
     }
 
     private fun isEligibleReconciliationIncome(tx: TransactionEntity): Boolean =

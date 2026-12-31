@@ -38,6 +38,7 @@ import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.util.UUID
 import javax.inject.Inject
 
 @HiltViewModel
@@ -79,7 +80,8 @@ class AssetsViewModel internal constructor(
 
     private val retryVersion = MutableStateFlow(0)
     private val _allocationMode = MutableStateFlow(AllocationMode.ASSET)
-    private val _adjustBalanceWallet = MutableStateFlow<WalletAssetItem?>(null)
+    private val _adjustBalanceWallet = MutableStateFlow<WalletBalanceAdjustmentTarget?>(null)
+    private val adjustBalanceSubmission = MutableStateFlow<Any?>(null)
     private val _ratesSnapshot = MutableStateFlow<CurrencyRateSnapshot?>(null)
     private val _isSharedActionSubmitting = MutableStateFlow(false)
     private val _isSyncingOutbox = MutableStateFlow(false)
@@ -138,7 +140,7 @@ class AssetsViewModel internal constructor(
     private data class ObserveTuple(
         val period: AssetsPeriod,
         val allocMode: AllocationMode,
-        val adjustWallet: WalletAssetItem?,
+        val adjustWallet: WalletBalanceAdjustmentTarget?,
         val ratesSnapshot: CurrencyRateSnapshot?,
     )
 
@@ -275,26 +277,37 @@ class AssetsViewModel internal constructor(
         _allocationMode.value = mode
     }
 
-    fun openAdjustBalance(item: WalletAssetItem) {
-        _adjustBalanceWallet.value = item
+    fun openAdjustBalance(item: WalletAssetItem): WalletBalanceAdjustmentTarget {
+        // Each displayed sheet has an independent identity, even when reopened
+        // for the same unchanged wallet. Old click callbacks cannot target it.
+        return WalletBalanceAdjustmentTarget(UUID.randomUUID().toString(), item).also { _adjustBalanceWallet.value = it }
     }
 
-    fun closeAdjustBalance() {
-        _adjustBalanceWallet.value = null
+    fun closeAdjustBalance(target: WalletBalanceAdjustmentTarget) {
+        _adjustBalanceWallet.compareAndSet(target, null)
     }
 
-    fun submitAdjustBalance(walletId: Long, newBalanceCents: Long) {
-        viewModelScope.launch {
+    fun submitAdjustBalance(target: WalletBalanceAdjustmentTarget, newBalanceCents: Long) {
+        if (_adjustBalanceWallet.value !== target) return
+        submitAdjustBalance(target.item.wallet.id, target.item.wallet.currencyCode, newBalanceCents, target)
+    }
+
+    internal fun submitAdjustBalance(
+        walletId: Long, expectedCurrencyCode: String, newBalanceCents: Long,
+        displayedTarget: WalletBalanceAdjustmentTarget? = null,
+    ) {
+        val submission = Any()
+        if (!adjustBalanceSubmission.compareAndSet(null, submission)) return
+        val job = viewModelScope.launch {
             try {
-                val targetWallet = walletRepository.getById(walletId) ?: return@launch
-                val currentItem = state.value.wallets.firstOrNull { it.wallet.id == walletId }
-                    ?: state.value.archivedWallets.firstOrNull { it.wallet.id == walletId }
-                val currentBalanceCents = currentItem?.balance?.amountInCents ?: targetWallet.initialBalance.amountInCents
-                val diff = newBalanceCents - currentBalanceCents
-                val newInitial = targetWallet.initialBalance.amountInCents + diff
-                val updatedWallet = targetWallet.copy(initialBalance = Money(newInitial))
-                ledgerOrigin.run { walletRepository.upsert(updatedWallet) }
-                _adjustBalanceWallet.value = null
+                if (displayedTarget != null && _adjustBalanceWallet.value !== displayedTarget) return@launch
+                ledgerOrigin.run {
+                    walletRepository.adjustPersonalBalance(walletId, expectedCurrencyCode, Money(newBalanceCents))
+                }
+                if (!ledgerOrigin.isCurrent()) return@launch
+                if (displayedTarget == null || _adjustBalanceWallet.value === displayedTarget) {
+                    _adjustBalanceWallet.value = null
+                }
                 _feedback.emit(
                     UiFeedback(
                         message = context.getString(R.string.wallet_adjust_success),
@@ -304,14 +317,19 @@ class AssetsViewModel internal constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                _feedback.emit(
+                if (ledgerOrigin.isCurrent()) _feedback.emit(
                     UiFeedback(
                         message = context.getString(R.string.wallet_update_failed),
                         type = FeedbackType.Error,
                     ),
                 )
+            } finally {
+                adjustBalanceSubmission.compareAndSet(submission, null)
             }
         }
+        // Also release if the ViewModel scope was cancelled before body entry.
+        // The exact token prevents a late completion clearing a newer request.
+        job.invokeOnCompletion { adjustBalanceSubmission.compareAndSet(submission, null) }
     }
 
     fun openPayCreditCard(walletId: Long) = transferController.openPayCreditCard(walletId)

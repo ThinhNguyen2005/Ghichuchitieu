@@ -24,6 +24,7 @@ import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -184,25 +185,9 @@ class AssetsViewModelTest {
     }
 
     @Test
-    fun `submitAdjustBalance updates initialBalance without creating transaction`() = runTest {
-        val investmentWallet = Wallet(
-            id = 55L,
-            name = "Quỹ DCBC",
-            initialBalance = Money(10_000_000_00L),
-            iconKey = "investment",
-            colorKey = "primary",
-            nature = AccountNature.ASSET,
-            type = WalletType.FUND,
-            currencyCode = "VND",
-        )
-
-        coEvery { walletRepository.getById(55L) } returns investmentWallet
-        coEvery { walletRepository.observeAll() } returns flowOf(listOf(investmentWallet))
-        coEvery { transactionRepository.observeWalletStats(any(), any()) } returns flowOf(emptyList())
-        coEvery { transactionRepository.observeRecentNonTransfers(any()) } returns flowOf(emptyList())
-        coEvery { getDebtSummaryUseCase() } returns flowOf(DebtSummary(Money.ZERO, Money.ZERO, Money.ZERO, 0, 0, 0))
+    fun `submitAdjustBalance delegates exact target to repository without direct wallet or transaction writes`() = runTest {
         coEvery { currencyRateRepository.getVndRates() } returns CurrencyRateSnapshot("VND", emptyMap(), "", 0L)
-        coEvery { walletRepository.upsert(any()) } returns 55L
+        coEvery { walletRepository.adjustPersonalBalance(55L, "VND", Money(12_000_000_00L)) } returns Unit
         every { context.getString(R.string.wallet_adjust_success) } returns "Balance adjusted"
 
         val viewModel = AssetsViewModel(
@@ -214,13 +199,16 @@ class AssetsViewModelTest {
             currencyRateRepository = currencyRateRepository,
         )
 
-        viewModel.submitAdjustBalance(walletId = 55L, newBalanceCents = 12_000_000_00L)
-        advanceUntilIdle()
-
-        coVerify(exactly = 1) {
-            walletRepository.upsert(investmentWallet.copy(initialBalance = Money(12_000_000_00L)))
+        viewModel.feedback.test {
+            viewModel.submitAdjustBalance(55L, "VND", 12_000_000_00L)
+            val feedback = awaitItem()
+            assertThat(feedback.type).isEqualTo(FeedbackType.Success)
+            assertThat(feedback.message).isEqualTo("Balance adjusted")
+            expectNoEvents()
         }
-        coVerify(exactly = 1) { walletRepository.upsert(any()) }
+        coVerify(exactly = 1) { walletRepository.adjustPersonalBalance(55L, "VND", Money(12_000_000_00L)) }
+        coVerify(exactly = 1) { walletRepository.adjustPersonalBalance(any(), any(), any()) }
+        coVerify(exactly = 0) { walletRepository.upsert(any()) }
         coVerify(exactly = 0) {
             transactionRepository.upsert(any())
             transactionRepository.upsertPendingAutoCapture(any())
@@ -228,6 +216,86 @@ class AssetsViewModelTest {
             transactionRepository.linkAsInternalTransferPair(any(), any())
             transactionRepository.delete(any())
         }
+    }
+
+    @Test
+    fun `submitAdjustBalance reports overflow as error without a fallback write`() = runTest {
+        coEvery { currencyRateRepository.getVndRates() } returns CurrencyRateSnapshot("VND", emptyMap(), "", 0L)
+        coEvery { walletRepository.adjustPersonalBalance(55L, "VND", Money(Long.MAX_VALUE)) } throws
+            ArithmeticException("out of range")
+        every { context.getString(R.string.wallet_update_failed) } returns "Balance update failed"
+
+        val viewModel = AssetsViewModel(
+            context = context,
+            walletRepository = walletRepository,
+            transactionRepository = transactionRepository,
+            getDebtSummaryUseCase = getDebtSummaryUseCase,
+            transferBetweenWalletsUseCase = transferBetweenWalletsUseCase,
+            currencyRateRepository = currencyRateRepository,
+        )
+
+        viewModel.feedback.test {
+            viewModel.submitAdjustBalance(55L, "VND", Long.MAX_VALUE)
+            val feedback = awaitItem()
+            assertThat(feedback.type).isEqualTo(FeedbackType.Error)
+            assertThat(feedback.message).isEqualTo("Balance update failed")
+            expectNoEvents()
+        }
+        coVerify(exactly = 1) { walletRepository.adjustPersonalBalance(55L, "VND", Money(Long.MAX_VALUE)) }
+        coVerify(exactly = 0) { walletRepository.upsert(any()) }
+        coVerify(exactly = 0) {
+            transactionRepository.upsert(any())
+            transactionRepository.upsertPendingAutoCapture(any())
+            transactionRepository.upsertTransferPair(any(), any())
+            transactionRepository.linkAsInternalTransferPair(any(), any())
+            transactionRepository.delete(any())
+        }
+    }
+
+    @Test
+    fun `adjustment ignores concurrent and dismissed sheet callbacks but explicit retry remains available`() = runTest {
+        coEvery { currencyRateRepository.getVndRates() } returns CurrencyRateSnapshot("VND", emptyMap(), "", 0L)
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        coEvery { walletRepository.adjustPersonalBalance(55L, "VND", Money(150L)) } coAnswers {
+            entered.complete(Unit)
+            release.await()
+        }
+        every { context.getString(R.string.wallet_adjust_success) } returns "Balance adjusted"
+        every { context.getString(R.string.wallet_update_failed) } returns "Balance update failed"
+        val viewModel = AssetsViewModel(
+            context = context, walletRepository = walletRepository, transactionRepository = transactionRepository,
+            getDebtSummaryUseCase = getDebtSummaryUseCase, transferBetweenWalletsUseCase = transferBetweenWalletsUseCase,
+            currencyRateRepository = currencyRateRepository,
+        )
+        val item = WalletAssetItem(
+            wallet = com.notepay.domain.TestData.wallet(id = 55L).copy(type = WalletType.FUND),
+            balance = Money(100L), monthlyIncome = Money.ZERO, monthlyExpense = Money.ZERO, transactionCount = 0,
+        )
+        val firstSheet = viewModel.openAdjustBalance(item)
+        viewModel.feedback.test {
+            viewModel.submitAdjustBalance(firstSheet, 150L)
+            entered.await()
+            viewModel.submitAdjustBalance(firstSheet, 150L)
+            release.complete(Unit)
+            assertThat(awaitItem().type).isEqualTo(FeedbackType.Success)
+            advanceUntilIdle()
+            viewModel.submitAdjustBalance(firstSheet, 150L)
+            val reopened = viewModel.openAdjustBalance(item)
+            assertThat(reopened.requestId).isNotEqualTo(firstSheet.requestId)
+            viewModel.closeAdjustBalance(firstSheet)
+            viewModel.submitAdjustBalance(firstSheet, 150L)
+            coEvery { walletRepository.adjustPersonalBalance(55L, "VND", Money(160L)) } throws ArithmeticException("retry")
+            viewModel.submitAdjustBalance(reopened, 160L)
+            assertThat(awaitItem().type).isEqualTo(FeedbackType.Error)
+            advanceUntilIdle()
+            coEvery { walletRepository.adjustPersonalBalance(55L, "VND", Money(160L)) } returns Unit
+            viewModel.submitAdjustBalance(reopened, 160L)
+            assertThat(awaitItem().type).isEqualTo(FeedbackType.Success)
+            expectNoEvents()
+        }
+        coVerify(exactly = 1) { walletRepository.adjustPersonalBalance(55L, "VND", Money(150L)) }
+        coVerify(exactly = 2) { walletRepository.adjustPersonalBalance(55L, "VND", Money(160L)) }
     }
 
     @Test
