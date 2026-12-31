@@ -12,7 +12,7 @@ It is not approval to enable crash reporting.
 | Full notification listener | The event log contains only codes. Failed automatic capture or debt recording posts localized generic text, never the exception. The storage readiness gate retains its distinct fixed localized paused message. Play does not ship the listener. | Successful capture notifications follow the existing notification privacy setting; these are user-facing notifications, not diagnostics. |
 | Gemini provider errors | Only HTTP status, known protocol status and finite error classifications survive; discarded provider text and JSON exception causes are not propagated. Existing localized auth/model feedback is kept. | This does not change the separately opted-in AI request itself. |
 | Backup import/export failures | User feedback is a localized fixed message and diagnostics are codes, rather than file paths, provider errors or decoded data. | This does not change backup contents. |
-| CI API 34 emulator failure artifacts | The standard and both targeted adaptive viewport runs retain their prior verification; on failure, logcat is streamed directly to a reducer. Only recognized NotePay codes and counts are stored/uploaded, no time, PID, free text or raw logcat. Failure screenshots and JUnit reports are separate, synthetic-fixture-only artifacts. | CI screenshots, Gradle/test output and JUnit are not content-redacted. Never run this artifact-capturing workflow with real accounts/data. |
+| CI API 34 emulator failure artifacts | The standard and both targeted adaptive viewport runs retain their prior verification; on failure, logcat is streamed directly to a reducer. Only recognized NotePay codes and counts are stored/uploaded, no time, PID, free text or raw logcat. Only validated connected-test JUnit XML is staged byte-for-byte; AGP per-test logcat, binary/device reports, HTML and other extras are never uploaded through that path. Failure screenshots and JUnit reports are separate, synthetic-fixture-only artifacts. | CI screenshots, Gradle/test output and JUnit failure detail are not generally content-redacted. Never run this artifact-capturing workflow with real accounts/data. |
 | Breadcrumbs / remote crash reporting | No Crashlytics SDK, crash sender, crash spool or breadcrumbs added; no project or config changes. | The OS can retain its own crash/ANR data; app-level logging cannot sanitize it. |
 
 Never add user notes, amounts, balances, names, wallet/account identifiers, OCR,
@@ -32,6 +32,14 @@ filter.
   actual filtered logcat; the stream first proves all three synthetic records arrived exactly once.
   It then requires one accepted code and at least two omissions, and deletes
   the temporary report; this is not an induced crash or ANR.
+- `scripts/stage_notepay_junit.py` validates exact profile directories and TEST XML
+  names, actual testcase/failure/error/skip counts, rejects symlinks, embedded output streams,
+  raw-logcat-shaped text and known diagnostic negative markers. UTF-8 only (normal XML declaration/BOM allowed);
+  hidden XML comments, processing instructions and document types are rejected before parsing. Limits:
+  4 MiB per XML, 24 MiB overall and at most 64 report files. It copies the unmodified XML
+  bytes only, verifies the staged file set and byte identity, and suppresses upload if validation
+  fails. On failed instrumentation, available valid XML remains eligible; the original CI
+  failure is not overridden. No AGP per-test logcat, HTML, PB, TXT or LOG files are uploaded.
 - The Android unit suites include `BackupRestorePrivacyTest`,
   `CloudGeminiAdvisorTest` and Full-only
   `NotePayNotificationListenerServiceTest` marker cases. Markers are entirely

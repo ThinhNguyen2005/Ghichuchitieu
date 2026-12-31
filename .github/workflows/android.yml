@@ -53,8 +53,11 @@ jobs:
       - name: Grant Execute Permission for Gradlew
         run: chmod +x gradlew
 
-      - name: Verify Diagnostic Artifact Redaction
-        run: python3 -m unittest discover -s scripts -p 'test_notepay_ci_diagnostics.py'
+      - name: Verify Diagnostic Artifact Redaction and JUnit Staging
+        shell: bash
+        run: |
+          python3 -m unittest discover -s scripts -p 'test_notepay_ci_diagnostics.py'
+          python3 -m unittest discover -s scripts -p 'test_stage_notepay_junit.py'
 
       - name: Repo Hygiene & Vibe-Code Guard (Fast Fail)
         shell: bash
@@ -263,6 +266,7 @@ jobs:
           script: bash .github/qa/notepay-adaptive-viewport.sh ${{ matrix.flavor }}
 
       - name: Verify JUnit Results (Fail on 0 Tests or Any Failure)
+        id: verify_junit
         if: ${{ always() }}
         shell: bash
         run: |
@@ -323,14 +327,27 @@ jobs:
               sys.exit(1)
           PY
 
-      - name: Upload Instrumentation JUnit XML & HTML Reports
+      - name: Stage Validated Instrumentation JUnit XML Only
+        id: stage_junit
         if: ${{ always() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          flavor="${{ matrix.flavor }}"
+          flags=()
+          if [[ "${{ steps.verify_junit.outcome }}" == "success" ]]; then
+            flags+=(--require-complete)
+          fi
+          python3 scripts/stage_notepay_junit.py \
+            --source "app/build/outputs/androidTest-results/connected/debug/flavors/${flavor,,}" \
+            --output "ci-junit/${flavor,,}" "${flags[@]}"
+
+      - name: Upload Validated Instrumentation JUnit XML Only
+        if: ${{ always() && steps.stage_junit.outcome == 'success' }}
         uses: actions/upload-artifact@v7
         with:
           name: android-test-reports-${{ matrix.flavor }}
-          path: |
-            app/build/outputs/androidTest-results/connected/
-            app/build/reports/androidTests/connected/
+          path: ci-junit/**/TEST-*.xml
           if-no-files-found: warn
           retention-days: 7
 
