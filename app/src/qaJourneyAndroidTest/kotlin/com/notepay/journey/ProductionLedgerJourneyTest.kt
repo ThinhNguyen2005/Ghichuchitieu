@@ -41,8 +41,11 @@ import androidx.compose.ui.unit.height
 import androidx.compose.ui.unit.width
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
-import androidx.test.espresso.Espresso.closeSoftKeyboard
+import androidx.test.espresso.Espresso.onView
 import androidx.test.espresso.Espresso.pressBack
+import androidx.test.espresso.action.ViewActions.closeSoftKeyboard
+import androidx.test.espresso.matcher.RootMatchers.isDialog
+import androidx.test.espresso.matcher.ViewMatchers.isRoot
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.google.firebase.FirebaseApp
@@ -292,7 +295,7 @@ class ProductionLedgerJourneyTest {
                 .performTextInput(name)
             scrollAndClick(clickDescription(R.string.billsplit_add_person))
         }
-        closeSoftKeyboard()
+        onView(isRoot()).inRoot(isDialog()).perform(closeSoftKeyboard())
         scrollAndClick(clickText(R.string.billsplit_split_include_me))
         click(clickText(R.string.billsplit_save_invoice_split))
         // Feedback from the actual ViewModel after repository completion.
@@ -714,7 +717,7 @@ class ProductionLedgerJourneyTest {
         scrollTo(hasText(label(R.string.billsplit_person_name)) and hasSetTextAction())
             .performTextInput("QA Debtor")
         scrollAndClick(clickDescription(R.string.billsplit_add_person))
-        closeSoftKeyboard()
+        onView(isRoot()).inRoot(isDialog()).perform(closeSoftKeyboard())
         scrollAndClick(clickText(R.string.billsplit_split_group_only))
         click(clickText(R.string.billsplit_save_invoice_split))
         awaitDisplayed(hasText(label(R.string.feedback_bill_split_created)))

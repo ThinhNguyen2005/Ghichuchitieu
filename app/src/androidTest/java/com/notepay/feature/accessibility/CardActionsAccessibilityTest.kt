@@ -13,6 +13,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
@@ -24,6 +25,7 @@ import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -198,8 +200,18 @@ class CardActionsAccessibilityTest {
         assertTouchTarget(delete)
         composeRule.onAllNodes(hasClickAction(), useUnmergedTree = true).assertCountEquals(1)
         keyboardActivate(delete)
-        composeRule.onNodeWithText(context.getString(R.string.confirm_delete_bill_title)).assertIsDisplayed()
+        val title = hasText(context.getString(R.string.confirm_delete_bill_title))
+        try {
+            composeRule.waitUntil(timeoutMillis = 3_000) {
+                requestCount.get() >= 1 &&
+                    composeRule.onAllNodes(title).fetchSemanticsNodes().size == 1 &&
+                    composeRule.onNode(title).isDisplayed()
+            }
+        } catch (failure: ComposeTimeoutException) {
+            throw AssertionError("One real Enter: requestCount=${requestCount.get()}, dialog not ready", failure)
+        }
         assertEquals(1, requestCount.get())
+        composeRule.onNode(title).assertIsDisplayed()
         assertEquals(0, deleteCount.get())
         composeRule.onNodeWithText(
             context.getString(R.string.dialog_delete_confirm_format, itemName),

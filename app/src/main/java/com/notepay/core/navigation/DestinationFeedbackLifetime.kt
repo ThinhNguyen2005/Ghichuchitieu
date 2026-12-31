@@ -36,7 +36,8 @@ internal class DestinationFeedbackLifetime(private val hostState: SnackbarHostSt
             if (!awaitDestination() || ownerVisit != visit || !isDestinationCurrent()) return@launch
             beforeShow()
             val actionPerformed = hostState.showFeedback(primary)
-            if (!actionPerformed && followUp != null && ownerVisit == visit && isDestinationCurrent()) {
+            if (actionPerformed || followUp == null) return@launch
+            if (ownerVisit == visit && isDestinationCurrent()) {
                 hostState.showFeedback(followUp)
             }
         }
