@@ -10,7 +10,7 @@ import com.notepay.data.mapper.WalletMapper
 import com.notepay.data.remote.supabase.SharedTransactionRemoteGateway
 import com.notepay.data.remote.supabase.SupabaseClientProvider
 import com.notepay.data.remote.supabase.dto.RemoteSharedTransactionDto
-import com.notepay.data.sync.SharedWalletRealtimeManager
+import com.notepay.data.sync.LegacyV14SharedWalletRealtime
 import com.notepay.data.sync.SyncOutboxProcessor
 import com.notepay.domain.model.AuthUser
 import com.notepay.domain.model.SharedWalletRole
@@ -37,11 +37,11 @@ import kotlin.time.Instant
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], manifest = Config.NONE)
-class SharedWalletSyncCursorTest {
+class LegacyV14SharedWalletSyncCursorTest {
 
     private lateinit var context: Context
     private lateinit var database: NotePayDatabase
-    private lateinit var realtimeManager: SharedWalletRealtimeManager
+    private lateinit var realtimeManager: LegacyV14SharedWalletRealtime
     private lateinit var cursorStore: SharedPrefsSyncCursorStore
     private val walletMapper = WalletMapper()
     private val json = Json {
@@ -194,7 +194,7 @@ class SharedWalletSyncCursorTest {
     private fun newRepository(
         gateway: SharedTransactionRemoteGateway,
         pageSize: Long = SharedTransactionRemoteGateway.DEFAULT_PAGE_SIZE,
-    ): SharedWalletRepositoryImpl {
+    ): LegacyV14SharedWalletRepository {
         val outboxProcessor = SyncOutboxProcessor(
             outboxDao = database.syncOutboxDao(),
             transactionDao = database.transactionDao(),
@@ -214,7 +214,7 @@ class SharedWalletSyncCursorTest {
                 Result.failure(UnsupportedOperationException())
             override suspend fun signOut(): Result<Unit> = Result.success(Unit)
         }
-        return SharedWalletRepositoryImpl(
+        return LegacyV14SharedWalletRepository(
             clientProvider = clientProvider,
             remoteGateway = gateway,
             outboxProcessor = outboxProcessor,

@@ -82,7 +82,6 @@ import com.notepay.core.navigation.rememberMainTabBottomClearance
 import com.notepay.core.navigation.rememberNotePayHaptic
 import com.notepay.core.navigation.rememberNotePayReducedMotion
 import com.notepay.domain.analytics.SmartTipItem
-import com.notepay.domain.model.Transaction
 import com.notepay.domain.money.Money
 import com.notepay.feature.auth.main.AuthViewModel
 import com.notepay.feature.auth.main.component.sheet.AccountDetailsBottomSheet
@@ -131,7 +130,7 @@ fun HomeScreen(
     val hapticFeedbackEnabled by viewModel.hapticFeedbackEnabled.collectAsStateWithLifecycle()
     val authUiState by authViewModel.uiState.collectAsStateWithLifecycle()
     var isBudgetProjectionDismissed by rememberSaveable(state.selectedWalletId) { mutableStateOf(false) }
-    var pendingDeleteTransaction by remember { mutableStateOf<Transaction?>(null) }
+    var pendingDeleteTransaction by remember { mutableStateOf<HomeDeleteRequest?>(null) }
     var showStreakSheet by rememberSaveable { mutableStateOf(false) }
     var showAccountDetails by rememberSaveable { mutableStateOf(false) }
 
@@ -319,7 +318,7 @@ fun HomeScreen(
                                                 isBalanceHidden = state.isBalanceHidden,
                                                 onTransactionClick = onTransactionClick,
                                                 onEditTransaction = onEditTransaction,
-                                                onDeleteTransaction = { tx -> pendingDeleteTransaction = tx },
+                                                onDeleteTransaction = { tx -> pendingDeleteTransaction = viewModel.prepareDeleteTransaction(tx, state.ledgerPermit) },
                                                 modifier = Modifier
                                                     .then(if (reducedMotion) Modifier else Modifier.animateItem())
                                                     .padding(start = 4.dp),
@@ -425,7 +424,7 @@ fun HomeScreen(
                                         isBalanceHidden = state.isBalanceHidden,
                                         onTransactionClick = onTransactionClick,
                                         onEditTransaction = onEditTransaction,
-                                        onDeleteTransaction = { tx -> pendingDeleteTransaction = tx },
+                                        onDeleteTransaction = { tx -> pendingDeleteTransaction = viewModel.prepareDeleteTransaction(tx, state.ledgerPermit) },
                                         modifier = Modifier
                                             .then(if (reducedMotion) Modifier else Modifier.animateItem())
                                             .padding(horizontal = ScreenHorizontalPadding),
@@ -460,14 +459,15 @@ fun HomeScreen(
         )
     }
 
-    pendingDeleteTransaction?.let { tx ->
+    pendingDeleteTransaction?.let { request ->
+        val tx = request.transaction ?: return@let
         val itemName = tx.note.ifBlank { tx.category.localizedName() }
         ConfirmDeleteDialog(
             title = stringResource(R.string.confirm_delete_transaction_title),
             itemName = itemName,
             message = stringResource(R.string.dialog_delete_transaction_undoable_format, itemName),
             onConfirm = {
-                viewModel.deleteTransaction(tx.id)
+                viewModel.deleteTransaction(request)
                 pendingDeleteTransaction = null
             },
             onDismiss = {

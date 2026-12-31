@@ -1,9 +1,12 @@
 package com.notepay.feature.billsplit.main
 
 import com.notepay.domain.model.ReconciledTransactionException
+import com.notepay.domain.model.StaleLedgerDraftException
 import android.content.Context
 import androidx.annotation.MainThread
 import androidx.lifecycle.ViewModel
+import com.notepay.data.local.LedgerAuthority
+import com.notepay.data.local.LedgerUiOrigin
 import androidx.lifecycle.viewModelScope
 import com.notepay.R
 import com.notepay.data.remote.VietQrBankRepository
@@ -43,8 +46,10 @@ class BillSplitViewModel @Inject constructor(
     private val addTransaction: AddTransactionUseCase,
     private val settleBillSplitsUseCase: SettleBillSplitsUseCase,
     private val vietQrBankRepository: VietQrBankRepository,
+    private val ledgerAuthority: LedgerAuthority? = null,
 ) : ViewModel() {
 
+    private val ledgerOrigin=LedgerUiOrigin(ledgerAuthority)
     private val _feedback = MutableSharedFlow<UiFeedback>(extraBufferCapacity = 1)
     val feedback = _feedback.asSharedFlow()
 
@@ -98,30 +103,37 @@ class BillSplitViewModel @Inject constructor(
 
     private val _createSubmission = MutableStateFlow<BillSplitCreateSubmission?>(null)
     internal val createSubmission = _createSubmission.asStateFlow()
+    internal val createEpoch by lazy {
+        billSplitRepository.observeLedgerEpoch().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+    }
 
     @MainThread
-    internal fun createBillSplits(requestId: String, transactionId: Long, amounts: List<Pair<String, Long>>) {
+    internal fun createBillSplits(
+        requestId: String, expectedEpoch: String, transactionId: Long, amounts: List<Pair<String, Long>>,
+    ) {
         val current = _createSubmission.value
         if (current?.status == BillSplitCreateStatus.Saving ||
-            (current?.requestId == requestId && current.status == BillSplitCreateStatus.Saved)
+            (current?.requestId == requestId && current.epoch == expectedEpoch && current.status == BillSplitCreateStatus.Saved)
         ) {
             return
         }
-        _createSubmission.value = BillSplitCreateSubmission(requestId, BillSplitCreateStatus.Saving)
+        _createSubmission.value = BillSplitCreateSubmission(requestId, expectedEpoch, BillSplitCreateStatus.Saving)
         val snapshot = amounts.toList()
         viewModelScope.launch {
             val status = try {
-                if (billSplitRepository.createOnce(requestId, transactionId, snapshot)) {
+                if (ledgerOrigin.run { billSplitRepository.createOnce(requestId, expectedEpoch, transactionId, snapshot) }) {
                     BillSplitCreateStatus.Saved
                 } else {
                     BillSplitCreateStatus.ChangedAfterSave
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
+            } catch (_: StaleLedgerDraftException) {
+                BillSplitCreateStatus.StaleDraft
             } catch (_: Exception) {
                 BillSplitCreateStatus.Failed
             }
-            _createSubmission.value = BillSplitCreateSubmission(requestId, status)
+            _createSubmission.value = BillSplitCreateSubmission(requestId, expectedEpoch, status)
         }
     }
 
@@ -131,7 +143,7 @@ class BillSplitViewModel @Inject constructor(
                 val split = billSplitRepository.getById(splitId) ?: error(str(R.string.error_bill_split_not_found))
                 if (split.isPaid) return@launch
 
-                billSplitRepository.markAsPaid(splitId, Clock.System.now())
+                ledgerOrigin.run { billSplitRepository.markAsPaid(splitId, Clock.System.now()) }
                 _feedback.emit(
                     UiFeedback(
                         str(R.string.feedback_bill_split_marked_paid),
@@ -154,7 +166,7 @@ class BillSplitViewModel @Inject constructor(
     fun deleteBillSplit(splitId: Long) {
         viewModelScope.launch {
             try {
-                billSplitRepository.delete(splitId)
+                ledgerOrigin.run { billSplitRepository.delete(splitId) }
                 _feedback.emit(
                     UiFeedback(
                         str(R.string.feedback_bill_split_deleted),
@@ -184,6 +196,7 @@ class BillSplitViewModel @Inject constructor(
     ) {
         viewModelScope.launch {
             try {
+                ledgerOrigin.run {
                 val current = walletRepository.observeAll().firstOrNull()?.find { it.id == walletId }
                     ?: error(str(R.string.error_wallet_not_found))
                 val updated = current.copy(
@@ -192,6 +205,7 @@ class BillSplitViewModel @Inject constructor(
                     accountName = accountName.ifBlank { null },
                 )
                 walletRepository.upsert(updated)
+                }
                 _feedback.emit(
                     UiFeedback(
                         str(R.string.feedback_vietqr_saved),
@@ -232,10 +246,10 @@ class BillSplitViewModel @Inject constructor(
                 return@launch
             }
 
-            val result = settleBillSplitsUseCase.settleWithReconciliation(
+            val result = ledgerOrigin.result { settleBillSplitsUseCase.settleWithReconciliation(
                 splitIds = distinctIds,
                 incomeTxId = incomeTxId,
-            )
+            ).getOrThrow() }
             val outcome = result.getOrElse {
                 _feedback.emit(
                     UiFeedback(

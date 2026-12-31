@@ -1,10 +1,17 @@
 package com.notepay.data
 
 import androidx.room.Room
+import androidx.room.withTransaction
 import com.google.common.truth.Truth.assertThat
 import com.notepay.data.datastore.NotificationCaptureStore
 import com.notepay.data.datastore.PendingBankNotification
 import com.notepay.data.local.NotePayDatabase
+import com.notepay.data.local.LedgerAuthority
+import com.notepay.data.local.ScopedTransactionAccess
+import com.notepay.data.local.ScopedWalletAccess
+import com.notepay.data.sync.OwnedOutboxQueue
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
 import com.notepay.data.local.entity.WalletEntity
 import com.notepay.data.mapper.TransactionMapper
 import com.notepay.data.mapper.WalletMapper
@@ -50,15 +57,19 @@ class NotificationCaptureRecoveryTest {
     private lateinit var transactionRepository: TransactionRepositoryImpl
     private lateinit var walletRepository: WalletRepositoryImpl
     private lateinit var receiver: NotificationActionReceiver
+    private lateinit var authority: LedgerAuthority
 
     @Before
     fun setUp() {
         val context = RuntimeEnvironment.getApplication()
         database = Room.inMemoryDatabaseBuilder(context, NotePayDatabase::class.java)
             .allowMainThreadQueries()
+            .addCallback(NotePayDatabase.LEDGER_CONTROL_CREATE_CALLBACK)
             .build()
+        authority=LedgerAuthority(database,Dispatchers.IO)
+        runBlocking { authority.open(authority.beginBoundary()) }
         transactionRepository = TransactionRepositoryImpl(
-            dao = database.transactionDao(),
+            dao = ScopedTransactionAccess(database,authority,OwnedOutboxQueue(database,authority,Json)),
             mapper = TransactionMapper(),
             database = database,
             categoryRepository = CategoryRepositoryImpl(context),
@@ -66,16 +77,18 @@ class NotificationCaptureRecoveryTest {
             dispatcher = Dispatchers.IO,
         )
         walletRepository = WalletRepositoryImpl(
-            dao = database.walletDao(),
-            transactionDao = database.transactionDao(),
-            database = database,
+            access = ScopedWalletAccess(database,authority),
             mapper = WalletMapper(),
             dispatcher = Dispatchers.IO,
         )
         addTransaction = AddTransactionUseCase(transactionRepository, walletRepository, Dispatchers.IO)
         receiver = NotificationActionReceiver().also {
             it.addTransaction = addTransaction
-            it.databaseReadiness = com.notepay.data.local.DatabaseReadiness(database, Dispatchers.IO)
+            it.ledgerAuthority = authority
+            it.suggestCategoryUseCase = mockk<com.notepay.domain.usecase.SuggestCategoryUseCase> {
+                io.mockk.every { suggest(any(), any()) } returns Category.OTHER
+            }
+            it.databaseReadiness = com.notepay.data.local.DatabaseReadiness(database, Dispatchers.IO, authority)
         }
         captureStore = NotificationCaptureStore(context)
     }
@@ -212,11 +225,15 @@ class NotificationCaptureRecoveryTest {
 
     @Test
     fun retrySharedWalletPendingAutoCapture_skipsDuplicateSyncEnqueue() = runTest {
+        val owner = UUID.randomUUID()
+        val actor = LedgerAuthority.VerifiedActor(owner, "synthetic-bearer")
+        authority.open(authority.beginBoundary(), actor)
         seedWallet(
             id = 2L,
             isShared = true,
             remoteId = "remote-shared-2",
             sharedRole = SharedWalletRole.OWNER.name,
+            scopeKey = actor.scopeKey,
         )
         val syncSaves = AtomicInteger()
         val syncPort = object : SharedTransactionSyncPort {
@@ -225,7 +242,11 @@ class NotificationCaptureRecoveryTest {
                 incoming: Transaction,
                 existing: Transaction?,
                 nowEpochMs: Long,
-            ): Transaction = incoming
+            ): Transaction = incoming.copy(
+                syncStatus = com.notepay.domain.model.SyncStatus.PENDING,
+                createdByUserId = owner.toString(),
+                updatedAtEpochMs = 1_000L,
+            )
 
             override suspend fun saveSharedTransaction(wallet: Wallet, write: suspend () -> Long): Long {
                 syncSaves.incrementAndGet()
@@ -272,6 +293,68 @@ class NotificationCaptureRecoveryTest {
         assertThat(secondId).isEqualTo(firstId)
         assertThat(syncSaves.get()).isEqualTo(1)
         assertThat(database.transactionDao().getAll()).hasSize(1)
+        val outbox = database.syncOutboxDao().getAll().single()
+        assertThat(outbox.scopeKey).isEqualTo(actor.scopeKey)
+        assertThat(outbox.entityId).isEqualTo(firstId.toString())
+        assertThat(outbox.operationId).isEqualTo(operationId)
+    }
+
+    @Test
+    fun oldPendingAfterLedgerReplacementCannotUseRecreatedNumericWalletOrLearn() = runTest {
+        seedWallet()
+        val old = pending()
+        captureStore.savePending(old)
+        val former = checkNotNull(authority.permit.value)
+        // Actual Room transaction simulates a completed durable restore with
+        // the same wallet ID. No provider or application restore is implied.
+        authority.withRestoreExclusive {
+            val control = checkNotNull(database.ledgerControlDao().read())
+            val next = UUID.randomUUID().toString()
+            val restore = UUID.randomUUID().toString()
+            database.withTransaction {
+                database.openHelper.writableDatabase.execSQL("UPDATE wallets SET name='Synthetic restored wallet' WHERE id=1")
+                check(database.ledgerControlDao().markLedgerCommitted(control.epoch, next, restore, "synthetic-marker") == 1)
+                check(database.ledgerControlDao().markSettingsApplied(next, restore) == 1)
+                check(database.ledgerControlDao().complete(next, restore) == 1)
+            }
+        }
+        assertThat(authority.permit.value?.epoch).isNotEqualTo(former.epoch)
+        val decision = captureStore.processPendingDecision(old.id) { receiver.resolvePendingDecision(it, true) }
+        assertThat(decision?.approved).isNull()
+        assertThat(database.transactionDao().getAll()).isEmpty()
+        assertThat(captureStore.processPendingDecision(old.id) { null }?.pending).isEqualTo(old)
+        val fresh = pending()
+        captureStore.savePending(fresh)
+        assertThat(captureStore.processPendingDecision(fresh.id) { receiver.resolvePendingDecision(it, true) }?.approved).isTrue()
+        assertThat(database.transactionDao().getAll()).hasSize(1)
+    }
+
+    @Test
+    fun legacyPendingWithUnknownOriginCannotWriteOrBeLearned() = runTest {
+        seedWallet()
+        val old = pending().copy(ledgerEpoch = null, originAccountScope = null, fingerprint = UUID.randomUUID().toString())
+        captureStore.savePending(old)
+        assertThat(captureStore.processPendingDecision(old.id) { receiver.resolvePendingDecision(it, true) }?.approved).isNull()
+        assertThat(captureStore.processPendingDecision(old.id) { receiver.resolvePendingDecision(it, false) }?.approved).isNull()
+        assertThat(captureStore.processPendingDecision(old.id) { null }?.pending).isEqualTo(old)
+        assertThat(captureStore.learnedDecision(old.fingerprint)).isEqualTo(com.notepay.data.datastore.LearnedCaptureDecision.NONE)
+        assertThat(database.transactionDao().getAll()).isEmpty()
+    }
+
+    @Test
+    fun accountBWithinSameLedgerEpochCannotApproveAccountAQueuedCapture() = runTest {
+        seedWallet()
+        val actorA = LedgerAuthority.VerifiedActor(UUID.randomUUID(), "synthetic-token-a")
+        val a = authority.open(authority.beginBoundary(), actorA)
+        val old = pending()
+        assertThat(old.originAccountScope).isEqualTo(actorA.scopeKey)
+        captureStore.savePending(old)
+        val actorB = LedgerAuthority.VerifiedActor(UUID.randomUUID(), "synthetic-token-b")
+        val b = authority.open(authority.beginBoundary(), actorB)
+        assertThat(b.epoch).isEqualTo(a.epoch)
+        assertThat(captureStore.processPendingDecision(old.id) { receiver.resolvePendingDecision(it, true) }?.approved).isNull()
+        assertThat(captureStore.processPendingDecision(old.id) { null }?.pending).isEqualTo(old)
+        assertThat(database.transactionDao().getAll()).isEmpty()
     }
 
     private suspend fun seedWallet(
@@ -279,9 +362,10 @@ class NotificationCaptureRecoveryTest {
         isShared: Boolean = false,
         remoteId: String? = null,
         sharedRole: String? = null,
+        scopeKey: String = "LOCAL",
     ) {
         database.walletDao().upsert(
-            WalletEntity(
+            WalletEntity(scopeKey = scopeKey,
                 id = id,
                 name = "Wallet",
                 initialBalanceCents = 0L,
@@ -291,6 +375,7 @@ class NotificationCaptureRecoveryTest {
                 isShared = isShared,
                 remoteId = remoteId,
                 sharedRole = sharedRole,
+                syncStatus = if (isShared) "SYNCED" else "LOCAL_ONLY",
             ),
         )
     }
@@ -316,5 +401,7 @@ class NotificationCaptureRecoveryTest {
         walletId = 1L,
         primaryPackageName = "test.bank",
         createdAtMillis = 1_000L,
+        ledgerEpoch = checkNotNull(authority.permit.value).epoch,
+        originAccountScope = authority.permit.value?.accountScope,
     )
 }

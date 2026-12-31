@@ -3,6 +3,8 @@ package com.notepay.feature.transaction.list
 import com.notepay.domain.model.ReconciledTransactionException
 import android.content.Context
 import androidx.lifecycle.SavedStateHandle
+import com.notepay.data.local.LedgerAuthority
+import com.notepay.data.local.LedgerUiOrigin
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.notepay.R
@@ -55,6 +57,7 @@ class TransactionListViewModel internal constructor(
     private val sharedWalletRepository: SharedWalletRepository? = null,
     private val getString: (Int) -> String,
     private val getStringArray: (Int) -> Array<String> = { emptyArray() },
+    private val ledgerAuthority: LedgerAuthority? = null,
 ) : ViewModel() {
 
     @Suppress("LongParameterList")
@@ -69,6 +72,7 @@ class TransactionListViewModel internal constructor(
         savedStateHandle: SavedStateHandle,
         @ApplicationContext context: Context,
         @IoDispatcher ioDispatcher: CoroutineDispatcher,
+        ledgerAuthority: LedgerAuthority,
     ) : this(
         getTransactions = getTransactions,
         deleteTransaction = deleteTransaction,
@@ -80,6 +84,7 @@ class TransactionListViewModel internal constructor(
         sharedWalletRepository = sharedWalletRepository,
         getString = context::getString,
         getStringArray = { resId -> context.resources.getStringArray(resId) },
+        ledgerAuthority = ledgerAuthority,
     )
 
     val hapticFeedbackEnabled: StateFlow<Boolean> = appSettingsDataStore?.hapticFeedbackEnabled?.stateIn(
@@ -95,6 +100,7 @@ class TransactionListViewModel internal constructor(
     private val filters = MutableStateFlow(
         TransactionListFilters(selectedWalletId = initialWalletId)
     )
+    private val ledgerOrigin=LedgerUiOrigin(ledgerAuthority,savedStateHandle)
     private val actionState = MutableStateFlow(TransactionListActionState())
     private val _feedback = MutableSharedFlow<UiFeedback>(extraBufferCapacity = 1)
     val feedback = _feedback.asSharedFlow()
@@ -256,7 +262,7 @@ class TransactionListViewModel internal constructor(
 
     fun delete(transaction: Transaction) {
         viewModelScope.launch(ioDispatcher) {
-            val result = deleteTransaction(transaction.id)
+            val result = ledgerOrigin.result { deleteTransaction(transaction.id).getOrThrow() }
             actionState.update {
                 if (result.isSuccess) {
                     it.copy(pendingUndoTransaction = transaction.takeUnless { tx -> tx.isInternalTransfer })
@@ -288,7 +294,7 @@ class TransactionListViewModel internal constructor(
     private fun undoDelete(transaction: Transaction) {
         if (transaction.isInternalTransfer) return
         viewModelScope.launch(ioDispatcher) {
-            val result = addTransaction(transaction.copy(id = 0L))
+            val result = ledgerOrigin.result { addTransaction(transaction.copy(id = 0L)).getOrThrow() }
             actionState.update {
                 if (result.isSuccess) {
                     _feedback.tryEmit(UiFeedback(getString(R.string.feedback_transaction_restored), type = FeedbackType.Success))

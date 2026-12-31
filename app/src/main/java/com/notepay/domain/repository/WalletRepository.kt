@@ -9,6 +9,11 @@ interface WalletRepository {
     fun observeActive(): Flow<Wallet?>
     suspend fun getById(id: Long): Wallet?
     suspend fun upsert(wallet: Wallet): Long
+    suspend fun upsertAndSetActive(wallet: Wallet): Long {
+        val id = upsert(wallet)
+        setActive(if (wallet.id != 0L) wallet.id else id)
+        return id
+    }
     suspend fun delete(id: Long)
     suspend fun setArchived(id: Long, isArchived: Boolean)
     suspend fun setActive(id: Long)

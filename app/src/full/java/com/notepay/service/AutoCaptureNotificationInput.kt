@@ -38,12 +38,13 @@ internal suspend fun classifyNotification(
     title: String?,
     textToParse: String?,
     captureStore: NotificationCaptureStore?,
+    scopeFingerprint: (String) -> String = { it },
 ): ClassifiedNotification {
     val preliminary = BankNotificationClassifier.classify(packageName, title, textToParse)
     if (preliminary.decision == NotificationDecision.REJECTED) return preliminary
 
     val learnedDecision = if (captureStore != null) {
-        when (captureStore.learnedDecision(preliminary.fingerprint.orEmpty())) {
+        when (captureStore.learnedDecision(scopeFingerprint(preliminary.fingerprint.orEmpty()))) {
             LearnedCaptureDecision.APPROVED -> LearnedNotificationDecision.APPROVED
             LearnedCaptureDecision.REJECTED -> LearnedNotificationDecision.REJECTED
             LearnedCaptureDecision.NONE -> LearnedNotificationDecision.NONE
@@ -51,7 +52,7 @@ internal suspend fun classifyNotification(
     } else {
         LearnedNotificationDecision.NONE
     }
-    return if (learnedDecision == LearnedNotificationDecision.NONE) {
+    val classified = if (learnedDecision == LearnedNotificationDecision.NONE) {
         preliminary
     } else {
         BankNotificationClassifier.classify(
@@ -62,4 +63,5 @@ internal suspend fun classifyNotification(
             learnedFingerprint = preliminary.fingerprint,
         )
     }
+    return classified.copy(fingerprint = classified.fingerprint?.let(scopeFingerprint))
 }

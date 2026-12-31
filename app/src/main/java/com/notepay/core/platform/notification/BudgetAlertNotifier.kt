@@ -10,6 +10,8 @@ import com.notepay.core.designsystem.formatter.MoneyFormatter
 import com.notepay.data.datastore.AppSettingsDataStore
 import com.notepay.data.datastore.BudgetSettingsStore
 import com.notepay.data.remote.CurrencyRateRepository
+import com.notepay.data.local.LocalWidgetLedger
+import com.notepay.data.repository.TransactionRepositoryImpl
 import com.notepay.domain.model.CurrencyConverter
 import com.notepay.domain.model.Transaction
 import com.notepay.domain.model.TransactionType
@@ -38,6 +40,7 @@ class BudgetAlertNotifier internal constructor(
     private val currencyRateRepository: CurrencyRateRepository? = null,
     private val clock: Clock = Clock.System,
     private val timeZone: TimeZone = TimeZone.currentSystemDefault(),
+    private val localLedger: LocalWidgetLedger? = null,
 ) {
     @Inject
     constructor(
@@ -48,6 +51,7 @@ class BudgetAlertNotifier internal constructor(
         @ApplicationContext context: Context,
         transactionRepository: TransactionRepository,
         currencyRateRepository: CurrencyRateRepository,
+        localLedger: LocalWidgetLedger,
     ) : this(
         appSettingsDataStore,
         budgetSettingsStore,
@@ -58,6 +62,7 @@ class BudgetAlertNotifier internal constructor(
         currencyRateRepository,
         Clock.System,
         TimeZone.currentSystemDefault(),
+        localLedger,
     )
 
     suspend fun checkAndNotify(walletId: Long? = null) {
@@ -69,7 +74,14 @@ class BudgetAlertNotifier internal constructor(
         val month = now.month.number
         val monthKey = "%d-%02d".format(Locale.US, year, month)
 
-        val activeWallet = if (walletId != null) {
+        val permit=localLedger?.currentPermit()
+        if (localLedger!=null && permit==null) return
+        val (start,end)=TransactionRepositoryImpl.monthRange(year,month)
+        val local=if (permit!=null) localLedger?.read(permit,start,end) else null
+        val activeWallet = if (local!=null) {
+            if (walletId!=null) local.wallets.firstOrNull { it.id==walletId } ?: return
+            else local.wallets.firstOrNull { it.isActive } ?: local.wallets.firstOrNull()
+        } else if (walletId != null) {
             walletRepository.getById(walletId)
         } else {
             walletRepository.observeActive().firstOrNull()
@@ -86,11 +98,21 @@ class BudgetAlertNotifier internal constructor(
         val scopeKey = if (scopedWalletId != null) "$SCOPE_WALLET_PREFIX$scopedWalletId" else SCOPE_GLOBAL
         val lastNotifiedThreshold = appSettingsDataStore.getBudgetAlertThreshold(scopeKey, monthKey)
 
-        val totalExpense = resolveMonthlyExpense(
-            year = year,
-            month = month,
-            walletIdForScopedBudget = scopedWalletId,
-        )
+        val totalExpense = if (local!=null) {
+            if (scopedWalletId!=null) GetMonthlySummaryUseCase.summarize(
+                year,month,local.transactions.filter { it.walletId==scopedWalletId },
+            ).totalExpense
+            else {
+                val activeWallets=local.wallets.filterNot { it.isArchived }
+                val currencies=activeWallets.associate { it.id to it.currencyCode }
+                val rates=currencyRateRepository?.let { repo ->
+                    suspendRunCatching { repo.getVndRatesOrFallback().rates }.getOrNull()
+                }
+                Money(local.transactions.filter { tx -> isIncludedGlobalExpense(tx,true,currencies.keys) }.sumOf { tx ->
+                    CurrencyConverter.convertToVndCents(tx.amount.amountInCents,currencies.getValue(tx.walletId),rates)
+                })
+            }
+        } else resolveMonthlyExpense(year,month,scopedWalletId)
 
         val spentCents = totalExpense.amountInCents
         val limitCents = effectiveBudget.amountInCents
@@ -99,7 +121,7 @@ class BudgetAlertNotifier internal constructor(
         val canNotify = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
             PackageManager.PERMISSION_GRANTED
-        if (!canNotify) return
+        if (!canNotify || localLedger!=null && localLedger.currentPermit()!==permit) return
 
         if (percent >= THRESHOLD_EXCEEDED && lastNotifiedThreshold < THRESHOLD_EXCEEDED) {
             NotificationHelper.sendBudgetAlert(

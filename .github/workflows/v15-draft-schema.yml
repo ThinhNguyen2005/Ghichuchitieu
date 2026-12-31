@@ -1,0 +1,117 @@
+name: v15 Draft Compiler Evidence
+
+# Deliberately separate from the required, unchanged Android CI schema gate.
+# Only the isolated review branch may run; this workflow has no deploy steps or secrets.
+on:
+  push:
+    branches: [pilot/notepay-v15-joint]
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, converted_to_draft]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: v15-draft-schema-${{ github.event.pull_request.head.sha || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  schema:
+    if: github.event_name == 'push' || (github.event.pull_request.draft && github.head_ref == 'pilot/notepay-v15-joint' && github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        flavor: [Full, Play]
+    steps:
+      - name: Checkout exact candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Set up exact Gradle daemon JDK
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Configure Gradle
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6
+        with:
+          cache-disabled: true
+      - name: Verify review-sensitive origin source inventory
+        run: python3 scripts/check_ledger_origin_inventory.py
+      - name: Generate independent Room compiler evidence
+        shell: bash
+        env:
+          FLAVOR: ${{ matrix.flavor }}
+        run: |
+          set -euo pipefail
+          test ! -f app/google-services.json
+          schema_dir=app/schemas/com.notepay.data.local.NotePayDatabase
+          evidence="$RUNNER_TEMP/v15-evidence"
+          mkdir -p "$evidence"
+          git rev-parse HEAD > "$evidence/commit.txt"
+          for version in {1..14}; do
+            test -s "$schema_dir/$version.json"
+            git ls-files --error-unmatch "$schema_dir/$version.json" >/dev/null
+            sha256sum "$schema_dir/$version.json"
+          done > "$evidence/historical-before.txt"
+          # A follow-up commit may include the compiler-produced v15 JSON.
+          if git ls-files --error-unmatch "$schema_dir/15.json" >/dev/null 2>&1; then
+            cp "$schema_dir/15.json" "$evidence/committed-15.json"
+          fi
+          # Force genuinely independent output even when a prior v15 has been committed.
+          rm -f "$schema_dir/15.json"
+          bash gradlew ":app:ksp${FLAVOR}DebugKotlin" --max-workers=1 --no-build-cache --rerun-tasks --stacktrace
+          test -s "$schema_dir/15.json"
+          cp "$schema_dir/15.json" "$evidence/15.json"
+          for version in {1..14}; do
+            sha256sum "$schema_dir/$version.json"
+          done > "$evidence/historical-after.txt"
+          cmp "$evidence/historical-before.txt" "$evidence/historical-after.txt"
+          git diff --exit-code -- app/schemas
+          unexpected="$(git ls-files --others --exclude-standard -- app/schemas | grep -Fxv "$schema_dir/15.json" || true)"
+          test -z "$unexpected"
+          if [[ -f "$evidence/committed-15.json" ]]; then
+            cmp "$evidence/committed-15.json" "$evidence/15.json"
+          fi
+          python3 - "$evidence/15.json" <<'PY'
+          import json, sys
+          with open(sys.argv[1], encoding="utf-8") as handle:
+              schema = json.load(handle)["database"]
+          assert schema["version"] == 15
+          assert schema["identityHash"]
+          assert schema["entities"]
+          PY
+          (cd "$evidence" && sha256sum 15.json > 15.sha256)
+      - name: Upload raw compiler output
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: v15-schema-${{ matrix.flavor }}
+          path: ${{ runner.temp }}/v15-evidence/
+          if-no-files-found: error
+          retention-days: 7
+
+  compare:
+    if: github.event_name == 'push' || (github.event.pull_request.draft && github.head_ref == 'pilot/notepay-v15-joint' && github.event.pull_request.head.repo.full_name == github.repository)
+    needs: schema
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: v15-schema-*
+          path: evidence
+      - name: Require exact independent output
+        shell: bash
+        run: |
+          set -euo pipefail
+          full=evidence/v15-schema-Full
+          play=evidence/v15-schema-Play
+          cmp "$full/commit.txt" "$play/commit.txt"
+          cmp "$full/historical-before.txt" "$play/historical-before.txt"
+          cmp "$full/historical-after.txt" "$play/historical-after.txt"
+          cmp "$full/15.json" "$play/15.json"
+          (cd "$full" && sha256sum -c 15.sha256)
+          (cd "$play" && sha256sum -c 15.sha256)

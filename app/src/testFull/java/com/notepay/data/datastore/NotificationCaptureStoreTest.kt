@@ -3,6 +3,7 @@ package com.notepay.data.datastore
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.edit
 import com.google.common.truth.Truth.assertThat
 import com.notepay.domain.model.TransactionType
 import kotlinx.coroutines.CompletableJob
@@ -153,6 +154,30 @@ class NotificationCaptureStoreTest {
         assertThat(results.count { !it }).isEqualTo(19)
     }
 
+    @Test
+    fun `pending capture origin survives durable reopen and legacy stays unknown`() = runTest {
+        val now = 1_700_000_000_000L
+        val file = newStoreFile("pending_origin")
+        val (firstJob, firstData) = openDataStore(file)
+        val store = NotificationCaptureStore(firstData) { now }
+        val stamped = pendingItem("stamped", "dedupe-stamped", now).copy(
+            ledgerEpoch = "00000000-0000-0000-0000-000000000001",
+            originAccountScope = "ACCOUNT:00000000-0000-0000-0000-000000000002",
+        )
+        assertThat(store.savePending(stamped)).isTrue()
+        val raw = firstData.data.first()[NotificationCaptureStore.PENDING_KEY].orEmpty().single()
+        // Exact prior 10-field serialization, without new origin fields.
+        val legacy = raw.split("|").take(10).toMutableList().apply { this[0] = "legacy"; this[2] = "dedupe-legacy" }.joinToString("|")
+        firstData.edit { it[NotificationCaptureStore.PENDING_KEY] = setOf(raw, legacy) }
+        firstJob.cancelAndJoin()
+        val (_, reopened) = openDataStore(file)
+        val next = NotificationCaptureStore(reopened) { now }
+        assertThat(next.processPendingDecision("stamped") { null }?.pending).isEqualTo(stamped)
+        val old = checkNotNull(next.processPendingDecision("legacy") { error("Unknown legacy origin must never execute") }?.pending)
+        assertThat(old.ledgerEpoch).isNull()
+        assertThat(old.originAccountScope).isNull()
+    }
+
     private fun newStoreFile(prefix: String): File =
         File(tempFolder.root, "${prefix}_${System.nanoTime()}.preferences_pb")
 
@@ -181,5 +206,6 @@ class NotificationCaptureStoreTest {
         walletId = 1L,
         primaryPackageName = "com.tpbank",
         createdAtMillis = createdAt,
+        ledgerEpoch = "00000000-0000-0000-0000-000000000003",
     )
 }

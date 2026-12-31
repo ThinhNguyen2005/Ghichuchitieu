@@ -3,6 +3,10 @@ package com.notepay.data.repository
 import androidx.room.Room
 import com.google.common.truth.Truth.assertThat
 import com.notepay.data.local.NotePayDatabase
+import com.notepay.data.local.LedgerAuthority
+import com.notepay.data.local.ScopedTransactionAccess
+import com.notepay.data.local.ScopedWalletAccess
+import kotlinx.coroutines.runBlocking
 import com.notepay.data.local.entity.BillSplitEntity
 import com.notepay.data.local.entity.SyncOutboxEntity
 import com.notepay.data.local.entity.TransactionEntity
@@ -65,10 +69,14 @@ class DebtAndBillSplitAtomicityTest {
         val context = RuntimeEnvironment.getApplication()
         database = Room.inMemoryDatabaseBuilder(context, NotePayDatabase::class.java)
             .allowMainThreadQueries()
+            .addCallback(NotePayDatabase.LEDGER_CONTROL_CREATE_CALLBACK)
             .build()
         syncPort = FakeInTransactionSyncPort(database, TransactionMapper())
+
+        val authority = LedgerAuthority(database, Dispatchers.IO)
+        runBlocking { authority.open(authority.beginBoundary()) }
         val transactionRepository = TransactionRepositoryImpl(
-            dao = database.transactionDao(),
+            dao = ScopedTransactionAccess(database, authority, com.notepay.data.sync.OwnedOutboxQueue(database, authority, kotlinx.serialization.json.Json)),
             mapper = TransactionMapper(),
             database = database,
             categoryRepository = CategoryRepositoryImpl(context),
@@ -76,9 +84,7 @@ class DebtAndBillSplitAtomicityTest {
             dispatcher = Dispatchers.IO,
         )
         walletRepository = WalletRepositoryImpl(
-            dao = database.walletDao(),
-            transactionDao = database.transactionDao(),
-            database = database,
+            access = ScopedWalletAccess(database, authority),
             mapper = WalletMapper(),
             dispatcher = Dispatchers.IO,
         )
@@ -91,6 +97,7 @@ class DebtAndBillSplitAtomicityTest {
         )
         debtRepository = DebtRepositoryImpl(
             database = database,
+            dao = com.notepay.data.local.ScopedDebtAccess(database, authority),
             mapper = DebtMapper(),
             walletMapper = WalletMapper(),
             sharedTransactionSyncPort = syncPort,
@@ -98,10 +105,11 @@ class DebtAndBillSplitAtomicityTest {
             ioDispatcher = Dispatchers.IO,
         )
         billSplitRepository = BillSplitRepositoryImpl(
-            dao = database.billSplitDao(),
+            dao = com.notepay.data.local.ScopedBillSplitAccess(database, authority),
             mapper = BillSplitMapper(),
             database = database,
             dispatcher = Dispatchers.IO,
+            authority = authority,
         )
         createDebtUseCase = CreateDebtUseCase(debtRepository, addTransactionUseCase, Dispatchers.IO)
         recordDebtPaymentUseCase = RecordDebtPaymentUseCase(debtRepository, addTransactionUseCase, Dispatchers.IO)

@@ -46,6 +46,7 @@ import androidx.navigation.compose.rememberNavController
 import com.notepay.feature.assets.main.QuickTransferViewModel
 import com.notepay.feature.assets.main.sheet.TransferBottomSheet
 import com.notepay.feature.transaction.natural.NaturalEntryBottomSheet
+import com.notepay.feature.transaction.natural.NaturalEntryViewModel
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.navigation.compose.composable
 import com.kyant.backdrop.backdrops.layerBackdrop
@@ -116,7 +117,12 @@ fun NotePayNavHost(
     var showQuickAddSheet by rememberSaveable { mutableStateOf(false) }
     var showNaturalEntrySheet by rememberSaveable { mutableStateOf(false) }
     var quickAddAction by remember { mutableStateOf<QuickAddAction?>(null) }
-    val quickTransferViewModel: QuickTransferViewModel = hiltViewModel()
+    // Destination ownership replaces Activity-scoped financial sheets. When the
+    // ledger-keyed NavHost is replaced, fresh destinations get fresh draft origins.
+    val quickTransferViewModel = backStackEntry?.let { hiltViewModel<QuickTransferViewModel>(it) }
+    val naturalEntryViewModel = if (showNaturalEntrySheet) {
+        backStackEntry?.let { hiltViewModel<NaturalEntryViewModel>(it) }
+    } else null
     val viewTransactionLabel = stringResource(R.string.action_view_transaction)
 
     LaunchedEffect(pendingRoute, currentRoute) {
@@ -148,7 +154,7 @@ fun NotePayNavHost(
         val route = when (action) {
             QuickAddAction.Transaction -> Route.AddTransaction.path
             QuickAddAction.Transfer -> {
-                quickTransferViewModel.open()
+                quickTransferViewModel?.open()
                 null
             }
             QuickAddAction.ScanReceipt -> Route.AddTransaction.withScan()
@@ -393,8 +399,9 @@ fun NotePayNavHost(
                         )
                     }
 
-                    if (showNaturalEntrySheet) {
+                    if (showNaturalEntrySheet && naturalEntryViewModel != null) {
                         NaturalEntryBottomSheet(
+                            viewModel = naturalEntryViewModel,
                             onDismiss = { showNaturalEntrySheet = false },
                             onFeedback = feedbackDispatcher::show,
                             onOpenAiSettings = {
@@ -404,10 +411,12 @@ fun NotePayNavHost(
                         )
                     }
 
-                    QuickTransferSheetHost(
-                        viewModel = quickTransferViewModel,
-                        onFeedback = feedbackDispatcher::show,
-                    )
+                    if (quickTransferViewModel != null) {
+                        QuickTransferSheetHost(
+                            viewModel = quickTransferViewModel,
+                            onFeedback = feedbackDispatcher::show,
+                        )
+                    }
                 }
 
             }

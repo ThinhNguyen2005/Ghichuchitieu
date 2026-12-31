@@ -1,6 +1,7 @@
 package com.notepay.core.platform.widget
 
 import com.notepay.data.local.DatabaseReadiness
+import com.notepay.data.local.LocalWidgetLedger
 import com.notepay.data.datastore.AppSettingsDataStore
 import com.notepay.data.datastore.BudgetSettingsStore
 import com.notepay.data.remote.CurrencyRateRepository
@@ -15,6 +16,7 @@ import dagger.hilt.components.SingletonComponent
 @InstallIn(SingletonComponent::class)
 interface WidgetEntryPoint {
     fun databaseReadiness(): DatabaseReadiness
+    fun localWidgetLedger(): LocalWidgetLedger
     fun transactionRepository(): TransactionRepository
     fun walletRepository(): WalletRepository
     fun budgetSettingsStore(): BudgetSettingsStore

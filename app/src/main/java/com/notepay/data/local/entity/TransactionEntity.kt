@@ -19,8 +19,8 @@ import androidx.room.PrimaryKey
     indices = [
         Index("wallet_id"),
         Index("occurred_at"),
-        Index(value = ["remote_id"], unique = true),
-        Index(value = ["operation_id"], unique = true),
+        Index(value = ["scope_key", "remote_id"], unique = true),
+        Index(value = ["scope_key", "operation_id"], unique = true),
         Index(value = ["transfer_group_id"]),
         Index(value = ["wallet_id", "deleted_at_epoch_ms", "occurred_at"]),
         Index(value = ["deleted_at_epoch_ms", "occurred_at"]),
@@ -45,4 +45,5 @@ data class TransactionEntity(
     @ColumnInfo(name = "created_by_name") val createdByName: String? = null,
     @ColumnInfo(name = "updated_at_epoch_ms", defaultValue = "0") val updatedAtEpochMs: Long = 0L,
     @ColumnInfo(name = "deleted_at_epoch_ms") val deletedAtEpochMs: Long? = null,
+    @ColumnInfo(name = "scope_key", defaultValue = "QUARANTINE") val scopeKey: String = "QUARANTINE",
 )

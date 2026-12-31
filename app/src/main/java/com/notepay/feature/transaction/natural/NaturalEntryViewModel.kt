@@ -12,6 +12,12 @@ import com.notepay.core.designsystem.feedback.FeedbackType
 import com.notepay.core.designsystem.feedback.UiFeedback
 import com.notepay.core.platform.speech.VoiceTranscriptMerger
 import com.notepay.di.IoDispatcher
+import com.notepay.data.local.LedgerAuthority
+import com.notepay.data.local.LedgerUiOrigin
+import com.notepay.domain.model.StaleLedgerDraftException
+import com.notepay.domain.repository.TransactionRepository
+import java.util.UUID
+import kotlin.time.Instant
 import com.notepay.domain.model.Category
 import com.notepay.domain.model.Transaction
 import com.notepay.domain.model.TransactionType
@@ -66,42 +72,43 @@ data class NaturalEntryUiState(
 ) {
     val selectedWallet: Wallet?
         get() = availableWallets.firstOrNull { it.id == selectedWalletId }
-            ?: availableWallets.firstOrNull()
+            ?: availableWallets.firstOrNull().takeIf { selectedWalletId == null }
 }
 
 @HiltViewModel
 @Suppress("LongParameterList")
-class NaturalEntryViewModel @Inject constructor(
+class NaturalEntryViewModel internal constructor(
     private val addTransactionUseCase: AddTransactionUseCase,
     private val walletRepository: WalletRepository,
     private val categoryRepository: CategoryRepository,
     private val suggestCategoryUseCase: SuggestCategoryUseCase,
     private val hybridNaturalParser: HybridNaturalTransactionParser,
-    @param:ApplicationContext private val context: Context,
-    @param:IoDispatcher private val ioDispatcher: CoroutineDispatcher,
-    savedStateHandle: SavedStateHandle,
+    private val context: Context,
+    private val ioDispatcher: CoroutineDispatcher,
+    savedStateHandle: SavedStateHandle = SavedStateHandle(),
+    private val ledgerAuthority: LedgerAuthority? = null,
+    private val transactionRepo: TransactionRepository? = null,
 ) : ViewModel() {
 
-    internal constructor(
+    @Inject
+    constructor(
+        savedStateHandle: SavedStateHandle,
         addTransactionUseCase: AddTransactionUseCase,
         walletRepository: WalletRepository,
         categoryRepository: CategoryRepository,
         suggestCategoryUseCase: SuggestCategoryUseCase,
         hybridNaturalParser: HybridNaturalTransactionParser,
-        context: Context,
-        ioDispatcher: CoroutineDispatcher,
-    ) : this(
-        addTransactionUseCase = addTransactionUseCase,
-        walletRepository = walletRepository,
-        categoryRepository = categoryRepository,
-        suggestCategoryUseCase = suggestCategoryUseCase,
-        hybridNaturalParser = hybridNaturalParser,
-        context = context,
-        ioDispatcher = ioDispatcher,
-        savedStateHandle = SavedStateHandle(),
-    )
+        @ApplicationContext context: Context,
+        @IoDispatcher ioDispatcher: CoroutineDispatcher,
+        ledgerAuthority: LedgerAuthority,
+        transactionRepo: TransactionRepository,
+    ) : this(addTransactionUseCase, walletRepository, categoryRepository, suggestCategoryUseCase,
+        hybridNaturalParser, context, ioDispatcher, savedStateHandle, ledgerAuthority, transactionRepo)
 
     private val draftStore = NaturalEntryDraftStore(savedStateHandle)
+    private val ledgerOrigin = LedgerUiOrigin(
+        ledgerAuthority, savedStateHandle, legacyDraftPresent = draftStore.hasExistingDraft,
+    )
     private val _state = MutableStateFlow(draftStore.initialState)
     val state = _state.asStateFlow()
 
@@ -147,6 +154,7 @@ class NaturalEntryViewModel @Inject constructor(
     }
 
     fun onInputChanged(input: String) {
+        if (_state.value.isSavingBatch) return
         val capped = input.take(MAX_NATURAL_INPUT_LENGTH)
         val parsed = hybridNaturalParser.parseOnDevice(capped)
         val next = _state.updateAndGet {
@@ -162,6 +170,7 @@ class NaturalEntryViewModel @Inject constructor(
     }
 
     fun onWalletSelected(walletId: Long) {
+        if (_state.value.isSavingBatch || !ledgerOrigin.isCurrent() || _state.value.availableWallets.none { it.id == walletId }) return
         val next = _state.updateAndGet { it.copy(selectedWalletId = walletId) }
         draftStore.sync(next)
     }
@@ -169,7 +178,7 @@ class NaturalEntryViewModel @Inject constructor(
     fun onAnalyzeWithAi() {
         val current = _state.value
         val inputSnapshot = current.rawInput.trim()
-        if (inputSnapshot.isBlank() || current.isAiLoading || !current.isAiAvailable) return
+        if (inputSnapshot.isBlank() || current.isAiLoading || !current.isAiAvailable || !ledgerOrigin.isCurrent()) return
 
         val tier1Snapshot = NaturalParseResult(
             drafts = current.drafts,
@@ -182,7 +191,7 @@ class NaturalEntryViewModel @Inject constructor(
             try {
                 val aiResult = hybridNaturalParser.parseWithAi(inputSnapshot, tier1Snapshot, forceAi = true)
                 val updatedState = _state.updateAndGet { state ->
-                    if (state.rawInput.trim() != inputSnapshot) {
+                    if (state.rawInput.trim() != inputSnapshot || !ledgerOrigin.isCurrent() || state.isSavingBatch) {
                         state.copy(isAiLoading = false)
                     } else {
                         val fallbackWarning =
@@ -197,7 +206,7 @@ class NaturalEntryViewModel @Inject constructor(
                         )
                     }
                 }
-                if (updatedState.rawInput.trim() == inputSnapshot) {
+                if (updatedState.rawInput.trim() == inputSnapshot && ledgerOrigin.isCurrent() && !updatedState.isSavingBatch) {
                     draftStore.sync(updatedState)
                     when (aiResult.fallbackNotice) {
                         NaturalFallbackNotice.AI_QUOTA_OR_KEY_ERROR -> {
@@ -229,6 +238,7 @@ class NaturalEntryViewModel @Inject constructor(
     }
 
     fun onUpdateDraft(updated: NaturalTransactionDraft) {
+        if (_state.value.isSavingBatch) return
         val next = _state.updateAndGet { state ->
             state.copy(
                 drafts = state.drafts.map { if (it.id == updated.id) updated else it },
@@ -238,6 +248,7 @@ class NaturalEntryViewModel @Inject constructor(
     }
 
     fun onRemoveDraft(draftId: String) {
+        if (_state.value.isSavingBatch) return
         val next = _state.updateAndGet { state ->
             state.copy(drafts = state.drafts.filterNot { it.id == draftId })
         }
@@ -247,6 +258,7 @@ class NaturalEntryViewModel @Inject constructor(
     fun onSaveAllDrafts() {
         val current = _state.value
         if (current.isSavingBatch) return
+        if (!ledgerOrigin.isCurrent()) { emitStale(); return }
         val drafts = current.drafts.filter { it.amountVnd in 1..Money.MAX_MAJOR_UNITS }
         val wallet = current.selectedWallet
         if (wallet == null) {
@@ -262,7 +274,14 @@ class NaturalEntryViewModel @Inject constructor(
         _state.update { it.copy(isSavingBatch = true) }
         viewModelScope.launch(ioDispatcher) {
             try {
-                val (savedCount, failedCount) = persistDrafts(drafts, wallet.id)
+                val (savedCount, failedCount) = ledgerOrigin.run { persistDrafts(drafts, wallet.id) }
+                // A committed batch must not be retried if the ledger changed during
+                // post-commit effects. Never publish a stale completion to a new actor.
+                if (!ledgerOrigin.isCurrent()) {
+                    _state.update { it.copy(isSavingBatch = false) }
+                    emitStale()
+                    return@launch
+                }
                 if (failedCount == 0 && savedCount > 0) {
                     val isShared = wallet.isShared
                     reset()
@@ -290,8 +309,16 @@ class NaturalEntryViewModel @Inject constructor(
             } catch (cancelled: CancellationException) {
                 _state.update { it.copy(isSavingBatch = false) }
                 throw cancelled
+            } catch (error: Exception) {
+                _state.update { it.copy(isSavingBatch = false) }
+                if (!ledgerOrigin.isCurrent() || error is StaleLedgerDraftException) emitStale()
+                else _feedback.emit(UiFeedback(context.getString(R.string.natural_entry_atomic_error), type = FeedbackType.Error))
             }
         }
+    }
+
+    private fun emitStale() {
+        _feedback.tryEmit(UiFeedback(context.getString(R.string.ledger_action_stale), type = FeedbackType.Error))
     }
 
     fun reset() {
@@ -314,34 +341,67 @@ class NaturalEntryViewModel @Inject constructor(
         drafts: List<NaturalTransactionDraft>,
         walletId: Long,
     ): Pair<Int, Int> {
-        val zone = TimeZone.currentSystemDefault()
-        val nowTime = Clock.System.now().toLocalDateTime(zone).time
-        var savedCount = 0
-        var failedCount = 0
-        for (draft in drafts) {
+        // Persist one submission anchor and nonce before scheduling the write.
+        // Same saved draft restored after process death reuses identical operation IDs.
+        val anchor = draftStore.submissionAnchor()
+        val zone = TimeZone.of(anchor.zoneId)
+        val time = Instant.fromEpochMilliseconds(anchor.epochMillis).toLocalDateTime(zone).time
+        val txs = drafts.map { draft ->
             val occurredAt = LocalDateTime(
                 date = draft.date,
-                time = LocalTime(nowTime.hour, nowTime.minute, nowTime.second, nowTime.nanosecond),
+                time = LocalTime(time.hour, time.minute, time.second, time.nanosecond),
             ).toInstant(zone)
-            val tx = Transaction(
-                amount = Money.fromMajorUnit(draft.amountVnd),
-                type = draft.type,
-                category = draft.category,
-                note = draft.note.trim().take(Transaction.MAX_NOTE_LENGTH),
-                occurredAt = occurredAt,
-                walletId = walletId,
+            Transaction(
+                amount = Money.fromMajorUnit(draft.amountVnd), type = draft.type, category = draft.category,
+                note = draft.note.trim().take(Transaction.MAX_NOTE_LENGTH), occurredAt = occurredAt, walletId = walletId,
+                operationId = UUID.nameUUIDFromBytes("natural:v1:${anchor.nonce}:${draft.id}".encodeToByteArray()).toString(),
             )
-            val res = addTransactionUseCase(tx)
-            if (res.isSuccess) {
-                savedCount++
-                suggestCategoryUseCase.learn(
-                    note = tx.note,
-                    categoryId = tx.category.id,
-                    isIncome = tx.type == TransactionType.INCOME,
-                )
-            } else {
-                failedCount++
+        }
+        if (ledgerAuthority != null) {
+            val repo = checkNotNull(transactionRepo)
+            val lease = checkNotNull(ledgerAuthority.permit.value)
+            val fresh = ledgerAuthority.transact(lease) {
+                val newTransactions = mutableListOf<Transaction>()
+                for (tx in txs) {
+                    val existing = repo.getByOperationId(checkNotNull(tx.operationId))
+                    if (existing == null) {
+                        addTransactionUseCase.invokeInTransaction(tx)
+                        newTransactions += tx
+                    } else {
+                        // An exact completed submission is idempotent. Never
+                        // treat edited or removed content as a successful replay.
+                        require(existing.walletId == tx.walletId && existing.amount == tx.amount &&
+                            existing.type == tx.type && existing.category.id == tx.category.id &&
+                            existing.note == tx.note && existing.occurredAt == tx.occurredAt &&
+                            existing.deletedAtEpochMs == null)
+                    }
+                }
+                newTransactions.toList()
             }
+            // Commit already happened. Learning/widget/sync follow-up cannot
+            // reinterpret the batch as failed or create duplicate records.
+            for (tx in fresh) {
+                if (!ledgerOrigin.isCurrent()) break
+                try {
+                    suggestCategoryUseCase.learn(tx.note, tx.category.id, tx.type == TransactionType.INCOME)
+                    addTransactionUseCase.afterTransactionCommitted(tx)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // Durable ledger/outbox is already saved.
+                }
+            }
+            return txs.size to 0
+        }
+        // Isolated legacy UI unit tests exercise the existing mock use-case contract.
+        // Production Hilt always provides the ledger authority and real atomic writer.
+        var savedCount = 0
+        var failedCount = 0
+        for (tx in txs) {
+            if (addTransactionUseCase(tx).isSuccess) {
+                savedCount++
+                suggestCategoryUseCase.learn(tx.note, tx.category.id, tx.type == TransactionType.INCOME)
+            } else failedCount++
         }
         return savedCount to failedCount
     }
@@ -360,10 +420,10 @@ class NaturalEntryViewModel @Inject constructor(
                 }
                 exposedWallets to preferredActive?.id
             }.collect { (wallets, activeId) ->
-                _state.update { current ->
+                val next = _state.updateAndGet { current ->
                     val currentStillExists = current.selectedWalletId != null &&
                         wallets.any { it.id == current.selectedWalletId }
-                    val resolvedWalletId = if (currentStillExists) {
+                    val resolvedWalletId = if (currentStillExists || current.drafts.isNotEmpty() && current.selectedWalletId != null) {
                         current.selectedWalletId
                     } else {
                         activeId ?: wallets.firstOrNull()?.id
@@ -373,6 +433,7 @@ class NaturalEntryViewModel @Inject constructor(
                         selectedWalletId = resolvedWalletId,
                     )
                 }
+                if (ledgerOrigin.isCurrent()) draftStore.rememberWallet(next.selectedWalletId)
             }
         }
     }
@@ -418,6 +479,24 @@ private data class PersistedNaturalDraft(
 private class NaturalEntryDraftStore(
     private val handle: SavedStateHandle,
 ) {
+    data class SubmissionAnchor(val nonce: String, val epochMillis: Long, val zoneId: String)
+
+    val hasExistingDraft: Boolean =
+        !handle.get<String>(KEY_RAW_INPUT).isNullOrBlank() ||
+            !handle.get<String>(KEY_DRAFTS_JSON).isNullOrBlank() || handle.get<Long>(KEY_SELECTED_WALLET_ID) != null
+
+    fun submissionAnchor(): SubmissionAnchor {
+        val nonce = handle.get<String>(KEY_BATCH_NONCE)
+        val millis = handle.get<Long>(KEY_BATCH_TIME)
+        val zone = handle.get<String>(KEY_BATCH_ZONE)
+        if (nonce != null && millis != null && zone != null) return SubmissionAnchor(nonce, millis, zone)
+        val created = SubmissionAnchor(UUID.randomUUID().toString(), Clock.System.now().toEpochMilliseconds(), TimeZone.currentSystemDefault().id)
+        handle[KEY_BATCH_NONCE] = created.nonce
+        handle[KEY_BATCH_TIME] = created.epochMillis
+        handle[KEY_BATCH_ZONE] = created.zoneId
+        return created
+    }
+
     val initialState: NaturalEntryUiState = run {
         val rawInput = handle.get<String>(KEY_RAW_INPUT).orEmpty()
         val encodedDrafts = handle.get<String>(KEY_DRAFTS_JSON)
@@ -468,6 +547,8 @@ private class NaturalEntryDraftStore(
         )
     }
 
+    fun rememberWallet(id: Long?) { handle[KEY_SELECTED_WALLET_ID] = id }
+
     fun sync(state: NaturalEntryUiState) {
         handle[KEY_RAW_INPUT] = state.rawInput
         handle[KEY_NEEDS_AI_FALLBACK] = state.needsAiFallback
@@ -503,6 +584,9 @@ private class NaturalEntryDraftStore(
         handle.remove<String>(KEY_DRAFTS_JSON)
         handle.remove<Boolean>(KEY_NEEDS_AI_FALLBACK)
         handle.remove<String>(KEY_PARSE_SOURCE)
+        handle.remove<String>(KEY_BATCH_NONCE)
+        handle.remove<Long>(KEY_BATCH_TIME)
+        handle.remove<String>(KEY_BATCH_ZONE)
     }
 
     private companion object {
@@ -516,6 +600,9 @@ private class NaturalEntryDraftStore(
         const val KEY_DRAFTS_JSON = "natural_entry_drafts_json"
         const val KEY_NEEDS_AI_FALLBACK = "natural_entry_needs_ai_fallback"
         const val KEY_PARSE_SOURCE = "natural_entry_parse_source"
+        const val KEY_BATCH_NONCE = "natural_entry_batch_nonce"
+        const val KEY_BATCH_TIME = "natural_entry_batch_time"
+        const val KEY_BATCH_ZONE = "natural_entry_batch_zone"
         const val KEY_SELECTED_WALLET_ID = "natural_entry_selected_wallet_id"
     }
 }

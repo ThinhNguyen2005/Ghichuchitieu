@@ -1,13 +1,11 @@
 package com.notepay.data.repository
 
-import android.content.Context
-import androidx.core.content.edit
-import androidx.room.withTransaction
 import com.notepay.data.local.NotePayDatabase
-import com.notepay.data.local.dao.WalletDao
-import com.notepay.data.local.dao.SyncOutboxDao
+import com.notepay.data.local.LedgerAuthority
+import com.notepay.data.remote.supabase.LedgerActorTransport
+import com.notepay.data.sync.OwnedSharedLedger
+import com.notepay.data.sync.OwnedOutboxCommit
 import com.notepay.data.mapper.WalletMapper
-import com.notepay.data.remote.supabase.SharedTransactionRemoteGateway
 import com.notepay.data.remote.supabase.SupabaseClientProvider
 import com.notepay.data.remote.supabase.dto.CreateSharedWalletInsertDto
 import com.notepay.data.remote.supabase.dto.CreateSharedWalletInviteDto
@@ -17,7 +15,6 @@ import com.notepay.data.remote.supabase.dto.RemoteSharedWalletInviteDto
 import com.notepay.data.remote.supabase.dto.RemoteSharedWalletMemberDto
 import com.notepay.data.remote.supabase.dto.UpdateSharedWalletMemberDto
 import com.notepay.data.sync.SharedWalletRealtimeManager
-import com.notepay.data.sync.SyncOutboxProcessor
 import com.notepay.data.sync.normalizeSharedWalletSyncError
 import com.notepay.di.IoDispatcher
 import com.notepay.domain.model.AccountNature
@@ -30,18 +27,21 @@ import com.notepay.domain.model.Wallet
 import com.notepay.domain.model.WalletPurpose
 import com.notepay.domain.model.WalletType
 import com.notepay.domain.money.Money
-import com.notepay.domain.repository.AuthRepository
 import com.notepay.domain.repository.SharedWalletRepository
 import com.notepay.domain.shared.SharedWalletSessionRequiredException
-import dagger.hilt.android.qualifiers.ApplicationContext
 import io.github.jan.supabase.SupabaseClient
-import io.github.jan.supabase.auth.auth
-import io.github.jan.supabase.auth.status.SessionStatus
 import io.github.jan.supabase.postgrest.postgrest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.buffer
+import kotlinx.coroutines.flow.transform
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.security.SecureRandom
@@ -49,97 +49,38 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Instant
 
-internal interface SharedWalletSyncCursorStore {
-    fun getCursorEpochMs(walletRemoteId: String): Long?
-    fun setCursorEpochMs(walletRemoteId: String, epochMs: Long)
-    fun clearCursor(walletRemoteId: String)
-}
-
-internal class SharedPrefsSyncCursorStore(
-    context: Context,
-) : SharedWalletSyncCursorStore {
-    private val prefs by lazy {
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    }
-
-    override fun getCursorEpochMs(walletRemoteId: String): Long? {
-        val value = prefs.getLong(walletRemoteId, -1L)
-        return value.takeIf { it > 0L }
-    }
-
-    override fun setCursorEpochMs(walletRemoteId: String, epochMs: Long) {
-        if (epochMs <= 0L) return
-        prefs.edit { putLong(walletRemoteId, epochMs) }
-    }
-
-    override fun clearCursor(walletRemoteId: String) {
-        prefs.edit { remove(walletRemoteId) }
-    }
-
-    companion object {
-        const val PREFS_NAME = "shared_wallet_sync_cursors"
-    }
-}
-
 @Singleton
 @Suppress("LongParameterList")
-class SharedWalletRepositoryImpl internal constructor(
+class SharedWalletRepositoryImpl @Inject constructor(
     private val clientProvider: SupabaseClientProvider,
-    private val remoteGateway: SharedTransactionRemoteGateway,
-    private val outboxProcessor: SyncOutboxProcessor,
+    private val authority: LedgerAuthority,
+    private val transport: LedgerActorTransport,
+    private val owned: OwnedSharedLedger,
+    private val commit: OwnedOutboxCommit,
     private val realtimeManager: SharedWalletRealtimeManager,
-    private val walletDao: WalletDao,
-    private val syncOutboxDao: SyncOutboxDao,
     private val walletMapper: WalletMapper,
-    private val authRepository: AuthRepository,
-    private val database: NotePayDatabase?,
-    private val cursorStore: SharedWalletSyncCursorStore,
+    private val database: NotePayDatabase,
     @param:IoDispatcher private val ioDispatcher: CoroutineDispatcher,
-    private val pageSize: Long = SharedTransactionRemoteGateway.DEFAULT_PAGE_SIZE,
 ) : SharedWalletRepository {
-
-    @Inject
-    constructor(
-        clientProvider: SupabaseClientProvider,
-        remoteGateway: SharedTransactionRemoteGateway,
-        outboxProcessor: SyncOutboxProcessor,
-        realtimeManager: SharedWalletRealtimeManager,
-        walletDao: WalletDao,
-        syncOutboxDao: SyncOutboxDao,
-        walletMapper: WalletMapper,
-        authRepository: AuthRepository,
-        database: NotePayDatabase,
-        @ApplicationContext context: Context,
-        @IoDispatcher ioDispatcher: CoroutineDispatcher,
-    ) : this(
-        clientProvider,
-        remoteGateway,
-        outboxProcessor,
-        realtimeManager,
-        walletDao,
-        syncOutboxDao,
-        walletMapper,
-        authRepository,
-        database,
-        SharedPrefsSyncCursorStore(context),
-        ioDispatcher,
-        SharedTransactionRemoteGateway.DEFAULT_PAGE_SIZE,
-    )
+    private val cycles = Mutex()
 
     override val isCloudConfigured: Boolean
         get() = clientProvider.isConfigured
 
-    override fun currentUserId(): String? =
-        clientProvider.client?.auth?.currentUserOrNull()?.id ?: authRepository.currentUser?.uid
+    override fun currentUserId(): String? = authority.permit.value?.actor?.subject?.toString()
 
-    override fun observePendingSyncCount(): Flow<Int> = syncOutboxDao.observePendingCount()
+    @OptIn(ExperimentalCoroutinesApi::class)
+    override fun observePendingSyncCount(): Flow<Int> = authority.permit.flatMapLatest { permit ->
+        val scope = permit?.accountScope
+        if (scope == null) flowOf(0) else database.scopedLedgerDao().observeOwnedPendingCount(scope)
+            .transform { count -> if (authority.permit.value === permit) emit(count) }
+    }.buffer(0)
 
     override suspend fun createSharedWallet(
         name: String,
         currencyCode: String,
         monthlyBudgetMinor: Long?,
-    ): Result<Wallet> = executeCloudCall { client ->
-        requireAuthenticatedUser(client)
+    ): Result<Wallet> = executeCloudCall { client, permit ->
         val trimmedName = name.trim().take(Wallet.MAX_NAME_LENGTH)
         require(trimmedName.isNotEmpty()) { "Shared wallet name cannot be blank" }
 
@@ -153,26 +94,23 @@ class SharedWalletRepositoryImpl internal constructor(
             .insert(insertDto) { select() }
             .decodeSingle<RemoteSharedWalletDto>()
 
-        upsertLocalSharedWallet(
-            remoteId = remoteWallet.id,
-            name = remoteWallet.name,
-            currencyCode = remoteWallet.currency,
-            monthlyBudgetMinor = remoteWallet.monthlyBudgetMinor,
-            role = SharedWalletRole.OWNER,
-        )
+        require(remoteWallet.createdBy == checkNotNull(permit.actor).subject.toString())
+        authority.transact(permit) {
+            walletMapper.toDomain(owned.upsertMembershipInTransaction(
+                checkNotNull(permit.accountScope), OwnedSharedLedger.Membership(remoteWallet, SharedWalletRole.OWNER),
+            ))
+        }
     }
 
     override suspend fun joinWalletByCode(
         inviteCode: String,
         displayName: String,
-    ): Result<Wallet> = executeCloudCall { client ->
-        requireAuthenticatedUser(client)
+    ): Result<Wallet> = executeCloudCall { client, permit ->
         val normalizedCode = inviteCode.trim().uppercase()
         require(normalizedCode.length >= MIN_INVITE_CODE_LENGTH) { "Invalid invite code" }
 
-        val resolvedDisplayName = displayName.trim().ifBlank {
-            authRepository.currentUser?.displayName.orEmpty()
-        }
+        // Blank delegates to the server's auth.uid()-bound member profile, never ambient Firebase.
+        val resolvedDisplayName = displayName.trim()
         val joined = client.postgrest.rpc(
             function = "join_shared_wallet",
             parameters = buildJsonObject {
@@ -181,22 +119,21 @@ class SharedWalletRepositoryImpl internal constructor(
             },
         ).decodeSingle<JoinSharedWalletRpcResult>()
 
-        val role = SharedWalletRole.fromString(joined.role) ?: SharedWalletRole.VIEWER
-        val wallet = upsertLocalSharedWallet(
-            remoteId = joined.walletId,
-            name = joined.walletName,
-            currencyCode = joined.currency,
-            monthlyBudgetMinor = joined.monthlyBudgetMinor,
-            role = role,
-        )
-        pullWalletTransactions(wallet)
-        wallet
+        val role = checkNotNull(SharedWalletRole.fromString(joined.role))
+        val remote = client.postgrest["shared_wallets"].select {
+            filter { eq("id", joined.walletId) }
+        }.decodeList<RemoteSharedWalletDto>().single()
+        require(remote.id == joined.walletId)
+        val wallet = authority.transact(permit) {
+            owned.upsertMembershipInTransaction(checkNotNull(permit.accountScope), OwnedSharedLedger.Membership(remote, role))
+        }
+        owned.pullTransactions(client, permit, wallet)
+        walletMapper.toDomain(wallet)
     }
 
     override suspend fun getMembers(walletRemoteId: String): Result<List<SharedWalletMember>> =
-        executeCloudCall { client ->
-            requireAuthenticatedUser(client)
-            val rows = client.postgrest["shared_wallet_members"]
+        executeCloudCall { client, _ ->
+                val rows = client.postgrest["shared_wallet_members"]
                 .select { filter { eq("wallet_id", walletRemoteId) } }
                 .decodeList<RemoteSharedWalletMemberDto>()
             rows.map { dto ->
@@ -216,8 +153,7 @@ class SharedWalletRepositoryImpl internal constructor(
         userId: String,
         role: SharedWalletRole,
         spendingLimitMinor: Long?,
-    ): Result<Unit> = executeCloudCall { client ->
-        requireAuthenticatedUser(client)
+    ): Result<Unit> = executeCloudCall { client, _ ->
         require(role != SharedWalletRole.OWNER) { "Cannot transfer OWNER role via member edit" }
         client.postgrest["shared_wallet_members"]
             .update(
@@ -235,9 +171,8 @@ class SharedWalletRepositoryImpl internal constructor(
     }
 
     override suspend fun removeMember(walletRemoteId: String, userId: String): Result<Unit> =
-        executeCloudCall { client ->
-            requireAuthenticatedUser(client)
-            client.postgrest["shared_wallet_members"]
+        executeCloudCall { client, _ ->
+                client.postgrest["shared_wallet_members"]
                 .delete {
                     filter {
                         eq("wallet_id", walletRemoteId)
@@ -252,8 +187,7 @@ class SharedWalletRepositoryImpl internal constructor(
         role: SharedWalletRole,
         expiresInHours: Int,
         maxUses: Int,
-    ): Result<SharedWalletInvite> = executeCloudCall { client ->
-        requireAuthenticatedUser(client)
+    ): Result<SharedWalletInvite> = executeCloudCall { client, _ ->
         val safeRole = if (role == SharedWalletRole.EDITOR) SharedWalletRole.EDITOR else SharedWalletRole.VIEWER
         val expiresMs = System.currentTimeMillis() + expiresInHours.coerceIn(1, MAX_INVITE_HOURS) * MILLIS_PER_HOUR
         val dto = CreateSharedWalletInviteDto(
@@ -270,17 +204,15 @@ class SharedWalletRepositoryImpl internal constructor(
     }
 
     override suspend fun listInvites(walletRemoteId: String): Result<List<SharedWalletInvite>> =
-        executeCloudCall { client ->
-            requireAuthenticatedUser(client)
-            client.postgrest["shared_wallet_invites"]
+        executeCloudCall { client, _ ->
+                client.postgrest["shared_wallet_invites"]
                 .select { filter { eq("wallet_id", walletRemoteId) } }
                 .decodeList<RemoteSharedWalletInviteDto>()
                 .filter { it.revokedAt == null }
                 .map { it.toDomain() }
         }
 
-    override suspend fun revokeInvite(code: String): Result<Unit> = executeCloudCall { client ->
-        requireAuthenticatedUser(client)
+    override suspend fun revokeInvite(code: String): Result<Unit> = executeCloudCall { client, _ ->
         client.postgrest["shared_wallet_invites"]
             .update(mapOf("revoked_at" to Instant.fromEpochMilliseconds(System.currentTimeMillis()).toString())) {
                 filter { eq("code", code) }
@@ -288,35 +220,42 @@ class SharedWalletRepositoryImpl internal constructor(
         Unit
     }
 
-    override suspend fun syncAllSharedWallets(): Result<SyncSummary> =
-        executeCloudCall { client ->
-            val auth = client.auth
-            auth.awaitInitialization()
-            // SDK refresh failures are transient. Neither they nor an absent session may push.
-            check(auth.sessionStatus.value !is SessionStatus.RefreshFailure) {
-                "Shared wallet session refresh unavailable"
+    override suspend fun syncAllSharedWallets(): Result<SyncSummary> = cycles.withLock {
+        executeCloudCall { client, permit ->
+            val actor = checkNotNull(permit.actor)
+            val memberships = owned.fetchMemberships(client, actor.subject)
+            val wallets = owned.commitMemberships(permit, memberships)
+            realtimeManager.startForJoinedWallets()
+            val dao = database.scopedLedgerDao()
+            val entries = authority.transact(permit) { dao.getRetryable(actor.scopeKey, actor.subject.toString(), 3) }
+            var pushed = 0
+            var failed = 0
+            for (entry in entries) {
+                try {
+                    if (commit.pushOne(permit, entry.operationId, 3)) pushed++
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    authority.requireCurrent(permit)
+                    failed++
+                    // Keep unresolved row and its existing revision for exact response recovery.
+                    // Dedicated failure CAS must be added before reporting production retry semantics.
+                }
             }
-            val uid = auth.currentUserOrNull()?.id ?: throw SharedWalletSessionRequiredException()
-            val pushResult = outboxProcessor.processPending()
-            val pulledWallets = pullJoinedWalletsMetadata(client, uid)
-            var pulledTransactions = 0
-            val localSharedWallets = walletDao.getSharedWallets().map(walletMapper::toDomain)
-            for (wallet in localSharedWallets) {
-                pulledTransactions += pullWalletTransactions(wallet)
+            var pulled = 0
+            for (wallet in wallets) pulled += owned.pullTransactions(client, permit, wallet)
+            val (pending, retryable) = authority.transact(permit) {
+                dao.countUnresolvedOwned(actor.scopeKey) to dao.getRetryable(actor.scopeKey, actor.subject.toString(), 3).size
             }
-            val backlog = syncOutboxDao.getBacklog(SyncOutboxProcessor.DEFAULT_MAX_RETRIES)
             SyncSummary(
-                pushedCount = pushResult.syncedCount,
-                failedPushCount = pushResult.failedCount,
-                pulledTransactionsCount = pulledTransactions,
-                pulledWalletsCount = pulledWallets,
-                pendingPushCount = backlog.pendingCount,
-                retryablePushCount = backlog.retryableCount,
+                pushedCount = pushed, failedPushCount = failed, pulledTransactionsCount = pulled,
+                pulledWalletsCount = wallets.size, pendingPushCount = pending, retryablePushCount = retryable,
             )
         }.fold(
             onSuccess = { Result.success(it) },
             onFailure = { Result.failure(normalizeSharedWalletSyncError(it)) },
         )
+    }
 
     override suspend fun startRealtimeSync() {
         realtimeManager.startForJoinedWallets()
@@ -326,176 +265,18 @@ class SharedWalletRepositoryImpl internal constructor(
         realtimeManager.stopAll()
     }
 
-    private suspend fun pullJoinedWalletsMetadata(client: SupabaseClient, userId: String): Int {
-        val memberships = client.postgrest["shared_wallet_members"]
-            .select { filter { eq("user_id", userId) } }
-            .decodeList<RemoteSharedWalletMemberDto>()
-        val joinedRemoteIds = memberships.mapTo(hashSetOf()) { it.walletId }
-        cleanupRemovedSharedWallets(joinedRemoteIds)
-        if (memberships.isEmpty()) return 0
-
-        val roleByWallet = memberships.associate {
-            it.walletId to (SharedWalletRole.fromString(it.role) ?: SharedWalletRole.VIEWER)
-        }
-        val remoteWallets = client.postgrest["shared_wallets"]
-            .select()
-            .decodeList<RemoteSharedWalletDto>()
-            .filter { it.id in roleByWallet }
-
-        for (remoteWallet in remoteWallets) {
-            upsertLocalSharedWallet(
-                remoteId = remoteWallet.id,
-                name = remoteWallet.name,
-                currencyCode = remoteWallet.currency,
-                monthlyBudgetMinor = remoteWallet.monthlyBudgetMinor,
-                role = roleByWallet[remoteWallet.id] ?: SharedWalletRole.VIEWER,
-            )
-        }
-        return remoteWallets.size
-    }
-
-    internal suspend fun cleanupRemovedSharedWallets(joinedRemoteIds: Set<String>): Int {
-        val localSharedWallets = walletDao.getSharedWallets()
-        val removed = localSharedWallets.filter { entity ->
-            val remoteId = entity.remoteId
-            remoteId.isNullOrBlank() || remoteId !in joinedRemoteIds
-        }
-        if (removed.isEmpty()) return 0
-
-        val now = System.currentTimeMillis()
-        runInTransaction {
-            for (entity in removed) {
-                walletDao.upsert(
-                    entity.copy(
-                        isShared = false,
-                        sharedRole = null,
-                        syncStatus = SyncStatus.LOCAL_ONLY.name,
-                        updatedAtEpochMs = maxOf(entity.updatedAtEpochMs, now),
-                    ),
-                )
-            }
-        }
-        for (entity in removed) {
-            val remoteId = entity.remoteId?.takeIf { it.isNotBlank() } ?: continue
-            realtimeManager.stopForWallet(remoteId)
-            cursorStore.clearCursor(remoteId)
-        }
-        return removed.size
-    }
-
-    internal suspend fun pullWalletTransactions(wallet: Wallet): Int {
-        val remoteId = wallet.remoteId?.takeIf { it.isNotBlank() } ?: return 0
-        if (!remoteGateway.isAvailable) return 0
-
-        val savedCursorMs = cursorStore.getCursorEpochMs(remoteId)
-        val updatedAfterIso = savedCursorMs?.let { Instant.fromEpochMilliseconds(it).toString() }
-        val effectivePageSize = pageSize.coerceAtLeast(1L)
-        var offset = 0L
-        var totalPulled = 0
-        var maxUpdatedMs = savedCursorMs ?: 0L
-
-        var hasMore = true
-        while (hasMore) {
-            val rows = remoteGateway.fetchTransactions(
-                walletRemoteId = remoteId,
-                updatedAfterIso = updatedAfterIso,
-                offset = offset,
-                limit = effectivePageSize,
-            )
-            if (rows.isNotEmpty()) {
-                runInTransaction {
-                    for (row in rows) {
-                        outboxProcessor.applyRemoteTransaction(row, wallet.id)
-                    }
-                }
-                for (row in rows) {
-                    val rowUpdatedMs = parseEpochMsOrZero(row.updatedAt)
-                    if (rowUpdatedMs > maxUpdatedMs) {
-                        maxUpdatedMs = rowUpdatedMs
-                    }
-                }
-                totalPulled += rows.size
-                offset += rows.size.toLong()
-            }
-            hasMore = rows.size.toLong() >= effectivePageSize
-        }
-
-        if (totalPulled > 0 && maxUpdatedMs > (savedCursorMs ?: 0L)) {
-            cursorStore.setCursorEpochMs(remoteId, maxUpdatedMs)
-        }
-        return totalPulled
-    }
-
-    private suspend fun <T> runInTransaction(block: suspend () -> T): T =
-        if (database != null) {
-            database.withTransaction { block() }
-        } else {
-            block()
-        }
-
-    private suspend fun upsertLocalSharedWallet(
-        remoteId: String,
-        name: String,
-        currencyCode: String,
-        monthlyBudgetMinor: Long?,
-        role: SharedWalletRole,
-    ): Wallet {
-        val existingEntity = walletDao.getByRemoteId(remoteId)
-        val existing = existingEntity?.let(walletMapper::toDomain)
-        val now = System.currentTimeMillis()
-        val domain = if (existing != null) {
-            existing.copy(
-                name = name.trim().take(Wallet.MAX_NAME_LENGTH).ifBlank { existing.name },
-                currencyCode = currencyCode.ifBlank { existing.currencyCode },
-                budgetLimit = monthlyBudgetMinor?.let { Money(it) } ?: existing.budgetLimit,
-                purpose = WalletPurpose.SHARED,
-                isShared = true,
-                sharedRole = role,
-                syncStatus = SyncStatus.SYNCED,
-                updatedAtEpochMs = maxOf(existing.updatedAtEpochMs, now),
-            )
-        } else {
-            Wallet(
-                name = name.trim().take(Wallet.MAX_NAME_LENGTH),
-                initialBalance = Money.ZERO,
-                iconKey = Wallet.ICON_BANK,
-                colorKey = Wallet.COLOR_PRIMARY,
-                isActive = false,
-                budgetLimit = monthlyBudgetMinor?.let { Money(it) },
-                type = WalletType.BANK,
-                nature = AccountNature.ASSET,
-                currencyCode = currencyCode.ifBlank { "VND" },
-                purpose = WalletPurpose.SHARED,
-                includeInTotalBalance = true,
-                remoteId = remoteId,
-                isShared = true,
-                syncStatus = SyncStatus.SYNCED,
-                sharedRole = role,
-                updatedAtEpochMs = now,
-            )
-        }
-        val id = walletDao.upsert(walletMapper.toEntity(domain))
-        return domain.copy(id = if (domain.id > 0L) domain.id else id)
-    }
-
-    private suspend fun <T> executeCloudCall(block: suspend (SupabaseClient) -> T): Result<T> =
+    private suspend fun <T> executeCloudCall(block: suspend (SupabaseClient, LedgerAuthority.Permit) -> T): Result<T> =
         withContext(ioDispatcher) {
-            val client = clientProvider.client
-                ?: return@withContext Result.failure(
-                    IllegalStateException("Supabase is not configured (offline-only mode)"),
-                )
+            val permit = authority.permit.value?.takeIf { it.actor != null }
+                ?: return@withContext Result.failure(SharedWalletSessionRequiredException())
             try {
-                Result.success(block(client))
+                Result.success(transport.call(permit) { client -> block(client, permit) })
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Throwable) {
                 Result.failure(error)
             }
         }
-
-    private fun requireAuthenticatedUser(client: SupabaseClient): String =
-        client.auth.currentUserOrNull()?.id
-            ?: throw IllegalStateException("Please sign in with Google before using shared wallets")
 
     private fun RemoteSharedWalletInviteDto.toDomain(): SharedWalletInvite = SharedWalletInvite(
         code = code,

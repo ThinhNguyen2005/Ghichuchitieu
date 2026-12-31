@@ -33,6 +33,7 @@ internal class TransferFormController(
     private val onFeedback: (UiFeedback) -> Unit,
     private val savedStateHandle: SavedStateHandle? = null,
     private val ratesProvider: () -> Map<String, BigDecimal>? = { null },
+    private val ledgerOrigin: com.notepay.data.local.LedgerUiOrigin = com.notepay.data.local.LedgerUiOrigin(null),
 ) {
     private val _form = MutableStateFlow(restoreInitialState())
     val form: StateFlow<TransferFormState> = _form.asStateFlow()
@@ -183,7 +184,7 @@ internal class TransferFormController(
         updateFormState { it.copy(isSubmitting = true, submitError = null) }
         scope.launch {
             try {
-                val result = transferBetweenWalletsUseCase(
+                val result = ledgerOrigin.result { transferBetweenWalletsUseCase(
                     fromWalletId = transfer.from.wallet.id,
                     toWalletId = transfer.to.wallet.id,
                     amount = transfer.outgoingAmount,
@@ -195,7 +196,7 @@ internal class TransferFormController(
                     ),
                     incomingAmount = transfer.incomingAmount,
                     rates = ratesProvider(),
-                )
+                ).getOrThrow() }
                 if (result.isSuccess) {
                     updateFormState { TransferFormState() }
                     onFeedback(
@@ -220,6 +221,8 @@ internal class TransferFormController(
     }
 
     private fun mapSubmitError(error: Throwable?): TransferError = when (error) {
+        is com.notepay.domain.model.StaleLedgerDraftException -> TransferError.Failed
+        is com.notepay.domain.model.SharedTransferUnsupportedException -> TransferError.SharedTransferUnsupported
         is SharedWalletPermissionDeniedException -> TransferError.PermissionDenied
         else -> TransferError.Failed
     }

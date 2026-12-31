@@ -3,6 +3,8 @@ package com.notepay.feature.transaction.form
 import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.SavedStateHandle
+import com.notepay.data.local.LedgerAuthority
+import com.notepay.data.local.LedgerUiOrigin
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.notepay.R
@@ -61,6 +63,7 @@ class TransactionFormViewModel @Inject constructor(
     private val imageScanner: LocalTransactionImageScanner,
     @param:ApplicationContext private val context: Context,
     @param:IoDispatcher private val ioDispatcher: CoroutineDispatcher,
+    private val ledgerAuthority: LedgerAuthority? = null,
 ) : ViewModel() {
 
     // ID từ SavedStateHandle: null → Add mode, non-null → Edit mode
@@ -82,7 +85,9 @@ class TransactionFormViewModel @Inject constructor(
     private val _savedTransaction = MutableStateFlow<TransactionFormSaveResult?>(null)
     val savedTransaction = _savedTransaction.asStateFlow()
 
+    private val ledgerOrigin=LedgerUiOrigin(ledgerAuthority,savedStateHandle)
     private val persistenceDelegate = TransactionFormPersistenceDelegate(
+        ledgerOrigin = ledgerOrigin,
         scope = viewModelScope,
         ioDispatcher = ioDispatcher,
         context = context,
@@ -451,7 +456,7 @@ class TransactionFormViewModel @Inject constructor(
             )
             pendingCreatedCategoryId = newCategory.id
             try {
-                categoryRepository.addCustomCategory(newCategory)
+                ledgerOrigin.run { categoryRepository.addCustomCategory(newCategory) }
                 var applied = false
                 _state.update { current ->
                     val canApply = isEditMode || (

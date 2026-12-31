@@ -3,6 +3,8 @@ package com.notepay.feature.debt.management
 import com.notepay.domain.model.ReconciledTransactionException
 import android.content.Context
 import androidx.lifecycle.ViewModel
+import com.notepay.data.local.LedgerAuthority
+import com.notepay.data.local.LedgerUiOrigin
 import androidx.lifecycle.viewModelScope
 import com.notepay.R
 import com.notepay.core.designsystem.feedback.FeedbackDuration
@@ -50,8 +52,10 @@ class DebtViewModel @Inject constructor(
     private val debtRepository: DebtRepository,
     private val walletRepository: WalletRepository,
     @param:ApplicationContext private val context: Context,
+    private val ledgerAuthority: LedgerAuthority? = null,
 ) : ViewModel() {
 
+    private val ledgerOrigin=LedgerUiOrigin(ledgerAuthority)
     private val _selectedTab = MutableStateFlow<DebtType?>(null)
     private val _onlyUnsettled = MutableStateFlow(true)
     private val _searchQuery = MutableStateFlow("")
@@ -151,7 +155,7 @@ class DebtViewModel @Inject constructor(
                     context.debtCreationTransactionNote(type, trimmedName, trimmedNote)
                 } else ""
 
-                val result = createDebtUseCase(debt, syncWithWallet, transactionNote)
+                val result = ledgerOrigin.result { createDebtUseCase(debt, syncWithWallet, transactionNote).getOrThrow() }
                 _isSubmitting.value = false
                 result.onSuccess { debtId ->
                     _events.emit(DebtUiEvent.DebtCreated(debtId))
@@ -206,7 +210,7 @@ class DebtViewModel @Inject constructor(
                     context.debtPaymentTransactionNote(debt.type, debt.personName, trimmedNote)
                 } else ""
 
-                val result = recordDebtPaymentUseCase(debt, payment, syncWithWallet, transactionNote)
+                val result = ledgerOrigin.result { recordDebtPaymentUseCase(debt, payment, syncWithWallet, transactionNote).getOrThrow() }
                 _isSubmitting.value = false
                 result.onSuccess {
                     _feedback.emit(
@@ -245,7 +249,7 @@ class DebtViewModel @Inject constructor(
         viewModelScope.launch {
             val newSettled = !currentSettled
             try {
-                debtRepository.markSettled(debtId, newSettled)
+                ledgerOrigin.run { debtRepository.markSettled(debtId, newSettled) }
                 _isSubmitting.value = false
                 _feedback.emit(
                     UiFeedback(
@@ -285,7 +289,7 @@ class DebtViewModel @Inject constructor(
         if (!_isSubmitting.compareAndSet(false, true)) return
         viewModelScope.launch {
             try {
-                debtRepository.markSettled(debtId, previousSettled)
+                ledgerOrigin.run { debtRepository.markSettled(debtId, previousSettled) }
                 _isSubmitting.value = false
             } catch (e: CancellationException) {
                 throw e
@@ -310,7 +314,7 @@ class DebtViewModel @Inject constructor(
         if (!_isSubmitting.compareAndSet(false, true)) return
         viewModelScope.launch {
             try {
-                val result = deleteDebtUseCase(debtId)
+                val result = ledgerOrigin.result { deleteDebtUseCase(debtId).getOrThrow() }
                 _isSubmitting.value = false
                 result.onSuccess {
                     _feedback.emit(

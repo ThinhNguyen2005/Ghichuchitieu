@@ -33,7 +33,7 @@ import kotlin.test.assertFailsWith
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], manifest = Config.NONE)
-class SharedWalletSyncCoordinatorTest {
+class LegacyV14SharedWalletCoordinatorTest {
 
     private lateinit var database: NotePayDatabase
     private val json = Json {
@@ -58,7 +58,7 @@ class SharedWalletSyncCoordinatorTest {
         database.close()
     }
 
-    private fun newCoordinator(): SharedWalletSyncCoordinator {
+    private fun newCoordinator(): LegacyV14SharedWalletCoordinator {
         val outboxProcessor = SyncOutboxProcessor(
             outboxDao = database.syncOutboxDao(),
             transactionDao = database.transactionDao(),
@@ -69,7 +69,7 @@ class SharedWalletSyncCoordinatorTest {
         )
         val authRepo = object : AuthRepository {
             override fun observeAuthState(): Flow<AuthUser?> = flowOf(currentUser)
-            override val currentUser: AuthUser? get() = this@SharedWalletSyncCoordinatorTest.currentUser
+            override val currentUser: AuthUser? get() = this@LegacyV14SharedWalletCoordinatorTest.currentUser
             override suspend fun signInWithGoogle(idToken: String, rawNonce: String?): Result<AuthUser> =
                 Result.failure(UnsupportedOperationException())
             override suspend fun signOut(): Result<Unit> = Result.success(Unit)
@@ -78,7 +78,7 @@ class SharedWalletSyncCoordinatorTest {
             override val isConfigured: Boolean = false
             override val client: SupabaseClient? = null
         }
-        return SharedWalletSyncCoordinator(
+        return LegacyV14SharedWalletCoordinator(
             context = RuntimeEnvironment.getApplication(),
             outboxProcessor = outboxProcessor,
             transactionDao = database.transactionDao(),

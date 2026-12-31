@@ -2,6 +2,8 @@ package com.notepay.feature.assets.main.sheet
 
 import android.content.Context
 import androidx.lifecycle.SavedStateHandle
+import com.notepay.data.local.LedgerAuthority
+import com.notepay.data.local.LedgerUiOrigin
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.notepay.R
@@ -48,8 +50,10 @@ class AddWalletViewModel @Inject constructor(
     savedStateHandle: SavedStateHandle,
     vietQrBankRepository: VietQrBankRepository,
     @param:ApplicationContext private val context: Context,
+    private val ledgerAuthority: LedgerAuthority? = null,
 ) : ViewModel() {
 
+    private val ledgerOrigin=LedgerUiOrigin(ledgerAuthority,savedStateHandle)
     private val walletId: Long? = savedStateHandle.get<Long>("id")
     private val draftStore = AddWalletDraftStore(savedStateHandle, isEditMode = walletId != null && walletId > 0L)
     private var loadedWallet: Wallet? = null
@@ -318,7 +322,7 @@ class AddWalletViewModel @Inject constructor(
         val id = walletId ?: return
         viewModelScope.launch {
             try {
-                walletRepository.setArchived(id, isArchived = true)
+                ledgerOrigin.run { walletRepository.setArchived(id, isArchived = true) }
                 _feedback.emit(
                     UiFeedback(
                         context.getString(R.string.wallet_archived_success),
@@ -342,7 +346,7 @@ class AddWalletViewModel @Inject constructor(
         val id = walletId ?: return
         viewModelScope.launch {
             try {
-                walletRepository.setArchived(id, isArchived = false)
+                ledgerOrigin.run { walletRepository.setArchived(id, isArchived = false) }
                 _feedback.emit(
                     UiFeedback(
                         context.getString(R.string.wallet_unarchived_success),
@@ -366,7 +370,7 @@ class AddWalletViewModel @Inject constructor(
         val id = walletId ?: return
         viewModelScope.launch {
             try {
-                walletRepository.delete(id)
+                ledgerOrigin.run { walletRepository.delete(id) }
                 _feedback.emit(
                     UiFeedback(
                         context.getString(R.string.wallet_deleted_success),
@@ -470,7 +474,7 @@ class AddWalletViewModel @Inject constructor(
                     includeInTotalBalance = current.includeInTotalBalance,
                 )
 
-                walletRepository.upsert(wallet)
+                ledgerOrigin.run { walletRepository.upsert(wallet) }
                 draftStore.sync(null)
                 _state.update { it.copy(isSaving = false) }
                 _feedback.emit(

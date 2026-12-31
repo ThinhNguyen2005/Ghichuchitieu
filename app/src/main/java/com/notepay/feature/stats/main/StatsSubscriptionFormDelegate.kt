@@ -27,6 +27,7 @@ internal class StatsSubscriptionFormDelegate(
     private val subscriptionRepo: SubscriptionRepository,
     private val emitFeedback: suspend (UiFeedback) -> Unit,
     private val savedStateHandle: SavedStateHandle,
+    private val ledgerOrigin: com.notepay.data.local.LedgerUiOrigin = com.notepay.data.local.LedgerUiOrigin(null),
 ) {
     private val _addSubForm = MutableStateFlow(restoreForm())
     val addSubForm: StateFlow<StatsAddSubscriptionFormState> = _addSubForm.asStateFlow()
@@ -120,7 +121,7 @@ internal class StatsSubscriptionFormDelegate(
     private fun persist(subscription: Subscription) {
         scope.launch {
             try {
-                subscriptionRepo.upsert(subscription)
+                ledgerOrigin.run { subscriptionRepo.upsert(subscription) }
                 emitFeedback(
                     UiFeedback(
                         message = context.getString(R.string.feedback_subscription_saved),

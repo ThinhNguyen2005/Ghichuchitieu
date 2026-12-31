@@ -4,6 +4,7 @@ import androidx.compose.runtime.Immutable
 import com.notepay.domain.analytics.SmartTipItem
 import com.notepay.domain.money.Money
 import com.notepay.domain.model.Transaction
+import com.notepay.data.local.LedgerAuthority
 import com.notepay.domain.model.Wallet
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
@@ -68,6 +69,7 @@ data class HomeUiState(
     val backgroundBlurEnabled: Boolean = false,
     val isBalanceHidden: Boolean = false,
     val currentUserId: String? = null,
+    val ledgerPermit: LedgerAuthority.Permit? = null,
 ) {
     val activeSmartTip: SmartTipItem?
         get() = smartTips.getOrNull(activeSmartTipIndex)

@@ -2,6 +2,8 @@ package com.notepay.feature.subscription.main
 
 import android.content.Context
 import androidx.lifecycle.SavedStateHandle
+import com.notepay.data.local.LedgerAuthority
+import com.notepay.data.local.LedgerUiOrigin
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.notepay.R
@@ -80,6 +82,7 @@ class SubscriptionViewModel internal constructor(
     private val walletRepository: WalletRepository? = null,
     private val clock: Clock = Clock.System,
     private val timeZone: TimeZone = TimeZone.currentSystemDefault(),
+    private val ledgerAuthority: LedgerAuthority? = null,
 ) : ViewModel() {
 
     @Inject
@@ -90,6 +93,7 @@ class SubscriptionViewModel internal constructor(
         savedStateHandle: SavedStateHandle,
         addTransactionUseCase: AddTransactionUseCase,
         walletRepository: WalletRepository,
+        ledgerAuthority: LedgerAuthority,
     ) : this(
         subscriptionRepository,
         transactionRepository,
@@ -99,8 +103,10 @@ class SubscriptionViewModel internal constructor(
         walletRepository,
         Clock.System,
         TimeZone.currentSystemDefault(),
+        ledgerAuthority,
     )
 
+    private val ledgerOrigin=LedgerUiOrigin(ledgerAuthority,savedStateHandle)
     private val _feedback = MutableSharedFlow<UiFeedback>(extraBufferCapacity = 1)
     val feedback = _feedback.asSharedFlow()
 
@@ -281,7 +287,7 @@ class SubscriptionViewModel internal constructor(
     private fun persistSubscription(subscription: Subscription) {
         viewModelScope.launch {
             try {
-                subscriptionRepository.upsert(subscription)
+                ledgerOrigin.run { subscriptionRepository.upsert(subscription) }
                 _feedback.emit(
                     UiFeedback(
                         message = context.getString(R.string.feedback_subscription_saved),
@@ -307,15 +313,42 @@ class SubscriptionViewModel internal constructor(
     fun renewSubscription(subscription: Subscription, recordExpense: Boolean = false) {
         viewModelScope.launch {
             try {
-                if (recordExpense) {
-                    recordRenewalExpenseIfPossible(subscription)
+                ledgerOrigin.run {
+                    val nextDue = subscription.nextDueDate.plus(
+                        subscription.repeatMonths, DateTimeUnit.MONTH, timeZone,
+                    )
+                    val authority = ledgerAuthority
+                    if (authority == null) {
+                        // Isolated UI fixtures; production always injects authority.
+                        if (recordExpense) recordRenewalExpenseIfPossible(subscription)
+                        subscriptionRepository.updateNextDueDate(subscription.id, nextDue)
+                    } else {
+                        val expense = if (recordExpense) renewalExpense(subscription, localOnly = true) else null
+                        val origin = ledgerOrigin.snapshot() ?: throw com.notepay.domain.model.StaleLedgerDraftException()
+                        authority.transact(origin) {
+                            val persisted = checkNotNull(subscriptionRepository.getById(subscription.id))
+                            check(persisted == subscription) { "Subscription changed; reopen renewal" }
+                            if (expense != null) {
+                                val wallet = checkNotNull(walletRepository?.getById(expense.walletId))
+                                check(!wallet.isShared && !wallet.isArchived && wallet.remoteId == null) {
+                                    "Local wallet required for renewal"
+                                }
+                                checkNotNull(addTransactionUseCase).invokeInTransaction(expense)
+                            }
+                            subscriptionRepository.updateNextDueDate(subscription.id, nextDue)
+                        }
+                        if (expense != null && ledgerOrigin.isCurrent()) {
+                            try {
+                                checkNotNull(addTransactionUseCase).afterTransactionCommitted(expense)
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (_: Exception) {
+                                // The ledger renewal committed; notification failure must not request another payment.
+                            }
+                        }
+                    }
                 }
-                val nextDue = subscription.nextDueDate.plus(
-                    subscription.repeatMonths,
-                    DateTimeUnit.MONTH,
-                    timeZone,
-                )
-                subscriptionRepository.updateNextDueDate(subscription.id, nextDue)
+                if (!ledgerOrigin.isCurrent()) return@launch
                 _feedback.emit(
                     UiFeedback(
                         message = context.getString(R.string.feedback_subscription_renewed),
@@ -340,29 +373,33 @@ class SubscriptionViewModel internal constructor(
 
     private suspend fun recordRenewalExpenseIfPossible(subscription: Subscription) {
         val addTransaction = addTransactionUseCase ?: return
-        val wallets = walletRepository ?: return
-        val activeWallet = wallets.observeActive().firstOrNull()
-            ?: wallets.observeAll().firstOrNull()?.firstOrNull()
-            ?: return
+        addTransaction(renewalExpense(subscription, localOnly = false)).getOrThrow()
+    }
+
+    private suspend fun renewalExpense(subscription: Subscription, localOnly: Boolean): Transaction {
+        val wallets = checkNotNull(walletRepository)
+        val active = wallets.observeActive().firstOrNull()
+        val activeWallet = if (!localOnly) active ?: wallets.observeAll().firstOrNull()?.firstOrNull()
+        else active?.takeIf { !it.isShared && !it.isArchived && it.remoteId == null }
+            ?: wallets.observeAll().firstOrNull()?.firstOrNull { !it.isShared && !it.isArchived && it.remoteId == null }
         val category = Category.getAll().firstOrNull { it.id == subscription.category }
             ?: Category.DEFAULT_EXPENSE
-        val expenseTx = Transaction(
+        return Transaction(
             id = 0L,
             amount = subscription.amount,
             type = TransactionType.EXPENSE,
             category = category,
             note = subscription.name.take(Transaction.MAX_NOTE_LENGTH),
             occurredAt = clock.now(),
-            walletId = activeWallet.id,
+            walletId = checkNotNull(activeWallet) { "Local wallet unavailable" }.id,
         )
-        addTransaction(expenseTx).getOrThrow()
     }
 
     fun deleteSubscription(id: Long) {
         val deletedSub = state.value.allSubscriptions.firstOrNull { it.id == id }
         viewModelScope.launch {
             try {
-                subscriptionRepository.delete(id)
+                ledgerOrigin.run { subscriptionRepository.delete(id) }
                 val canUndo = deletedSub != null
                 _feedback.emit(
                     UiFeedback(
@@ -392,7 +429,7 @@ class SubscriptionViewModel internal constructor(
     private fun restoreSubscription(subscription: Subscription) {
         viewModelScope.launch {
             try {
-                subscriptionRepository.upsert(subscription.copy(id = 0L))
+                ledgerOrigin.run { subscriptionRepository.upsert(subscription.copy(id = 0L)) }
                 _feedback.emit(
                     UiFeedback(
                         message = context.getString(R.string.feedback_subscription_restored),

@@ -2,6 +2,8 @@ package com.notepay.feature.assets.main
 
 import android.content.Context
 import androidx.lifecycle.SavedStateHandle
+import com.notepay.data.local.LedgerAuthority
+import com.notepay.data.local.LedgerUiOrigin
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.notepay.R
@@ -49,6 +51,7 @@ class AssetsViewModel internal constructor(
     private val currencyRateRepository: CurrencyRateRepository,
     savedStateHandle: SavedStateHandle = SavedStateHandle(),
     private val onDefaultWalletChanged: (Context) -> Unit = WidgetUpdateHelper::notifyDefaultWalletChanged,
+    private val ledgerAuthority: LedgerAuthority? = null,
 ) : ViewModel() {
 
     @Inject
@@ -61,6 +64,7 @@ class AssetsViewModel internal constructor(
         currencyRateRepository: CurrencyRateRepository,
         sharedWalletRepository: SharedWalletRepository,
         savedStateHandle: SavedStateHandle,
+        ledgerAuthority: LedgerAuthority,
     ) : this(
         sharedWalletRepository,
         context,
@@ -70,6 +74,7 @@ class AssetsViewModel internal constructor(
         transferBetweenWalletsUseCase,
         currencyRateRepository,
         savedStateHandle,
+        ledgerAuthority = ledgerAuthority,
     )
 
     private val retryVersion = MutableStateFlow(0)
@@ -82,7 +87,9 @@ class AssetsViewModel internal constructor(
     private val _feedback = MutableSharedFlow<UiFeedback>(extraBufferCapacity = 1)
     val feedback = _feedback.asSharedFlow()
 
+    private val ledgerOrigin=LedgerUiOrigin(ledgerAuthority,savedStateHandle)
     private val transferController = TransferFormController(
+        ledgerOrigin = ledgerOrigin,
         scope = viewModelScope,
         context = context,
         transferBetweenWalletsUseCase = transferBetweenWalletsUseCase,
@@ -177,7 +184,8 @@ class AssetsViewModel internal constructor(
         _isSyncingOutbox.value = true
         viewModelScope.launch {
             try {
-                _feedback.emit(repo.syncAllSharedWallets().toSharedWalletSyncFeedback(context))
+                val result = ledgerOrigin.result { repo.syncAllSharedWallets() }
+                if (ledgerOrigin.isCurrent()) result.getOrNull()?.let { _feedback.emit(it.toSharedWalletSyncFeedback(context)) }
             } finally {
                 _isSyncingOutbox.value = false
             }
@@ -195,17 +203,19 @@ class AssetsViewModel internal constructor(
         _isSharedActionSubmitting.value = true
         viewModelScope.launch {
             try {
-                val result = repo.createSharedWallet(name, currencyCode, monthlyBudgetMinor)
+                val result = ledgerOrigin.result { repo.createSharedWallet(name, currencyCode, monthlyBudgetMinor).getOrThrow() }
                 result.fold(
                     onSuccess = { wallet ->
-                        suspendRunCatching { repo.startRealtimeSync() }
+                        if (!ledgerOrigin.isCurrent()) return@launch
+                        ledgerOrigin.result { repo.startRealtimeSync() }
+                        if (!ledgerOrigin.isCurrent()) return@launch
                         _feedback.emit(
                             UiFeedback(
                                 message = context.getString(R.string.shared_wallet_create_success, wallet.name),
                                 type = FeedbackType.Success,
                             ),
                         )
-                        onCreated(wallet.id)
+                        if (ledgerOrigin.isCurrent()) onCreated(wallet.id)
                     },
                     onFailure = { err ->
                         _feedback.emit(
@@ -232,17 +242,19 @@ class AssetsViewModel internal constructor(
         _isSharedActionSubmitting.value = true
         viewModelScope.launch {
             try {
-                val result = repo.joinWalletByCode(inviteCode, displayName)
+                val result = ledgerOrigin.result { repo.joinWalletByCode(inviteCode, displayName).getOrThrow() }
                 result.fold(
                     onSuccess = { wallet ->
-                        suspendRunCatching { repo.startRealtimeSync() }
+                        if (!ledgerOrigin.isCurrent()) return@launch
+                        ledgerOrigin.result { repo.startRealtimeSync() }
+                        if (!ledgerOrigin.isCurrent()) return@launch
                         _feedback.emit(
                             UiFeedback(
                                 message = context.getString(R.string.shared_wallet_join_success, wallet.name),
                                 type = FeedbackType.Success,
                             ),
                         )
-                        onJoined(wallet.id)
+                        if (ledgerOrigin.isCurrent()) onJoined(wallet.id)
                     },
                     onFailure = { err ->
                         _feedback.emit(
@@ -281,7 +293,7 @@ class AssetsViewModel internal constructor(
                 val diff = newBalanceCents - currentBalanceCents
                 val newInitial = targetWallet.initialBalance.amountInCents + diff
                 val updatedWallet = targetWallet.copy(initialBalance = Money(newInitial))
-                walletRepository.upsert(updatedWallet)
+                ledgerOrigin.run { walletRepository.upsert(updatedWallet) }
                 _adjustBalanceWallet.value = null
                 _feedback.emit(
                     UiFeedback(
@@ -307,7 +319,7 @@ class AssetsViewModel internal constructor(
     fun setActiveWallet(walletId: Long) {
         viewModelScope.launch {
             try {
-                walletRepository.setActive(walletId)
+                ledgerOrigin.run { walletRepository.setActive(walletId) }
                 try {
                     onDefaultWalletChanged(context)
                 } catch (cancelled: CancellationException) {

@@ -6,6 +6,7 @@ import com.notepay.domain.model.CurrencyConverter
 import com.notepay.domain.model.Transaction
 import com.notepay.domain.model.TransactionType
 import com.notepay.domain.model.Wallet
+import com.notepay.domain.model.SharedTransferUnsupportedException
 import com.notepay.domain.money.Money
 import com.notepay.domain.repository.TransactionRepository
 import com.notepay.domain.repository.WalletRepository
@@ -68,6 +69,10 @@ class TransferBetweenWalletsUseCase internal constructor(
                 requireNotNull(repo.getById(toWalletId)) { "Target wallet $toWalletId not found" }
             }
 
+            requireTransferPermissions(fromWallet, toWallet)
+            if (fromWallet?.isShared == true || toWallet?.isShared == true ||
+                fromWallet?.remoteId != null || toWallet?.remoteId != null
+            ) throw SharedTransferUnsupportedException()
             requireTransferPermissions(fromWallet, toWallet)
 
             val resolvedIncomingAmount = resolveIncomingAmount(

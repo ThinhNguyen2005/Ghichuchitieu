@@ -26,6 +26,7 @@ import androidx.room.PrimaryKey
         Index("wallet_id"),
         Index("is_settled"),
         Index("due_date"),
+        Index("scope_key"),
     ]
 )
 data class DebtEntity(
@@ -39,4 +40,5 @@ data class DebtEntity(
     @ColumnInfo(name = "due_date") val dueDate: Long? = null,
     @ColumnInfo(name = "note") val note: String = "",
     @ColumnInfo(name = "is_settled") val isSettled: Boolean = false,
+    @ColumnInfo(name = "scope_key", defaultValue = "QUARANTINE") val scopeKey: String = "QUARANTINE",
 )

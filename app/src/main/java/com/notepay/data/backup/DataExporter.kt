@@ -2,6 +2,7 @@ package com.notepay.data.backup
 
 import android.content.Context
 import android.net.Uri
+import androidx.room.withTransaction
 import com.notepay.R
 import com.notepay.data.local.NotePayDatabase
 import com.notepay.data.local.entity.BillSplitEntity
@@ -29,36 +30,56 @@ class DataExporter @Inject constructor(
     private val categoryRepository: CategoryRepositoryImpl,
     private val preferencesStore: BackupPreferencesStore,
     @param:ApplicationContext private val context: Context,
+    private val admission: RestoreAdmission,
 ) {
-    suspend fun exportToJson(): String {
-        val wallets = database.walletDao().getAll()
-        val transactions = database.transactionDao().getAll()
-        val billSplits = database.billSplitDao().getAll()
-        val subscriptions = database.subscriptionDao().getAll()
-        val debts = database.debtDao().getAllDebts()
-        val debtPayments = database.debtDao().getAllPayments()
+    suspend fun exportToJson(): String = admission.localPortableRead {
+        database.withTransaction { assertPortableSource() }
+        // SharedPreferences/DataStore are separate stores and cannot participate
+        // in the Room transaction. Gather them outside its lock.
         val categories = categoryRepository.getCategories().filter { it.isCustom }
         val preferences = preferencesStore.exportPreferences()
 
-        val dateFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
-            timeZone = TimeZone.getTimeZone("UTC")
-        }
-        val backup = BackupPackage(
-            exportedAt = dateFormat.format(Date()),
-            data = BackupData(
-                wallets = wallets,
-                transactions = transactions,
-                billSplits = billSplits,
-                subscriptions = subscriptions,
-                debts = debts,
-                debtPayments = debtPayments,
+        // All six relational tables must describe the same committed snapshot.
+        // Serialize after the transaction so JSON formatting does not hold the lock.
+        val data = database.withTransaction {
+            assertPortableSource()
+            BackupData(
+                wallets = database.walletDao().getAll(),
+                transactions = database.transactionDao().getAll(),
+                billSplits = database.billSplitDao().getAll(),
+                subscriptions = database.subscriptionDao().getAll(),
+                debts = database.debtDao().getAllDebts(),
+                debtPayments = database.debtDao().getAllPayments(),
                 customCategories = categories.map {
                     CustomCategoryDto(it.id, it.displayName, it.colorArgb, it.iconId, it.isIncome)
                 },
                 preferences = preferences,
-            ),
-        )
-        return backupToJson(backup)
+            )
+        }
+        val exportedTxIds = data.transactions.map { it.id }.toSet()
+        // Portable exports exclude soft-deleted transactions. Required finance
+        // relationships must never silently point outside the exported snapshot.
+        check(data.billSplits.all { it.transactionId in exportedTxIds &&
+            (it.reconciliationTxId == null || it.reconciliationTxId in exportedTxIds) } &&
+            data.debtPayments.all { it.transactionId == null || it.transactionId in exportedTxIds }
+        ) { context.getString(R.string.backup_snapshot_link_missing) }
+
+        val dateFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }
+        // Ensure a backup produced here can fit the same bounded restore journal.
+        RestoreSettingsJournal.encode(categories, preferencesStore.serializePreferences(preferences))
+        backupToJson(BackupPackage(exportedAt = dateFormat.format(Date()), data = data))
+    }
+
+    private suspend fun assertPortableSource() {
+        val control = database.ledgerControlDao()
+        val state = control.read() ?: throw RestoreBlockedException(RestoreBlockReason.STORAGE_UNAVAILABLE)
+        if (state.epoch.isBlank()) throw RestoreBlockedException(RestoreBlockReason.STORAGE_UNAVAILABLE)
+        if (state.phase != RestorePhase.IDLE.name || state.restoreId != null || state.settingsPayload != null) {
+            throw RestoreBlockedException(RestoreBlockReason.RESTORE_PENDING)
+        }
+        if (control.hasUnsafePortableData()) throw RestoreBlockedException(RestoreBlockReason.UNSAFE_LOCAL_SCOPE)
     }
 
     suspend fun readFromFile(uri: Uri): String {
@@ -68,22 +89,23 @@ class DataExporter @Inject constructor(
     }
 
     private fun backupToJson(backup: BackupPackage): String {
-        val exportedTxIds = backup.data.transactions.map { it.id }.toSet()
         val data = JSONObject().apply {
             put("wallets", serializeWallets(backup.data.wallets))
             put("transactions", serializeTransactions(backup.data.transactions))
-            put("billSplits", serializeBillSplits(backup.data.billSplits, exportedTxIds))
+            put("billSplits", serializeBillSplits(backup.data.billSplits))
             put("subscriptions", serializeSubscriptions(backup.data.subscriptions))
             put("debts", serializeDebts(backup.data.debts))
             put("debtPayments", serializeDebtPayments(backup.data.debtPayments))
             put("customCategories", serializeCategories(backup.data.customCategories))
             put("preferences", preferencesStore.serializePreferences(backup.data.preferences))
         }
+        BackupPortableValidator(context).validate(data)
         return JSONObject().apply {
             put("version", backup.version)
+            put("scopePolicy", BACKUP_LOCAL_SCOPE_POLICY)
             put("exportedAt", backup.exportedAt)
             put("data", data)
-        }.toString(2)
+        }.toString(2).also { require(it.toByteArray(Charsets.UTF_8).size <= BackupFileBytes.MAX_BYTES) }
     }
 
     private fun serializeWallets(wallets: List<WalletEntity>): JSONArray = JSONArray().apply {
@@ -134,10 +156,8 @@ class DataExporter @Inject constructor(
 
     private fun serializeBillSplits(
         billSplits: List<BillSplitEntity>,
-        exportedTxIds: Set<Long>,
     ): JSONArray = JSONArray().apply {
         billSplits.forEach { b ->
-            val safeReconciliationTxId = b.reconciliationTxId?.takeIf { it in exportedTxIds }
             put(JSONObject().apply {
                 put("id", b.id)
                 put("transactionId", b.transactionId)
@@ -147,7 +167,7 @@ class DataExporter @Inject constructor(
                 put("memoCode", b.memoCode)
                 put("paidAt", b.paidAt ?: JSONObject.NULL)
                 put("createdAt", b.createdAt)
-                put("reconciliationTxId", safeReconciliationTxId ?: JSONObject.NULL)
+                put("reconciliationTxId", b.reconciliationTxId ?: JSONObject.NULL)
             })
         }
     }

@@ -3,6 +3,13 @@ package com.notepay.service
 import androidx.room.Room
 import com.google.common.truth.Truth.assertThat
 import com.notepay.data.local.NotePayDatabase
+import com.notepay.data.local.LedgerAuthority
+import com.notepay.data.local.ScopedBillSplitAccess
+import com.notepay.data.local.ScopedTransactionAccess
+import com.notepay.data.local.ScopedWalletAccess
+import com.notepay.data.sync.OwnedOutboxQueue
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
 import com.notepay.data.local.entity.BillSplitEntity
 import com.notepay.data.local.entity.TransactionEntity
 import com.notepay.data.local.entity.WalletEntity
@@ -53,15 +60,19 @@ class AutoCaptureIntegrityRoomTest {
         val context = RuntimeEnvironment.getApplication()
         database = Room.inMemoryDatabaseBuilder(context, NotePayDatabase::class.java)
             .allowMainThreadQueries()
+            .addCallback(NotePayDatabase.LEDGER_CONTROL_CREATE_CALLBACK)
             .build()
+        val authority=LedgerAuthority(database,Dispatchers.IO)
+        runBlocking { authority.open(authority.beginBoundary()) }
         billSplitRepository = BillSplitRepositoryImpl(
-            dao = database.billSplitDao(),
+            dao = ScopedBillSplitAccess(database,authority),
             mapper = BillSplitMapper(),
             database = database,
             dispatcher = Dispatchers.IO,
+            authority = authority,
         )
         transactionRepository = TransactionRepositoryImpl(
-            dao = database.transactionDao(),
+            dao = ScopedTransactionAccess(database,authority,OwnedOutboxQueue(database,authority,Json)),
             mapper = TransactionMapper(),
             database = database,
             categoryRepository = CategoryRepositoryImpl(context),
@@ -69,9 +80,7 @@ class AutoCaptureIntegrityRoomTest {
             dispatcher = Dispatchers.IO,
         )
         walletRepository = WalletRepositoryImpl(
-            dao = database.walletDao(),
-            transactionDao = database.transactionDao(),
-            database = database,
+            access = ScopedWalletAccess(database,authority),
             mapper = WalletMapper(),
             dispatcher = Dispatchers.IO,
         )
@@ -331,6 +340,7 @@ class AutoCaptureIntegrityRoomTest {
                 colorKey = "primary",
                 createdAt = 1_000L,
                 isShared = isShared,
+                scopeKey = if (isShared) "QUARANTINE" else "LOCAL",
                 remoteId = remoteId,
                 sharedRole = sharedRole,
             ),
@@ -340,6 +350,7 @@ class AutoCaptureIntegrityRoomTest {
     private suspend fun seedExpenseTransaction(walletId: Long, amountCents: Long): Long =
         database.transactionDao().upsert(
             TransactionEntity(
+                scopeKey = "LOCAL",
                 amountCents = amountCents,
                 type = TransactionType.EXPENSE.name,
                 category = Category.FOOD.name,
@@ -360,6 +371,7 @@ class AutoCaptureIntegrityRoomTest {
     ) {
         database.billSplitDao().upsert(
             BillSplitEntity(
+                scopeKey = "LOCAL",
                 id = id,
                 transactionId = transactionId,
                 debtorName = "Ban A",

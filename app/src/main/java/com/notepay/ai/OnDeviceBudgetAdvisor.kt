@@ -24,13 +24,13 @@ class OnDeviceBudgetAdvisor @Inject constructor(
     private val cloudAdvisor: CloudGeminiAdvisor,
     @param:ApplicationContext private val context: Context,
 ) {
-    suspend fun availability(): AdvisorAvailability = when {
+    suspend fun availability(allowCloud: Boolean = true): AdvisorAvailability = when {
         geminiNano.isGeminiNanoAvailable() -> AdvisorAvailability.GEMINI_NANO
-        cloudAdvisor.isConfigured() -> AdvisorAvailability.CLOUD_GEMINI
+        allowCloud && cloudAdvisor.isConfigured() -> AdvisorAvailability.CLOUD_GEMINI
         else -> AdvisorAvailability.STATISTICAL_ONLY
     }
 
-    suspend fun generate(input: BudgetAdvisorInput): BudgetAdvisorResult {
+    suspend fun generate(input: BudgetAdvisorInput, allowCloud: Boolean = true): BudgetAdvisorResult {
         var geminiFallback: BudgetAdvisorResult? = null
 
         // 1. Tier 1: Gemini Nano On-Device
@@ -43,7 +43,7 @@ class OnDeviceBudgetAdvisor @Inject constructor(
         }
 
         // 2. Tier 2: Cloud Gemini (if API Key configured)
-        if (cloudAdvisor.isConfigured()) {
+        if (allowCloud && cloudAdvisor.isConfigured()) {
             try {
                 return cloudAdvisor.generate(input)
             } catch (cancelled: CancellationException) {

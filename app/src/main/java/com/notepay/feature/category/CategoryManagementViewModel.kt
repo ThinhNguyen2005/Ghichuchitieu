@@ -3,6 +3,8 @@ package com.notepay.feature.category
 import android.content.Context
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
+import com.notepay.data.local.LedgerAuthority
+import com.notepay.data.local.LedgerUiOrigin
 import androidx.lifecycle.viewModelScope
 import com.notepay.R
 import com.notepay.core.designsystem.feedback.FeedbackDuration
@@ -33,8 +35,10 @@ data class CategoryManagementUiState(
 class CategoryManagementViewModel @Inject constructor(
     private val categoryRepository: CategoryRepository,
     @param:ApplicationContext private val context: Context,
+    authority: LedgerAuthority? = null,
 ) : ViewModel() {
 
+    private val ledgerOrigin = LedgerUiOrigin(authority)
     private val _feedback = MutableSharedFlow<UiFeedback>(extraBufferCapacity = 1)
     val feedback = _feedback.asSharedFlow()
 
@@ -71,7 +75,7 @@ class CategoryManagementViewModel @Inject constructor(
         )
         viewModelScope.launch {
             try {
-                categoryRepository.addCustomCategory(newCategory)
+                ledgerOrigin.run { categoryRepository.addCustomCategory(newCategory) }
                 _feedback.emit(UiFeedback(context.getString(R.string.feedback_category_created), type = FeedbackType.Success))
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -104,7 +108,7 @@ class CategoryManagementViewModel @Inject constructor(
         )
         viewModelScope.launch {
             try {
-                categoryRepository.updateCustomCategory(updated)
+                ledgerOrigin.run { categoryRepository.updateCustomCategory(updated) }
                 _feedback.emit(UiFeedback(context.getString(R.string.feedback_category_updated), type = FeedbackType.Success))
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -127,7 +131,7 @@ class CategoryManagementViewModel @Inject constructor(
             .firstOrNull { it.id == categoryId }
         viewModelScope.launch {
             try {
-                categoryRepository.deleteCustomCategory(categoryId)
+                ledgerOrigin.run { categoryRepository.deleteCustomCategory(categoryId) }
                 val canUndo = deletedCategory != null
                 _feedback.emit(
                     UiFeedback(
@@ -157,7 +161,7 @@ class CategoryManagementViewModel @Inject constructor(
     private fun restoreCategory(category: Category) {
         viewModelScope.launch {
             try {
-                categoryRepository.addCustomCategory(category)
+                ledgerOrigin.run { categoryRepository.addCustomCategory(category) }
                 _feedback.emit(UiFeedback(context.getString(R.string.feedback_category_restored), type = FeedbackType.Success))
             } catch (cancelled: CancellationException) {
                 throw cancelled

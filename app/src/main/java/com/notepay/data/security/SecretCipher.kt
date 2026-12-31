@@ -16,11 +16,15 @@ interface SecretCipher {
     fun isEncrypted(storedValue: String): Boolean
 }
 
-internal class AesGcmSecretCipher(private val keyProvider: (create: Boolean) -> SecretKey) : SecretCipher {
+/** Strict binary envelope; unlike legacy text decrypt, never accepts plaintext. */
+interface BinarySecretCipher {
+    fun seal(plainBytes: ByteArray, associatedData: ByteArray): ByteArray
+    fun open(packet: ByteArray, associatedData: ByteArray): ByteArray?
+}
+
+internal class AesGcmSecretCipher(private val keyProvider: (create: Boolean) -> SecretKey) : SecretCipher, BinarySecretCipher {
     override fun encrypt(plainText: String): String {
-        val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, keyProvider(true))
-        val packet = cipher.iv + cipher.doFinal(plainText.toByteArray(Charsets.UTF_8))
+        val packet = seal(plainText.toByteArray(Charsets.UTF_8), ByteArray(0))
         return PREFIX + Base64.getUrlEncoder().withoutPadding().encodeToString(packet)
     }
 
@@ -29,16 +33,36 @@ internal class AesGcmSecretCipher(private val keyProvider: (create: Boolean) -> 
         if (!isEncrypted(storedValue)) return null
         return try {
             val packet = Base64.getUrlDecoder().decode(storedValue.removePrefix(PREFIX))
-            if (packet.size <= IV_SIZE) return null
-            val cipher = Cipher.getInstance(TRANSFORMATION)
-            cipher.init(Cipher.DECRYPT_MODE, keyProvider(false), GCMParameterSpec(TAG_BITS, packet.copyOfRange(0, IV_SIZE)))
-            String(cipher.doFinal(packet.copyOfRange(IV_SIZE, packet.size)), Charsets.UTF_8)
+            open(packet, ByteArray(0))?.let { String(it, Charsets.UTF_8) }
         } catch (_: Exception) {
             null
         }
     }
 
     override fun isEncrypted(storedValue: String): Boolean = storedValue.startsWith(PREFIX)
+
+    override fun seal(plainBytes: ByteArray, associatedData: ByteArray): ByteArray {
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, keyProvider(true))
+        check(cipher.iv.size == IV_SIZE)
+        if (associatedData.isNotEmpty()) cipher.updateAAD(associatedData)
+        return cipher.iv + cipher.doFinal(plainBytes)
+    }
+
+    override fun open(packet: ByteArray, associatedData: ByteArray): ByteArray? {
+        if (packet.size < IV_SIZE + TAG_BITS / Byte.SIZE_BITS) return null
+        return try {
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.DECRYPT_MODE, keyProvider(false), GCMParameterSpec(TAG_BITS, packet.copyOfRange(0, IV_SIZE)))
+            if (associatedData.isNotEmpty()) cipher.updateAAD(associatedData)
+            // Authentication is verified by doFinal before any plaintext is returned.
+            cipher.doFinal(packet, IV_SIZE, packet.size - IV_SIZE)
+        } catch (_: GeneralSecurityException) {
+            null
+        } catch (_: IllegalArgumentException) {
+            null
+        }
+    }
 
     private companion object {
         const val TRANSFORMATION = "AES/GCM/NoPadding"
@@ -50,7 +74,7 @@ internal class AesGcmSecretCipher(private val keyProvider: (create: Boolean) -> 
 }
 
 @Singleton
-class AndroidKeystoreSecretCipher @Inject constructor() : SecretCipher {
+class AndroidKeystoreSecretCipher @Inject constructor() : SecretCipher, BinarySecretCipher {
     private val cipher = AesGcmSecretCipher { create -> if (create) getOrCreateKey() else getExistingKey() }
 
     override fun encrypt(plainText: String): String = cipher.encrypt(plainText)
@@ -58,6 +82,10 @@ class AndroidKeystoreSecretCipher @Inject constructor() : SecretCipher {
     override fun decrypt(storedValue: String): String? = cipher.decrypt(storedValue)
 
     override fun isEncrypted(storedValue: String): Boolean = cipher.isEncrypted(storedValue)
+
+    override fun seal(plainBytes: ByteArray, associatedData: ByteArray): ByteArray = cipher.seal(plainBytes, associatedData)
+
+    override fun open(packet: ByteArray, associatedData: ByteArray): ByteArray? = cipher.open(packet, associatedData)
 
     private fun getExistingKey(): SecretKey = (keyStore().getKey(KEY_ALIAS, null) as? SecretKey)
         ?: throw GeneralSecurityException("Secret key unavailable")

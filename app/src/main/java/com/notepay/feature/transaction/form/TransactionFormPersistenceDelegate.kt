@@ -40,6 +40,7 @@ import kotlin.time.Instant
  */
 @Suppress("LongParameterList")
 internal class TransactionFormPersistenceDelegate(
+    private val ledgerOrigin: com.notepay.data.local.LedgerUiOrigin,
     private val scope: CoroutineScope,
     private val ioDispatcher: CoroutineDispatcher,
     private val context: Context,
@@ -147,7 +148,7 @@ internal class TransactionFormPersistenceDelegate(
                 occurredAt = current.occurredAt,
                 walletId = walletId,
             )
-            val result = addTransactionUseCase(transaction)
+            val result = ledgerOrigin.result { addTransactionUseCase(transaction).getOrThrow() }
             val savedId = result.getOrNull()
             val targetWallet = current.availableWallets.firstOrNull { it.id == walletId }
             if (savedId != null) {
@@ -160,8 +161,9 @@ internal class TransactionFormPersistenceDelegate(
                 )
             } else {
                 state.update { it.copy(isSaving = false) }
+                val stale = result.exceptionOrNull() is com.notepay.domain.model.StaleLedgerDraftException
                 val isPermissionError = result.exceptionOrNull() is SharedWalletPermissionDeniedException
-                val errMsgRes = if (isPermissionError) {
+                val errMsgRes = if (stale) R.string.feedback_ledger_stale_draft else if (isPermissionError) {
                     R.string.shared_wallet_viewer_cannot_write
                 } else {
                     R.string.feedback_transaction_save_failed
@@ -169,10 +171,10 @@ internal class TransactionFormPersistenceDelegate(
                 emitFeedback(
                     UiFeedback(
                         message = context.getString(errMsgRes),
-                        actionLabel = if (!isPermissionError) context.getString(R.string.action_retry) else null,
+                        actionLabel = if (!isPermissionError && !stale) context.getString(R.string.action_retry) else null,
                         type = FeedbackType.Error,
                         duration = if (!isPermissionError) FeedbackDuration.Long else FeedbackDuration.Short,
-                        onAction = if (!isPermissionError) onRetrySave else null,
+                        onAction = if (!isPermissionError && !stale) onRetrySave else null,
                     ),
                 )
             }
@@ -207,7 +209,9 @@ internal class TransactionFormPersistenceDelegate(
                 )
                 val targetWallet = current.availableWallets.firstOrNull { it.id == tx.walletId }
                 val isShared = targetWallet?.isShared == true
-                if (isShared) addTransactionUseCase(updated).getOrThrow() else transactionRepository.upsert(updated)
+                ledgerOrigin.run {
+                    if (isShared) addTransactionUseCase(updated).getOrThrow() else transactionRepository.upsert(updated)
+                }
                 publishSaved(
                     transactionId = tx.id,
                     transaction = updated,
@@ -218,6 +222,9 @@ internal class TransactionFormPersistenceDelegate(
             } catch (e: CancellationException) {
                 state.update { it.copy(isSaving = false) }
                 throw e
+            } catch (_: com.notepay.domain.model.StaleLedgerDraftException) {
+                state.update { it.copy(isSaving = false) }
+                emitFeedback(UiFeedback(context.getString(R.string.feedback_ledger_stale_draft), type = FeedbackType.Error))
             } catch (_: SharedWalletPermissionDeniedException) {
                 state.update { it.copy(isSaving = false) }
                 emitFeedback(UiFeedback(context.getString(R.string.shared_wallet_viewer_cannot_write), type = FeedbackType.Error))
@@ -246,23 +253,26 @@ internal class TransactionFormPersistenceDelegate(
         isShared: Boolean,
         successMessage: Int,
     ) {
+        if (!ledgerOrigin.isCurrent()) return
         try {
-            suggestCategoryUseCase.learn(
+            ledgerOrigin.localSettings { suggestCategoryUseCase.learn(
                 note = transaction.note,
                 categoryId = transaction.category.id,
                 isIncome = transaction.type == TransactionType.INCOME,
-            )
+            ) }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
             // Non-critical category learning failure should not block saving the transaction.
         }
-        val followUpWarning = BudgetThresholdAlertChecker.evaluate(
+        if (!ledgerOrigin.isCurrent()) return
+        val followUpWarning = ledgerOrigin.run { BudgetThresholdAlertChecker.evaluate(
             context = context,
             transactionRepository = transactionRepository,
             transaction = transaction,
             wallet = targetWallet,
-        )
+        ) }
+        if (!ledgerOrigin.isCurrent()) return
         onSavedResult(
             TransactionFormSaveResult(
                 transactionId = transactionId,

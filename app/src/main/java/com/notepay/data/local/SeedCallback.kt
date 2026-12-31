@@ -36,8 +36,9 @@ class SeedCallback @Inject constructor() : RoomDatabase.Callback() {
                 include_in_total_balance,
                 is_shared,
                 sync_status,
-                updated_at_epoch_ms
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                updated_at_epoch_ms,
+                scope_key
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """.trimIndent(),
             arrayOf<Any>(
                 wallet.name,
@@ -55,6 +56,7 @@ class SeedCallback @Inject constructor() : RoomDatabase.Callback() {
                 if (wallet.isShared) 1 else 0,
                 wallet.syncStatus.name,
                 wallet.updatedAtEpochMs,
+                "LOCAL",
             ),
         )
     }

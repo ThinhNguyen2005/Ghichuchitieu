@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ledger_action_stale">Dữ liệu hoặc tài khoản đã thay đổi. Hãy mở lại màn hình và kiểm tra trước khi thực hiện lại.</string>
+    <string name="natural_entry_atomic_error">Chưa xác nhận lưu cả nhóm. Kiểm tra giao dịch hiện có; các bản nháp vẫn được giữ.</string>
+</resources>

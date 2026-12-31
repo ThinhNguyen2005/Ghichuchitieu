@@ -11,12 +11,17 @@ import com.notepay.worker.SubscriptionReminderWorker
 import com.notepay.core.platform.LocaleHelper
 import com.notepay.core.common.AppLogger
 import com.notepay.data.datastore.AiSettingsDataStore
+import com.notepay.data.local.LedgerAuthority
+import com.notepay.data.sync.SharedWalletRealtimeManager
+import com.notepay.domain.repository.AuthRepository
+import com.notepay.core.platform.widget.WidgetUpdateHelper
 import dagger.hilt.android.HiltAndroidApp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.CancellationException
 import javax.inject.Inject
 import kotlin.time.Duration.Companion.milliseconds
@@ -29,6 +34,10 @@ class NotePayApp : Application(), Configuration.Provider {
 
     @Inject
     lateinit var aiSettingsDataStore: AiSettingsDataStore
+
+    @Inject lateinit var ledgerAuthority: LedgerAuthority
+    @Inject lateinit var authRepository: AuthRepository
+    @Inject lateinit var sharedWalletRealtime: SharedWalletRealtimeManager
 
     override val workManagerConfiguration: Configuration
         get() = Configuration.Builder()
@@ -47,6 +56,20 @@ class NotePayApp : Application(), Configuration.Provider {
         super.onCreate()
         LocaleHelper.initializeOnAppStart(this)
         if (!isRunningInRobolectric) {
+            // A single shared auth stream is observed for the whole process, including workers.
+            applicationScope.launch { authRepository.observeAuthState().collect {} }
+            applicationScope.launch(Dispatchers.IO) {
+                ledgerAuthority.permit.collectLatest { permit ->
+                    // Supersede any prior widget snapshot when auth/storage availability changes.
+                    WidgetUpdateHelper.notifyWidgetsDataChanged(applicationContext)
+                    try {
+                        if (permit?.accountScope != null) sharedWalletRealtime.startForJoinedWallets()
+                        else sharedWalletRealtime.stopAll()
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) { /* next verified sync can restore subscriptions */ }
+                }
+            }
             applicationScope.launch(Dispatchers.IO) {
                 try {
                     aiSettingsDataStore.migrateLegacyApiKeyIfNeeded()

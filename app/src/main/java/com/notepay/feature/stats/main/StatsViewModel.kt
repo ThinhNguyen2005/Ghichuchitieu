@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.notepay.R
 import com.notepay.ai.OnDeviceBudgetAdvisor
+import com.notepay.data.local.LedgerAuthority
 import com.notepay.core.common.suspendRunCatching
 import com.notepay.core.designsystem.feedback.FeedbackDuration
 import com.notepay.core.designsystem.feedback.FeedbackType
@@ -93,6 +94,7 @@ class StatsViewModel internal constructor(
     private val budgetAdvisor: OnDeviceBudgetAdvisor,
     savedStateHandle: SavedStateHandle = SavedStateHandle(),
     private val clock: Clock = Clock.System,
+    private val ledgerAuthority: LedgerAuthority? = null,
 ) : ViewModel() {
 
     @Inject
@@ -105,7 +107,13 @@ class StatsViewModel internal constructor(
         budgetAdvisor: OnDeviceBudgetAdvisor,
         savedStateHandle: SavedStateHandle,
         currencyRateRepository: CurrencyRateRepository,
-    ) : this(currencyRateRepository, transactionRepo, walletRepo, subscriptionRepo, advisorFeedbackStore, context, budgetAdvisor, savedStateHandle, Clock.System)
+        ledgerAuthority: LedgerAuthority,
+    ) : this(currencyRateRepository, transactionRepo, walletRepo, subscriptionRepo, advisorFeedbackStore, context, budgetAdvisor, savedStateHandle, Clock.System, ledgerAuthority)
+
+    private val owningPermit = ledgerAuthority?.permit?.value
+    private fun currentLedgerGeneration(): Boolean =
+        ledgerAuthority == null || owningPermit != null && ledgerAuthority.permit.value === owningPermit
+    private fun mayUseCloudAdvisor(): Boolean = owningPermit?.accountScope == null && currentLedgerGeneration()
 
     private val zone = TimeZone.currentSystemDefault()
     private val today: LocalDate
@@ -285,8 +293,9 @@ class StatsViewModel internal constructor(
 
         // 5. Phát hiện khoản chi định kỳ chưa được đăng ký.
         val detectedSubscriptions = if (snapshot.isViewingCurrentMonth) {
+            val localWalletIds=wallets.filter { !it.isShared && it.remoteId==null }.map { it.id }.toSet()
             DetectSubscriptionUseCase(
-                transactions = allTransactions,
+                transactions = allTransactions.filter { it.walletId in localWalletIds },
                 activeSubscriptionNames = subscriptions.filter { it.isActive }.map { it.name },
                 displayNameOf = { category -> category.localizedName(context) },
                 zone = zone,
@@ -481,6 +490,7 @@ class StatsViewModel internal constructor(
     )
 
     fun generateLocalAdvice() {
+        if (!currentLedgerGeneration()) return
         val request = synchronized(advisorLock) {
             val current = latestAdvisorRequest ?: return
             if (!isCurrentAdvisorRequest(current) || _localAdvisor.value.status == LocalAdvisorStatus.RUNNING) return
@@ -490,7 +500,8 @@ class StatsViewModel internal constructor(
         viewModelScope.launch {
             try {
                 if (!synchronized(advisorLock) { isCurrentAdvisorRequest(request) }) return@launch
-                val result = budgetAdvisor.generate(request.toAdvisorInput(context))
+                if (!currentLedgerGeneration()) return@launch
+                val result = budgetAdvisor.generate(request.toAdvisorInput(context), allowCloud = mayUseCloudAdvisor())
                 synchronized(advisorLock) {
                     if (!isCurrentAdvisorRequest(request)) return@synchronized
                     _localAdvisor.update { current -> result.toUiState(current.availability) }
@@ -515,7 +526,7 @@ class StatsViewModel internal constructor(
     }
 
     private fun isCurrentAdvisorRequest(request: AdvisorRequest): Boolean =
-        latestAdvisorRequest === request &&
+        currentLedgerGeneration() && latestAdvisorRequest === request &&
             request.period == _periodSelection.value.period &&
             request.anchorToday == today
 
@@ -531,7 +542,7 @@ class StatsViewModel internal constructor(
     }
 
     suspend fun refreshAdvisorAvailability() {
-        val availability = budgetAdvisor.availability()
+        val availability = budgetAdvisor.availability(allowCloud = mayUseCloudAdvisor())
         _localAdvisor.update { current ->
             current.copy(
                 availability = availability,
@@ -599,6 +610,7 @@ class StatsViewModel internal constructor(
     }
 
     private val subscriptionFormDelegate = StatsSubscriptionFormDelegate(
+        ledgerOrigin = com.notepay.data.local.LedgerUiOrigin(ledgerAuthority,savedStateHandle),
         scope = viewModelScope,
         context = context,
         subscriptionRepo = subscriptionRepo,

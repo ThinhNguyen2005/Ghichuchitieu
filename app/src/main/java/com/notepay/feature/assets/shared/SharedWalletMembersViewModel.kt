@@ -8,6 +8,8 @@ import com.notepay.R
 import com.notepay.core.designsystem.feedback.FeedbackType
 import com.notepay.core.designsystem.feedback.UiFeedback
 import com.notepay.core.navigation.Route
+import com.notepay.data.local.LedgerAuthority
+import com.notepay.data.local.LedgerUiOrigin
 import com.notepay.domain.model.SharedWalletRole
 import com.notepay.domain.repository.SharedWalletRepository
 import com.notepay.domain.repository.WalletRepository
@@ -30,13 +32,15 @@ class SharedWalletMembersViewModel @Inject constructor(
     private val walletRepository: WalletRepository,
     private val sharedWalletRepository: SharedWalletRepository,
     @param:ApplicationContext private val context: Context,
+    private val ledgerAuthority: LedgerAuthority,
 ) : ViewModel() {
 
+    private val origin = LedgerUiOrigin(ledgerAuthority, savedStateHandle)
     private val walletId: Long = savedStateHandle.get<Long>(Route.SharedWalletMembers.ARG_WALLET_ID) ?: 0L
 
     private val _state = MutableStateFlow(
         SharedWalletMembersUiState(
-            currentUserId = sharedWalletRepository.currentUserId(),
+            currentUserId = sharedWalletRepository.currentUserId().takeIf { origin.isCurrent() },
             isCloudConfigured = sharedWalletRepository.isCloudConfigured,
         ),
     )
@@ -46,62 +50,56 @@ class SharedWalletMembersViewModel @Inject constructor(
     val feedback = _feedback.asSharedFlow()
 
     init {
+        viewModelScope.launch {
+            ledgerAuthority.permit.collect {
+                if (!origin.isCurrent()) clearStaleState()
+            }
+        }
         refresh()
     }
 
-    fun refresh() {
-        viewModelScope.launch {
-            _state.update {
-                it.copy(
-                    isLoading = true,
-                    errorMessage = null,
-                    isCloudConfigured = sharedWalletRepository.isCloudConfigured,
-                    currentUserId = sharedWalletRepository.currentUserId(),
-                )
-            }
-            val wallet = walletRepository.getById(walletId)
-            val remoteId = wallet?.remoteId
-            if (wallet == null || !wallet.isShared || remoteId.isNullOrBlank()) {
-                _state.update {
-                    it.copy(
-                        wallet = wallet,
-                        isLoading = false,
-                        errorMessage = context.getString(R.string.shared_wallet_not_found),
-                    )
-                }
-                return@launch
-            }
-            if (!sharedWalletRepository.isCloudConfigured) {
-                _state.update { it.copy(wallet = wallet, isLoading = false, errorMessage = null) }
-                return@launch
-            }
+    private fun clearStaleState() {
+        _state.value = SharedWalletMembersUiState(
+            isCloudConfigured = sharedWalletRepository.isCloudConfigured,
+            isLoading = false,
+            errorMessage = context.getString(R.string.ledger_action_stale),
+        )
+    }
 
+    fun refresh() {
+        if (!origin.isCurrent()) { clearStaleState(); return }
+        viewModelScope.launch {
             try {
-                val membersResult = sharedWalletRepository.getMembers(remoteId)
-                val invitesResult = if (SharedWalletPermissionGuard.canManageMembers(wallet)) {
-                    sharedWalletRepository.listInvites(remoteId).getOrDefault(emptyList())
-                } else {
-                    emptyList()
-                }
-                _state.update {
-                    it.copy(
-                        wallet = wallet,
-                        members = membersResult.getOrDefault(emptyList()),
-                        invites = invitesResult,
-                        isLoading = false,
-                        errorMessage = membersResult.exceptionOrNull()?.message,
+                _state.update { it.copy(isLoading = true, errorMessage = null) }
+                val result = origin.run {
+                    val wallet = walletRepository.getById(walletId)
+                    val remoteId = wallet?.remoteId
+                    if (wallet == null || !wallet.isShared || remoteId.isNullOrBlank()) {
+                        return@run SharedWalletMembersUiState(
+                            isLoading = false, errorMessage = context.getString(R.string.shared_wallet_not_found),
+                            isCloudConfigured = sharedWalletRepository.isCloudConfigured,
+                        )
+                    }
+                    if (!sharedWalletRepository.isCloudConfigured) {
+                        return@run SharedWalletMembersUiState(wallet = wallet, isLoading = false, isCloudConfigured = false)
+                    }
+                    val members = sharedWalletRepository.getMembers(remoteId)
+                    val invites = if (SharedWalletPermissionGuard.canManageMembers(wallet)) {
+                        sharedWalletRepository.listInvites(remoteId).getOrDefault(emptyList())
+                    } else emptyList()
+                    SharedWalletMembersUiState(
+                        wallet = wallet, members = members.getOrDefault(emptyList()), invites = invites,
+                        isLoading = false, isCloudConfigured = true,
+                        currentUserId = sharedWalletRepository.currentUserId(),
+                        errorMessage = members.exceptionOrNull()?.let { context.getString(R.string.shared_wallet_action_failed, "") },
                     )
                 }
+                if (origin.isCurrent()) _state.value = result else clearStaleState()
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (error: Throwable) {
-                _state.update {
-                    it.copy(
-                        wallet = wallet,
-                        isLoading = false,
-                        errorMessage = error.message,
-                    )
-                }
+            } catch (_: Exception) {
+                if (!origin.isCurrent()) clearStaleState()
+                else _state.update { it.copy(isLoading = false, errorMessage = context.getString(R.string.shared_wallet_action_failed, "")) }
             }
         }
     }
@@ -111,65 +109,74 @@ class SharedWalletMembersViewModel @Inject constructor(
         role: SharedWalletRole,
         spendingLimitMinor: Long?,
     ) {
-        val remoteId = _state.value.wallet?.remoteId ?: return
+        val remoteId = managementWallet()?.remoteId ?: return
         runMutation {
             sharedWalletRepository.updateMember(remoteId, userId, role, spendingLimitMinor).getOrThrow()
         }
     }
 
     fun removeMember(userId: String) {
-        val remoteId = _state.value.wallet?.remoteId ?: return
+        val remoteId = managementWallet()?.remoteId ?: return
         runMutation {
             sharedWalletRepository.removeMember(remoteId, userId).getOrThrow()
         }
     }
 
     fun createInvite(role: SharedWalletRole, expiresInHours: Int, maxUses: Int) {
-        val remoteId = _state.value.wallet?.remoteId ?: return
+        val remoteId = managementWallet()?.remoteId ?: return
         runMutation {
             sharedWalletRepository.createInvite(remoteId, role, expiresInHours, maxUses).getOrThrow()
         }
     }
 
     fun revokeInvite(code: String) {
+        if (managementWallet() == null || _state.value.invites.none { it.code == code }) return
         runMutation {
             sharedWalletRepository.revokeInvite(code).getOrThrow()
         }
     }
 
+    private fun managementWallet() = _state.value.wallet?.takeIf {
+        origin.isCurrent() && SharedWalletPermissionGuard.canManageMembers(it)
+    }
+
     fun syncNow() {
+        if (!origin.isCurrent()) { clearStaleState(); return }
+        if (_state.value.isSubmitting) return
+        _state.update { it.copy(isSubmitting = true) }
         viewModelScope.launch {
-            _state.update { it.copy(isSubmitting = true) }
             try {
-                val result = sharedWalletRepository.syncAllSharedWallets()
+                val result = origin.run { sharedWalletRepository.syncAllSharedWallets() }
+                if (!origin.isCurrent()) { clearStaleState(); return@launch }
                 _feedback.emit(result.toSharedWalletSyncFeedback(context))
                 if (result.isSuccess) refresh()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (!origin.isCurrent()) clearStaleState()
+                else _feedback.emit(UiFeedback(context.getString(R.string.shared_wallet_action_failed, ""), type = FeedbackType.Error))
             } finally {
-                _state.update { it.copy(isSubmitting = false) }
+                if (origin.isCurrent()) _state.update { it.copy(isSubmitting = false) }
             }
         }
     }
 
     private fun runMutation(block: suspend () -> Unit) {
+        if (!origin.isCurrent()) { clearStaleState(); return }
+        if (_state.value.isSubmitting) return
+        _state.update { it.copy(isSubmitting = true) }
         viewModelScope.launch {
-            _state.update { it.copy(isSubmitting = true) }
             try {
-                block()
-                _state.update { it.copy(isSubmitting = false) }
+                origin.run { block() }
+                if (!origin.isCurrent()) { clearStaleState(); return@launch }
                 refresh()
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (error: Throwable) {
-                _state.update { it.copy(isSubmitting = false) }
-                _feedback.emit(
-                    UiFeedback(
-                        message = context.getString(
-                            R.string.shared_wallet_action_failed,
-                            error.message.orEmpty(),
-                        ),
-                        type = FeedbackType.Error,
-                    ),
-                )
+            } catch (_: Exception) {
+                if (!origin.isCurrent()) clearStaleState()
+                else _feedback.emit(UiFeedback(context.getString(R.string.shared_wallet_action_failed, ""), type = FeedbackType.Error))
+            } finally {
+                if (origin.isCurrent()) _state.update { it.copy(isSubmitting = false) }
             }
         }
     }

@@ -12,6 +12,7 @@ import androidx.room.PrimaryKey
         Index(value = ["is_archived"]),
         Index(value = ["remote_id"]),
         Index(value = ["is_shared"]),
+        Index(value = ["scope_key", "remote_id"]),
     ],
 )
 data class WalletEntity(
@@ -41,4 +42,5 @@ data class WalletEntity(
     @ColumnInfo(name = "sync_status", defaultValue = "LOCAL_ONLY") val syncStatus: String = "LOCAL_ONLY",
     @ColumnInfo(name = "shared_role") val sharedRole: String? = null,
     @ColumnInfo(name = "updated_at_epoch_ms", defaultValue = "0") val updatedAtEpochMs: Long = 0L,
+    @ColumnInfo(name = "scope_key", defaultValue = "QUARANTINE") val scopeKey: String = "QUARANTINE",
 )

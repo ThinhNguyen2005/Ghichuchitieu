@@ -2,7 +2,7 @@ package com.notepay.data.repository
 
 import android.annotation.SuppressLint
 import android.content.Context
-import androidx.core.content.edit
+import com.notepay.data.local.LedgerAuthority
 import com.notepay.di.IoDispatcher
 import com.notepay.domain.model.Category
 import com.notepay.domain.repository.CategoryRepository
@@ -22,9 +22,10 @@ import javax.inject.Singleton
 class CategoryRepositoryImpl @Inject constructor(
     @param:ApplicationContext private val context: Context,
     @param:IoDispatcher private val ioDispatcher: CoroutineDispatcher,
+    private val authority: LedgerAuthority?,
 ) : CategoryRepository {
 
-    constructor(context: Context) : this(context, Dispatchers.Unconfined)
+    constructor(context: Context) : this(context, Dispatchers.Unconfined, null)
 
     private val prefs by lazy {
         context.getSharedPreferences("notepay_custom_categories", Context.MODE_PRIVATE)
@@ -76,40 +77,40 @@ class CategoryRepositoryImpl @Inject constructor(
         Category.getAll()
     }
 
-    override suspend fun addCustomCategory(category: Category) = withContext(ioDispatcher) {
-        synchronized(loadLock) {
-            val ids = prefs.getStringSet("custom_category_ids", emptySet())?.toMutableSet() ?: mutableSetOf()
-            ids.add(category.id)
-
-            prefs.edit {
-                putStringSet("custom_category_ids", ids)
-                putString("custom_category_${category.id}_name", category.displayName)
-                putLong("custom_category_${category.id}_color", category.colorArgb)
-                putBoolean("custom_category_${category.id}_is_income", category.isIncome)
-                putString("custom_category_${category.id}_icon", category.iconId)
-            }
-
-            loadAndRegister()
-        }
+    override suspend fun addCustomCategory(category: Category) = mutate {
+        val ids = prefs.getStringSet("custom_category_ids", emptySet())?.toMutableSet() ?: mutableSetOf()
+        ids.add(category.id)
+        val editor = prefs.edit()
+            .putStringSet("custom_category_ids", ids)
+            .putString("custom_category_${category.id}_name", category.displayName)
+            .putLong("custom_category_${category.id}_color", category.colorArgb)
+            .putBoolean("custom_category_${category.id}_is_income", category.isIncome)
+            .putString("custom_category_${category.id}_icon", category.iconId)
+        check(editor.commit()) { "Could not save custom category" }
+        loadAndRegister()
     }
 
     override suspend fun updateCustomCategory(category: Category) {
         addCustomCategory(category)
     }
 
-    override suspend fun deleteCustomCategory(categoryId: String) = withContext(ioDispatcher) {
-        synchronized(loadLock) {
-            val ids = prefs.getStringSet("custom_category_ids", emptySet())?.toMutableSet() ?: mutableSetOf()
-            ids.remove(categoryId)
-            prefs.edit {
-                putStringSet("custom_category_ids", ids)
-                remove("custom_category_${categoryId}_name")
-                remove("custom_category_${categoryId}_color")
-                remove("custom_category_${categoryId}_is_income")
-                remove("custom_category_${categoryId}_icon")
-            }
-            loadAndRegister()
-        }
+    override suspend fun deleteCustomCategory(categoryId: String) = mutate {
+        val ids = prefs.getStringSet("custom_category_ids", emptySet())?.toMutableSet() ?: mutableSetOf()
+        ids.remove(categoryId)
+        val editor = prefs.edit().putStringSet("custom_category_ids", ids)
+            .remove("custom_category_${categoryId}_name")
+            .remove("custom_category_${categoryId}_color")
+            .remove("custom_category_${categoryId}_is_income")
+            .remove("custom_category_${categoryId}_icon")
+        check(editor.commit()) { "Could not delete custom category" }
+        loadAndRegister()
+    }
+
+    @SuppressLint("UseKtx") // The Boolean commit result must be checked before publication.
+    private suspend fun mutate(action: () -> Unit) = withContext(ioDispatcher) {
+        val gate = authority
+        if (gate == null) synchronized(loadLock) { action() }
+        else gate.mutateLocalSettings { synchronized(loadLock) { action() } }
     }
 
     @SuppressLint("UseKtx") // KTX edit(commit = true) cannot preserve commit()'s Boolean failure check.

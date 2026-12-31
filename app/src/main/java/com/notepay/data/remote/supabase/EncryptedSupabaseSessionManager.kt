@@ -95,7 +95,34 @@ class EncryptedSupabaseSessionManager internal constructor(
         }
     }
 
+    suspend fun bindAccounts(firebaseUid: String, supabaseUid: String) {
+        require(firebaseUid.isNotBlank() && supabaseUid.isNotBlank())
+        require('\n' !in firebaseUid && '\n' !in supabaseUid)
+        val encrypted = withContext(Dispatchers.IO) { secretCipher.encrypt("$firebaseUid\n$supabaseUid") }
+        dataStore.edit { it[KEY_ACCOUNT_BINDING] = encrypted }
+    }
+
+    suspend fun clearAccountBinding() {
+        dataStore.edit { it.remove(KEY_ACCOUNT_BINDING) }
+    }
+
+    suspend fun getBoundOwner(firebaseUid: String): String? {
+        val stored = dataStore.data.first()[KEY_ACCOUNT_BINDING] ?: return null
+        val plain = try {
+            withContext(Dispatchers.IO) {
+                if (secretCipher.isEncrypted(stored)) secretCipher.decrypt(stored) else null
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        } ?: return null
+        val ids = plain.split('\n')
+        return ids.getOrNull(1)?.takeIf { ids.size == 2 && ids[0] == firebaseUid && it.isNotBlank() }
+    }
+
     companion object {
+        private val KEY_ACCOUNT_BINDING = stringPreferencesKey("encrypted_account_binding")
         internal val KEY_ENCRYPTED_SESSION = stringPreferencesKey("encrypted_user_session")
         private const val TAG = "SupabaseSessionManager"
     }

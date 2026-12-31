@@ -36,7 +36,11 @@ class GetMonthlySummaryUseCase @Inject constructor(
         } else {
             transactionRepo.observeByMonth(year, month)
         }
-        return source.map { txs ->
+        return source.map { txs -> summarize(year, month, txs) }
+    }
+
+    companion object {
+        fun summarize(year: Int, month: Int, txs: List<Transaction>): Summary {
             val nonTransfers = txs.filterNot { it.isInternalTransfer }
             val income = nonTransfers.asSequence()
                 .filter { it.type == TransactionType.INCOME }
@@ -56,7 +60,7 @@ class GetMonthlySummaryUseCase @Inject constructor(
                 .mapValues { (_, list) ->
                     list.fold(Money.ZERO) { acc, t -> acc + t.amount }
                 }
-            Summary(
+            return Summary(
                 year = year,
                 month = month,
                 totalIncome = income,

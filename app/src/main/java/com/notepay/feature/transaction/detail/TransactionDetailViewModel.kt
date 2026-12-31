@@ -2,6 +2,8 @@ package com.notepay.feature.transaction.detail
 
 import android.content.Context
 import androidx.lifecycle.SavedStateHandle
+import com.notepay.data.local.LedgerAuthority
+import com.notepay.data.local.LedgerUiOrigin
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.notepay.R
@@ -39,6 +41,7 @@ class TransactionDetailViewModel @Inject constructor(
     private val sharedWalletSyncCoordinator: SharedTransactionSyncPort,
     @param:IoDispatcher private val ioDispatcher: CoroutineDispatcher,
     private val sharedWalletRepository: SharedWalletRepository? = null,
+    private val ledgerAuthority: LedgerAuthority? = null,
 ) : ViewModel() {
 
     /**
@@ -54,6 +57,7 @@ class TransactionDetailViewModel @Inject constructor(
     private val _feedback = MutableSharedFlow<UiFeedback>(extraBufferCapacity = 1)
     val feedback = _feedback.asSharedFlow()
 
+    private val ledgerOrigin=LedgerUiOrigin(ledgerAuthority,savedStateHandle)
     private var observeJob: Job? = null
 
     init {
@@ -118,8 +122,10 @@ class TransactionDetailViewModel @Inject constructor(
             var failed = false
             var offlineError = false
             try {
-                val wallet = checkNotNull(walletRepository.getById(transaction.walletId))
-                failed = !sharedWalletSyncCoordinator.retryTransactionSync(wallet, transaction.id)
+                failed = ledgerOrigin.run {
+                    val wallet = checkNotNull(walletRepository.getById(transaction.walletId))
+                    !sharedWalletSyncCoordinator.retryTransactionSync(wallet,transaction.id)
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (err: Exception) {

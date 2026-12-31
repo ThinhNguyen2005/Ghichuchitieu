@@ -43,6 +43,9 @@ interface AuthRepository {
      * Đăng xuất khỏi Firebase Auth.
      */
     suspend fun signOut(): Result<Unit>
+
+    /** Retry safe data admission after an interrupted authentication transition. */
+    suspend fun retryLedgerAdmission(): Boolean = false
 }
 
 /** Firebase Authentication không được cấu hình trong bản ứng dụng hiện tại. */

@@ -1,9 +1,9 @@
 package com.notepay.data.repository
 
 import android.content.Context
-import androidx.room.withTransaction
 import com.notepay.core.platform.widget.WidgetUpdateHelper
 import com.notepay.data.local.NotePayDatabase
+import com.notepay.data.local.ScopedDebtAccess
 import com.notepay.data.mapper.DebtMapper
 import com.notepay.data.mapper.WalletMapper
 import com.notepay.di.IoDispatcher
@@ -24,6 +24,7 @@ import javax.inject.Inject
 
 class DebtRepositoryImpl @Inject constructor(
     private val database: NotePayDatabase,
+    private val dao: ScopedDebtAccess,
     private val mapper: DebtMapper,
     private val walletMapper: WalletMapper,
     private val sharedTransactionSyncPort: SharedTransactionSyncPort,
@@ -31,49 +32,46 @@ class DebtRepositoryImpl @Inject constructor(
     @param:IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) : DebtRepository {
 
-    private val dao get() = database.debtDao()
-    private val transactionDao get() = database.transactionDao()
-    private val walletDao get() = database.walletDao()
-
     override fun observeAll(): Flow<List<DebtWithHistory>> =
         dao.observeAllWithPayments()
             .map { list -> list.map(mapper::toDomainWithHistory) }
             .flowOn(ioDispatcher)
 
     override fun observeByType(type: DebtType): Flow<List<DebtWithHistory>> =
-        dao.observeByType(type.name)
+        dao.observeAllWithPayments().map { rows -> rows.filter { it.debt.type == type.name } }
             .map { list -> list.map(mapper::toDomainWithHistory) }
             .flowOn(ioDispatcher)
 
     override fun observeById(id: Long): Flow<DebtWithHistory?> =
-        dao.observeWithPaymentsById(id)
+        dao.observeAllWithPayments().map { rows -> rows.firstOrNull { it.debt.id == id } }
             .map { it?.let(mapper::toDomainWithHistory) }
             .flowOn(ioDispatcher)
 
     override suspend fun getById(id: Long): DebtWithHistory? = withContext(ioDispatcher) {
-        dao.getWithPaymentsById(id)?.let(mapper::toDomainWithHistory)
+        dao.transact { dao.getWithPaymentsById(id)?.let(mapper::toDomainWithHistory) }
     }
 
     override suspend fun upsertDebt(debt: Debt): Long = withContext(ioDispatcher) {
-        upsertDebtInTx(debt)
+        dao.transact { upsertDebtInTx(debt) }
     }
 
     override suspend fun createDebtAtomically(
         debt: Debt,
         beforeCommit: suspend () -> Unit,
     ): Long = withContext(ioDispatcher) {
-        database.withTransaction {
+        dao.transact {
             beforeCommit()
             upsertDebtInTx(debt)
         }
     }
 
     override suspend fun deleteDebt(id: Long) = withContext(ioDispatcher) {
-        val outcome = database.withTransaction {
+        val outcome = dao.transact {
             var anyDeleted = false
             var anyShared = false
             val payments = dao.getPaymentsByDebtId(id)
             payments.forEach { payment ->
+                dao.deletePaymentById(payment.id)
                 payment.transactionId?.let { txId ->
                     val txOutcome = deleteLinkedTransactionInTx(txId)
                     anyDeleted = anyDeleted || txOutcome.deleted
@@ -87,7 +85,7 @@ class DebtRepositoryImpl @Inject constructor(
     }
 
     override suspend fun recordPayment(payment: DebtPayment): Long = withContext(ioDispatcher) {
-        database.withTransaction {
+        dao.transact {
             recordPaymentInTx(payment)
         }
     }
@@ -96,22 +94,19 @@ class DebtRepositoryImpl @Inject constructor(
         payment: DebtPayment,
         createLinkedTransaction: suspend () -> Long,
     ): Long = withContext(ioDispatcher) {
-        database.withTransaction {
+        dao.transact {
             val txId = createLinkedTransaction()
             recordPaymentInTx(payment.copy(transactionId = txId))
         }
     }
 
     override suspend fun deletePayment(id: Long) = withContext(ioDispatcher) {
-        val outcome = database.withTransaction {
-            val payment = dao.getPaymentById(id) ?: return@withTransaction DeleteTxOutcome(
-                deleted = false,
-                shared = false,
-            )
+        val outcome = dao.transact {
+            val payment = checkNotNull(dao.getPaymentById(id)) { "Debt payment unavailable" }
+            dao.deletePaymentById(id)
             val txOutcome = payment.transactionId?.let { txId ->
                 deleteLinkedTransactionInTx(txId)
             } ?: DeleteTxOutcome(deleted = false, shared = false)
-            dao.deletePaymentById(id)
             val debtWithPayments = dao.getWithPaymentsById(payment.debtId)
             if (debtWithPayments != null) {
                 val totalPaidCents = debtWithPayments.payments.sumOf { it.amountCents }
@@ -126,13 +121,15 @@ class DebtRepositoryImpl @Inject constructor(
     }
 
     override suspend fun markSettled(debtId: Long, isSettled: Boolean) = withContext(ioDispatcher) {
-        val debt = dao.getById(debtId) ?: return@withContext
-        dao.updateDebt(debt.copy(isSettled = isSettled))
+        dao.transact {
+            val debt = checkNotNull(dao.getById(debtId))
+            dao.updateDebt(debt.copy(isSettled = isSettled))
+        }
     }
 
     override suspend fun getDebtsDueInRange(startMillis: Long, endMillis: Long): List<Debt> =
         withContext(ioDispatcher) {
-            dao.getDebtsDueInRange(startMillis, endMillis).map(mapper::toDomainDebt)
+            dao.transact { dao.getDebtsDueInRange(startMillis, endMillis).map(mapper::toDomainDebt) }
         }
 
     private suspend fun upsertDebtInTx(debt: Debt): Long {
@@ -163,11 +160,8 @@ class DebtRepositoryImpl @Inject constructor(
         if (database.billSplitDao().hasReconciliationForTransaction(txId)) {
             throw com.notepay.domain.model.ReconciledTransactionException()
         }
-        val txEntity = transactionDao.getById(txId) ?: return DeleteTxOutcome(
-            deleted = false,
-            shared = false,
-        )
-        val walletEntity = walletDao.getById(txEntity.walletId)
+        val txEntity = checkNotNull(dao.getTransaction(txId)) { "Linked transaction unavailable" }
+        val walletEntity = dao.getWallet(txEntity.walletId)
         return if (walletEntity?.isShared == true) {
             sharedTransactionSyncPort.deleteSharedTransactionInTransaction(
                 wallet = walletMapper.toDomain(walletEntity),
@@ -175,7 +169,7 @@ class DebtRepositoryImpl @Inject constructor(
             )
             DeleteTxOutcome(deleted = true, shared = true)
         } else {
-            transactionDao.delete(txId)
+            dao.deleteLocalLinkedTransaction(txId)
             DeleteTxOutcome(deleted = true, shared = false)
         }
     }
