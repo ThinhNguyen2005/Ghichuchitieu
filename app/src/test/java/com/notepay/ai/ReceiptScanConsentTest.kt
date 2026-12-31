@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.edit
 import com.google.common.truth.Truth.assertThat
+import com.notepay.BuildConfig
 import com.notepay.R
 import com.notepay.data.datastore.AiSettingsDataStore
 import com.notepay.data.security.JvmAesGcmSecretCipher
@@ -17,6 +18,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Rule
@@ -106,18 +108,23 @@ class ReceiptScanConsentTest {
         }
     }
 
-    private suspend fun verifyScanConsent(initiallyGranted: Boolean) = withTimeout(30_000L) {
+    @Test
+    fun `build gate controls receipt fallback without changing saved consent or local OCR`() = runBlocking {
+        verifyScanConsent(initiallyGranted = true, useBuildGate = true)
+    }
+
+    private suspend fun verifyScanConsent(
+        initiallyGranted: Boolean,
+        useBuildGate: Boolean = false,
+    ) = withTimeout(30_000L) {
         val storeJob = SupervisorJob()
         try {
             val preferences = PreferenceDataStoreFactory.create(
                 scope = CoroutineScope(storeJob + Dispatchers.IO),
                 produceFile = { files.root.resolve("receipt.preferences_pb") },
             )
-            val settings = AiSettingsDataStore(
-                secretCipher = JvmAesGcmSecretCipher(),
-                dataStore = preferences,
-                smartReceiptFallbackAllowed = true,
-            )
+            val cipher = JvmAesGcmSecretCipher()
+            val settings = AiSettingsDataStore(cipher, preferences, smartReceiptFallbackAllowed = true)
             settings.setGeminiApiKey("test-only-key")
             settings.setCloudAiEnabled(true)
             settings.setSmartReceiptAiEnabled(initiallyGranted)
@@ -137,7 +144,7 @@ class ReceiptScanConsentTest {
             } returns """{"amount":12345}"""
             val advisor = CloudGeminiAdvisor(
                 context = context,
-                aiSettings = settings,
+                aiSettings = if (useBuildGate) AiSettingsDataStore(cipher, preferences) else settings,
                 geminiNanoAdvisor = mockk(),
                 ioDispatcher = Dispatchers.IO,
                 restClient = transport,
@@ -180,17 +187,30 @@ class ReceiptScanConsentTest {
             }
 
             val fresh = scanner.scan(uri) { listOf("Synthetic receipt") }
-            assertThat(fresh.source).isEqualTo(LocalImageScanResult.Source.CLOUD_AI)
-            assertThat(fresh.amountInput).isEqualTo("12345")
-            verify(exactly = 1) {
+            val allowed = !useBuildGate || BuildConfig.ALLOW_SMART_RECEIPT_FALLBACK
+            if (allowed) {
+                assertThat(fresh.source).isEqualTo(LocalImageScanResult.Source.CLOUD_AI)
+                assertThat(fresh.amountInput).isEqualTo("12345")
+            } else {
+                assertThat(fresh.source).isNull()
+                assertThat(fresh.amountInput).isNull()
+                assertThat(fresh.message).isEqualTo(context.getString(R.string.image_scan_amount_not_found))
+            }
+            val expectedCalls = if (allowed) 1 else 0
+            verify(exactly = expectedCalls) {
                 transport.generateContent(any(), any(), any(), any(), any(), any(), any(), any())
             }
 
-            settings.setSmartReceiptAiEnabled(false)
+            if (!useBuildGate) settings.setSmartReceiptAiEnabled(false)
             val local = scanner.scan(uri) { listOf("GD -50,000 VND") }
             assertThat(local.source).isEqualTo(LocalImageScanResult.Source.OCR)
             assertThat(local.amountInput).isEqualTo("50000")
-            verify(exactly = 1) {
+            if (useBuildGate) {
+                assertThat(settings.cloudAiEnabled.first()).isTrue()
+                assertThat(settings.smartReceiptAiEnabled.first()).isTrue()
+                assertThat(settings.geminiApiKey.first()).isEqualTo("test-only-key")
+            }
+            verify(exactly = expectedCalls) {
                 transport.generateContent(any(), any(), any(), any(), any(), any(), any(), any())
             }
         } finally {
