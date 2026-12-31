@@ -24,6 +24,7 @@ if [[ "$mode" == prepare ]]; then
         "-Pnotepay.webClientId="
         "-Pnotepay.supabaseUrl="
         "-Pnotepay.supabaseAnonKey="
+        "-Pnotepay.qa.disableSmartReceiptFallback=true"
     )
     bash gradlew --no-configuration-cache --no-build-cache --max-workers=2 \
         "${isolated_gradle_args[@]}" \
@@ -134,7 +135,9 @@ ad install -t "$evidence/test-lab.apk"
 ad shell pm list instrumentation | tr -d '\r' | tee "$evidence/instrumentation.txt"
 grep -Fxq "instrumentation:$pkg.test/androidx.test.runner.AndroidJUnitRunner (target=$pkg)" "$evidence/instrumentation.txt"
 target='com.notepay.journey.ProductionLedgerJourneyTest#debtorHistoryKeyboardDeletesOnlySelectedUnlinkedRow'
-ad shell am instrument -w -r -e class "$target" \
+# Bound the one native instrumentation invocation; a hung run must fail and
+# retain only the existing safe partial runner text, never turn into a pass.
+timeout --signal=TERM --kill-after=15s 5m adb -s "$serial" shell am instrument -w -r -e class "$target" \
     -e notepayJourney fresh-offline-api34 \
     -e journeyTheme light -e journeyFontScale 2.0 -e journeyAnimationScale 0 \
     "$pkg.test/androidx.test.runner.AndroidJUnitRunner" | tee "$evidence/instrumentation-raw.txt"

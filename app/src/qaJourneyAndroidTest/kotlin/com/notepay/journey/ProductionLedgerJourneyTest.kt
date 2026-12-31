@@ -7,9 +7,11 @@ import android.database.sqlite.SQLiteDatabase
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Build
-import android.os.ParcelFileDescriptor
 import android.provider.Settings
 import android.view.KeyEvent
+import android.view.WindowInsets
+import android.view.WindowManager
+import android.view.inspector.WindowInspector
 import androidx.annotation.StringRes
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -211,6 +213,7 @@ class ProductionLedgerJourneyTest {
         assertTrue("Isolated lab requires blank Supabase URL", BuildConfig.SUPABASE_URL.isBlank())
         assertTrue("Isolated lab requires blank Supabase anonymous key", BuildConfig.SUPABASE_ANON_KEY.isBlank())
         assertTrue("Isolated lab requires blank Google OAuth client ID", BuildConfig.WEB_CLIENT_ID.isBlank())
+        assertFalse("Isolated lab must not allow cloud receipt fallback", BuildConfig.ALLOW_SMART_RECEIPT_FALLBACK)
         assertTrue("Isolated lab requires no initialized Firebase app", FirebaseApp.getApps(context).isEmpty())
         assertEquals(
             "Cannot confirm offline state without network-state permission",
@@ -286,30 +289,19 @@ class ProductionLedgerJourneyTest {
         awaitDisplayed(hasText(label(R.string.bill_split_title)))
     }
 
-    private fun actualImeShown(): Boolean {
-        // This is the explicit isolated offline emulator only. Read exactly
-        // the platform IME visibility flag; never log or save the system dump.
-        val flag = Regex("""mInputShown\s*=\s*(true|false)""")
-        val states = mutableSetOf<Boolean>()
-        var finished = false
-        val descriptor = instrumentation.uiAutomation.executeShellCommand(
-            "set -o pipefail; dumpsys -t 3 input_method 2>/dev/null | " +
-                "grep -owE 'mInputShown[[:space:]]*=[[:space:]]*(true|false)' && printf '%s\\n' IME_QUERY_OK",
-        )
-        ParcelFileDescriptor.AutoCloseInputStream(descriptor).bufferedReader().useLines { lines ->
-            lines.forEachIndexed { index, line ->
-                check(index < 16 && line.length <= 64) { "Filtered IME state exceeded diagnostic bound" }
-                check(!finished) { "Unexpected data after IME query completion" }
-                if (line == "IME_QUERY_OK") {
-                    finished = true
-                } else {
-                    val match = checkNotNull(flag.matchEntire(line.trim())) { "Unexpected filtered IME state" }
-                    states.add(match.groupValues[1] == "true")
-                }
-            }
+    private fun actualImeShown(): Boolean = compose.runOnIdle {
+        check(Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) { "Actual IME insets require API 30+" }
+        // This API34 guest has a real Compose Dialog. The IME may own window
+        // focus while the Dialog still owns its focused text field. Inspect
+        // the actual attached visible application Dialog root, not Espresso's
+        // root picker, and never focus a View or query a system dump.
+        val dialogs = WindowInspector.getGlobalWindowViews().filter { view ->
+            view.isAttachedToWindow && view.isShown && view.hasFocus() &&
+                (view.layoutParams as? WindowManager.LayoutParams)?.type == WindowManager.LayoutParams.TYPE_APPLICATION
         }
-        check(finished && states.size == 1) { "Actual IME visibility flag was missing or ambiguous" }
-        return states.single()
+        check(dialogs.size == 1) { "Expected one visible focused application Dialog root, got ${dialogs.size}" }
+        val insets = checkNotNull(dialogs.single().rootWindowInsets) { "Actual Dialog insets unavailable" }
+        insets.isVisible(WindowInsets.Type.ime())
     }
 
     private fun dismissBillSplitKeyboard(vararg participantNames: String) {

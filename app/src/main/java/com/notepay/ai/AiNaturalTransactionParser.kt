@@ -92,15 +92,13 @@ class AiNaturalTransactionParser internal constructor(
         if (!forceAi && !tier1Result.needsAiFallback) return@withContext tier1Result
         if (isOfflineFlavor) return@withContext tier1Result
 
-        val cloudEnabled = aiSettings.cloudAiEnabled.first()
-        val apiKey = aiSettings.geminiApiKey.first()
-        if (!cloudEnabled || apiKey.isNullOrBlank()) {
-            return@withContext if (forceAi) {
-                tier1Result.copy(fallbackNotice = NaturalFallbackNotice.AI_UNAVAILABLE)
-            } else {
-                tier1Result
-            }
+        val withoutCloud = if (forceAi) {
+            tier1Result.copy(fallbackNotice = NaturalFallbackNotice.AI_UNAVAILABLE)
+        } else {
+            tier1Result
         }
+        val consentRevision = aiSettings.cloudAiConsentRevision.first() ?: return@withContext withoutCloud
+        val apiKey = aiSettings.geminiApiKey.first()?.takeIf { it.isNotBlank() } ?: return@withContext withoutCloud
 
         val today = clock.now().toLocalDateTime(timeZone).date
         val prompt = buildPrompt(rawInput, today)
@@ -112,6 +110,7 @@ class AiNaturalTransactionParser internal constructor(
         for (modelName in modelsToTry) {
             try {
                 val rawJson = withTimeoutOrNull(AI_TIMEOUT_MILLIS.milliseconds) {
+                    if (aiSettings.cloudAiConsentRevision.first() != consentRevision) return@withTimeoutOrNull null
                     jsonGenerator.generateStructuredJson(
                         modelName = modelName,
                         apiKey = apiKey,
@@ -119,10 +118,12 @@ class AiNaturalTransactionParser internal constructor(
                         schema = RESPONSE_SCHEMA,
                     )
                 }.orEmpty().trim()
+                if (aiSettings.cloudAiConsentRevision.first() != consentRevision) return@withContext withoutCloud
 
                 if (rawJson.isNotEmpty()) {
                     val drafts = parseJsonDrafts(rawJson, fallbackDate = today)
                     if (drafts.isNotEmpty()) {
+                        if (aiSettings.cloudAiConsentRevision.first() != consentRevision) return@withContext withoutCloud
                         return@withContext NaturalParseResult(
                             drafts = drafts,
                             confidence = 0.90f,
@@ -135,6 +136,7 @@ class AiNaturalTransactionParser internal constructor(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (e: Exception) {
+                if (aiSettings.cloudAiConsentRevision.first() != consentRevision) return@withContext withoutCloud
                 if (e is GeminiApiException && e.isQuotaOrAuthError()) {
                     sawQuotaOrAuthError = true
                     if (e.isInvalidApiKey()) break

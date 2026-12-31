@@ -39,6 +39,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Before
@@ -67,13 +68,11 @@ class BackupExportImportTest {
     private lateinit var budgetSettingsStore: BudgetSettingsStore
     private lateinit var advisorFeedbackStore: AdvisorFeedbackStore
     private lateinit var categoryLearningStore: CategoryLearningStoreImpl
-    private lateinit var autoCaptureBackupBridge: AutoCaptureBackupBridge
     private lateinit var preferencesStore: BackupPreferencesStore
     private lateinit var exporter: DataExporter
     private lateinit var importer: DataImporter
 
     private var currentAdvisorFeedbacks: Map<String, Int> = emptyMap()
-    private var currentAutoCapture: AutoCaptureBackupData? = null
 
     @Before
     fun setup() {
@@ -107,24 +106,12 @@ class BackupExportImportTest {
             }
         }
         categoryLearningStore = CategoryLearningStoreImpl(context)
-        autoCaptureBackupBridge = object : AutoCaptureBackupBridge(context) {
-            override suspend fun read(): AutoCaptureBackupData? = currentAutoCapture
-            override suspend fun restore(enabled: Boolean?, enabledPackages: Set<String>?) {
-                val prev = currentAutoCapture ?: AutoCaptureBackupData(false, emptySet())
-                currentAutoCapture = AutoCaptureBackupData(
-                    autoCaptureEnabled = enabled ?: prev.autoCaptureEnabled,
-                    enabledPackages = enabledPackages ?: prev.enabledPackages,
-                )
-            }
-        }
-
         preferencesStore = BackupPreferencesStore(
             appSettingsDataStore = appSettingsDataStore,
             budgetSettingsStore = budgetSettingsStore,
             aiSettingsDataStore = aiSettingsDataStore,
             advisorFeedbackStore = advisorFeedbackStore,
             categoryLearningStore = categoryLearningStore,
-            autoCaptureBackupBridge = autoCaptureBackupBridge,
             context = context,
         )
         exporter = DataExporter(
@@ -411,7 +398,7 @@ class BackupExportImportTest {
     }
 
     @Test
-    fun `v3 full backup round-trips all app settings AI flags learning store feedback and auto-capture`() = runTest {
+    fun `v3 backup round-trips portable settings and omits device-local consent`() = runTest {
         configureCustomPreferencesForExport()
         categoryLearningStore.learn(
             CategoryLearningEntry(
@@ -422,13 +409,11 @@ class BackupExportImportTest {
             ),
         )
         currentAdvisorFeedbacks = mapOf("adv_food_high" to 1, "adv_save_more" to -1)
-        currentAutoCapture = AutoCaptureBackupData(
-            autoCaptureEnabled = true,
-            enabledPackages = setOf("com.VCB", "com.mbmobile"),
-        )
-
         val json = exporter.exportToJson()
-        assertThat(JSONObject(json).getInt("version")).isEqualTo(BACKUP_VERSION)
+        val payload = JSONObject(json)
+        assertThat(payload.getInt("version")).isEqualTo(BACKUP_VERSION)
+        val prefs = payload.getJSONObject("data").getJSONObject("preferences")
+        CONSENT_FIELDS.forEach { assertThat(prefs.has(it)).isFalse() }
 
         resetPreferencesToDifferentValues()
         importer.importFromJson(json)
@@ -439,9 +424,6 @@ class BackupExportImportTest {
         assertThat(categoryLearningStore.read(CategoryLearningType.EXPENSE, setOf("COFFEE"), setOf("highlands")).vocabularySize)
             .isEqualTo(2)
         assertThat(currentAdvisorFeedbacks).containsExactly("adv_food_high", 1, "adv_save_more", -1)
-        assertThat(currentAutoCapture).isEqualTo(
-            AutoCaptureBackupData(true, setOf("com.VCB", "com.mbmobile")),
-        )
     }
 
     @Test
@@ -518,6 +500,41 @@ class BackupExportImportTest {
         aiSettingsDataStore.setSmartReceiptAiEnabled(true)
     }
 
+    @Test
+    fun `legacy backup cannot grant or revoke installed AI consent`() = runTest {
+        aiSettingsDataStore.setGeminiApiKey("test-only-key")
+        val base = JSONObject(exporter.exportToJson())
+        val prefs = base.getJSONObject("data").getJSONObject("preferences")
+        prefs.put("autoCaptureEnabled", true)
+        prefs.put("enabledPackages", JSONArray().put("synthetic.bank"))
+        prefs.put("cloudAiEnabled", true)
+        prefs.put("smartReceiptAiEnabled", true)
+        // Neither old booleans nor fabricated local confirmation markers can grant consent.
+        prefs.put("cloud_ai_local_consent_version", 1)
+        prefs.put("smart_receipt_local_consent_version", 1)
+        prefs.put("auto_capture_local_consent_version", 1)
+        importer.importFromJson(base.toString())
+        assertThat(aiSettingsDataStore.cloudAiEnabled.first()).isFalse()
+        assertThat(aiSettingsDataStore.smartReceiptAiEnabled.first()).isFalse()
+        assertThat(aiSettingsDataStore.geminiApiKey.first()).isEqualTo("test-only-key")
+
+        for (version in listOf(1, 2, BACKUP_VERSION)) {
+            base.put("version", version)
+            for (installed in listOf(false, true)) {
+                aiSettingsDataStore.setCloudAiEnabled(installed)
+                aiSettingsDataStore.setSmartReceiptAiEnabled(installed)
+                prefs.put("cloudAiEnabled", !installed)
+                prefs.put("smartReceiptAiEnabled", !installed)
+
+                importer.importFromJson(base.toString())
+
+                assertThat(aiSettingsDataStore.cloudAiEnabled.first()).isEqualTo(installed)
+                assertThat(aiSettingsDataStore.smartReceiptAiEnabled.first()).isEqualTo(installed)
+                assertThat(aiSettingsDataStore.geminiApiKey.first()).isEqualTo("test-only-key")
+            }
+        }
+    }
+
     private suspend fun resetPreferencesToDifferentValues() {
         appSettingsDataStore.setThemeColor("sand")
         appSettingsDataStore.setThemeMode("light")
@@ -540,7 +557,6 @@ class BackupExportImportTest {
         aiSettingsDataStore.setSmartReceiptAiEnabled(false)
         context.getSharedPreferences("notepay_category_habits", Context.MODE_PRIVATE).edit(commit = true) { clear() }
         currentAdvisorFeedbacks = emptyMap()
-        currentAutoCapture = AutoCaptureBackupData(false, emptySet())
     }
 
     private suspend fun assertRestoredV3Preferences() {
@@ -562,8 +578,16 @@ class BackupExportImportTest {
         assertThat(restored.homeBackgroundBlurEnabled).isTrue()
         assertThat(restored.homeSmartTipsDismissed).isTrue()
         assertThat(restored.homeBalanceHidden).isTrue()
-        assertThat(aiSettingsDataStore.cloudAiEnabled.first()).isFalse()
+        assertThat(aiSettingsDataStore.cloudAiEnabled.first()).isTrue()
         assertThat(aiSettingsDataStore.cloudModelName.first()).isEqualTo("gemini-3.8-flash")
-        assertThat(aiSettingsDataStore.smartReceiptAiEnabled.first()).isTrue()
+        assertThat(aiSettingsDataStore.smartReceiptAiEnabled.first()).isFalse()
+    }
+
+    private companion object {
+        val CONSENT_FIELDS = listOf(
+            "cloudAiEnabled", "smartReceiptAiEnabled", "autoCaptureEnabled", "enabledPackages",
+            "cloud_ai_local_consent_version", "smart_receipt_local_consent_version", "auto_capture_local_consent_version",
+            "cloud_consent_revision",
+        )
     }
 }

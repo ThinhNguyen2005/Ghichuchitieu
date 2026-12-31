@@ -81,10 +81,36 @@ configure() {
     # The instrumentation test observes and asserts the actual Configuration after launch.
     sleep 3
 }
+assert_ready_guest() {
+    local boot home_component home_package launch_status
+    boot="$(timeout 10s adb shell getprop sys.boot_completed | tr -d '\r')"
+    [[ "$boot" == "1" ]] || { echo 'ERROR: Android emulator boot incomplete'; exit 1; }
+    # Fresh locked/unresponsive launchers can steal hardware-key focus from
+    # otherwise valid Activity semantics. Establish the actual Home baseline
+    # before each suite; never dismiss or hide a system ANR.
+    timeout 30s adb shell cmd activity wait-for-broadcast-idle >/dev/null
+    home_component="$(timeout 15s adb shell cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME | tr -d '\r' | tail -n 1)"
+    [[ "$home_component" =~ ^[A-Za-z0-9._]+/[A-Za-z0-9._\$]+$ ]] ||
+        { echo 'ERROR: Home launcher is not resolved'; exit 1; }
+    home_package="${home_component%%/*}"
+    launch_status="$(timeout 30s adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.HOME | tr -d '\r' | sed -n 's/^Status: //p')"
+    [[ "$launch_status" == "ok" ]] || { echo 'ERROR: Home launcher did not launch cleanly'; exit 1; }
+    # A visible system error dialog, lock screen or other foreground window
+    # must fail closed. Inspect only the focus line; do not retain the dump.
+    timeout 15s adb shell dumpsys window | python3 -c '
+import re, sys
+package = sys.argv[1]
+focus = [line.strip() for line in sys.stdin if line.lstrip().startswith("mCurrentFocus=")]
+if len(focus) != 1 or not re.search(r"(?<![\w.])" + re.escape(package) + r"/", focus[0]):
+    raise SystemExit("ERROR: Home launcher does not own actual device window focus")
+print("PASS: boot complete and responsive Home launcher owns actual focus")
+' "$home_package"
+}
 execute_suite() {
     local profile="$1"
     shift
     rm -rf "$result_dir"
+    assert_ready_guest
     local code=0
     ./gradlew "$task" --stacktrace "$@" || code=$?
     mkdir -p "$collected/$profile"
