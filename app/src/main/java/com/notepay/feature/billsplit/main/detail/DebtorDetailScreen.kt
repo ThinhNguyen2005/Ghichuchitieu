@@ -21,6 +21,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -38,10 +39,59 @@ import com.notepay.core.designsystem.util.VietQrCardRenderer
 import com.notepay.core.designsystem.util.VietQrGenerator
 import com.notepay.domain.money.Money
 import com.notepay.feature.billsplit.main.BillSplitViewModel
+import com.notepay.feature.billsplit.main.useAdaptiveBillSplitActions
 import com.notepay.feature.billsplit.main.sheet.PaymentReconciliationSheet
 import com.notepay.feature.billsplit.main.sheet.isLocalForReconciliation
 import com.notepay.feature.billsplit.main.sheet.VietQrConfigFullScreenDialog
 import kotlinx.coroutines.launch
+
+/**
+ * At compact widths and large system text, keep the actual payment button
+ * outside the weighted history viewport. Regular layouts keep the old
+ * bottom-aligned footer and clearance.
+ */
+@Composable
+internal fun DebtorHistoryActionFrame(
+    showPayment: Boolean,
+    onPayment: () -> Unit,
+    header: @Composable () -> Unit,
+    content: @Composable ColumnScope.(Dp) -> Unit,
+) {
+    val stacked = useAdaptiveBillSplitActions()
+    val bottomPadding = when {
+        showPayment && stacked -> 16.dp
+        showPayment -> 104.dp
+        else -> 32.dp
+    }
+    Box(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize()) {
+            header()
+            content(bottomPadding)
+            if (showPayment && stacked) {
+                DebtorPaymentFooter(onPayment, Modifier.fillMaxWidth())
+            }
+        }
+        if (showPayment && !stacked) {
+            DebtorPaymentFooter(onPayment, Modifier.align(Alignment.BottomCenter).fillMaxWidth())
+        }
+    }
+}
+
+@Composable
+private fun DebtorPaymentFooter(onPayment: () -> Unit, modifier: Modifier) {
+    Surface(
+        color = AppTheme.colors.surface.copy(alpha = 0.96f),
+        border = BorderStroke(0.5.dp, AppTheme.colors.hairline),
+        modifier = modifier,
+    ) {
+        PrimaryActionButton(
+            text = stringResource(R.string.action_confirm_payment),
+            leadingIcon = Icons.Rounded.Payments,
+            onClick = onPayment,
+            modifier = Modifier.navigationBarsPadding().padding(horizontal = 16.dp, vertical = 12.dp),
+        )
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -162,14 +212,18 @@ fun DebtorDetailScreen(
             forceSoftBlurOnPhoto = true,
         )
 
-        Column(modifier = Modifier.fillMaxSize()) {
-            DebtorDetailHeader(
-                title = stringResource(R.string.debtor_detail_title, debtorName),
-                canShareQr = qrCardData != null,
-                onBack = onBack,
-                onShareQr = shareQrImage,
-            )
-
+        DebtorHistoryActionFrame(
+            showPayment = unpaidDebtorSplits.isNotEmpty(),
+            onPayment = { showReconciliationSheet = true },
+            header = {
+                DebtorDetailHeader(
+                    title = stringResource(R.string.debtor_detail_title, debtorName),
+                    canShareQr = qrCardData != null,
+                    onBack = onBack,
+                    onShareQr = shareQrImage,
+                )
+            },
+        ) { bottomPadding ->
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -203,7 +257,7 @@ fun DebtorDetailScreen(
                             start = 16.dp,
                             top = 8.dp,
                             end = 16.dp,
-                            bottom = if (unpaidDebtorSplits.isNotEmpty()) 104.dp else 32.dp,
+                            bottom = bottomPadding,
                         ),
                         verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
@@ -320,25 +374,6 @@ fun DebtorDetailScreen(
                 }
             }
         }
-
-        if (unpaidDebtorSplits.isNotEmpty()) {
-            Surface(
-                color = AppTheme.colors.surface.copy(alpha = 0.96f),
-                border = BorderStroke(0.5.dp, AppTheme.colors.hairline),
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth(),
-            ) {
-                PrimaryActionButton(
-                    text = stringResource(R.string.action_confirm_payment),
-                    leadingIcon = Icons.Rounded.Payments,
-                    onClick = { showReconciliationSheet = true },
-                    modifier = Modifier
-                        .navigationBarsPadding()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                )
-            }
-        }
     }
 
     qrConfigWallet?.let { wallet ->
@@ -407,7 +442,7 @@ fun DebtorDetailScreen(
 }
 
 @Composable
-private fun DebtorDetailHeader(
+internal fun DebtorDetailHeader(
     title: String,
     canShareQr: Boolean,
     onBack: () -> Unit,

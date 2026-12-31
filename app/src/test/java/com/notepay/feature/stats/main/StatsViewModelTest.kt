@@ -29,11 +29,14 @@ import io.mockk.verify
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.LocalDateTime
 import kotlinx.datetime.TimeZone
@@ -435,18 +438,22 @@ class StatsViewModelTest {
             walletId = 1L,
         )
         val older = tx.copy(id = 2L, amount = Money(25_000_00L), occurredAt = Instant.parse("2022-05-15T10:00:00Z"))
-        val updatedMonth = tx.copy(amount = Money(80_000_00L))
-        val monthlyQueryCount = AtomicInteger()
-        val secondMonthStarted = CompletableDeferred<Unit>()
         val allStarted = CompletableDeferred<Unit>()
         val cancelled = CompletableDeferred<Unit>()
         val allRows = CompletableDeferred<List<Transaction>>()
+        val freshMonthly = tx.copy(id = 3L, amount = Money(80_000_00L))
+        val monthlyStarted = CompletableDeferred<Unit>()
+        val monthlyRows = CompletableDeferred<List<Transaction>>()
+        val monthlyQueries = AtomicInteger()
         val repo = mockk<TransactionRepository> {
-            every { observeByRange(any(), Long.MAX_VALUE) } answers {
-                val query = monthlyQueryCount.incrementAndGet()
-                flow {
-                    if (query == 2) secondMonthStarted.complete(Unit)
-                    emit(listOf(if (query == 1) tx else updatedMonth))
+            every { observeByRange(any(), any()) } answers {
+                if (monthlyQueries.incrementAndGet() == 1) {
+                    flowOf(listOf(tx))
+                } else {
+                    flow {
+                        monthlyStarted.complete(Unit)
+                        emit(monthlyRows.await())
+                    }
                 }
             }
             every { observeAll() } returns flow {
@@ -473,28 +480,155 @@ class StatsViewModelTest {
 
             vm.selectRange(StatsRange.MONTH)
             cancelled.await()
-            // Cancellation can complete before flatMapLatest starts its next query.
-            // Wait for the actual second Flow and distinct fresh data, not a cached
-            // monthly replay that happens to have the same period label.
-            secondMonthStarted.await()
+            allRows.complete(listOf(tx, older))
             monthly = awaitItem()
-            while (monthly.isLoading || monthly.currentPeriod?.range != StatsRange.MONTH ||
-                monthly.totalExpense != updatedMonth.amount
-            ) monthly = awaitItem()
-            assertThat(monthly.totalExpense).isEqualTo(Money(80_000_00L))
-            assertThat(monthly.transactions.map { it.id }).containsExactly(1L)
+            while (monthly.currentPeriod?.range != StatsRange.MONTH) monthly = awaitItem()
+            // The second query must start, and stale rows from the first identical
+            // range must not appear as complete while its replacement is suspended.
+            assertThat(monthly.isLoading).isTrue()
+            assertThat(monthly.transactions).isEmpty()
+            monthlyStarted.await()
             verify(exactly = 2) { repo.observeByRange(any(), Long.MAX_VALUE) }
-            allRows.complete(listOf(updatedMonth, older))
             assertThat(vm.state.value.currentPeriod?.range).isEqualTo(StatsRange.MONTH)
-            assertThat(vm.state.value.transactions.map { it.id }).containsExactly(1L)
-            assertThat(vm.state.value.totalExpense).isEqualTo(Money(80_000_00L))
+            assertThat(vm.state.value.isLoading).isTrue()
+            monthlyRows.complete(listOf(freshMonthly))
+            monthly = awaitItem()
+            while (monthly.isLoading || monthly.currentPeriod?.range != StatsRange.MONTH) monthly = awaitItem()
+            assertThat(monthly.totalExpense).isEqualTo(Money(80_000_00L))
+            assertThat(monthly.transactions.map { it.id }).containsExactly(3L)
 
             vm.selectRange(StatsRange.ALL)
             var loaded = awaitItem()
             while (loaded.isLoading || loaded.currentPeriod?.range != StatsRange.ALL) loaded = awaitItem()
-            assertThat(loaded.totalExpense).isEqualTo(Money(105_000_00L))
+            assertThat(loaded.totalExpense).isEqualTo(Money(100_000_00L))
             assertThat(loaded.transactions.map { it.id }).containsExactly(1L, 2L)
             verify(exactly = 2) { repo.observeAll() }
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun `noncooperative all time cleanup cannot expose stale month or late all rows`() = runTest {
+        val tx = TestData.transaction(
+            id = 1L,
+            amount = Money(75_000_00L),
+            type = TransactionType.EXPENSE,
+            occurredAt = FIXED_NOW,
+            walletId = 1L,
+        )
+        val older = tx.copy(id = 2L, amount = Money(25_000_00L), occurredAt = Instant.parse("2022-05-15T10:00:00Z"))
+        val fresh = tx.copy(id = 3L, amount = Money(80_000_00L))
+        val allStarted = CompletableDeferred<Unit>()
+        val cancelledAll = CompletableDeferred<Unit>()
+        val releaseAll = CompletableDeferred<List<Transaction>>()
+        val attemptedLateEmit = CompletableDeferred<Unit>()
+        val finishedAll = CompletableDeferred<Unit>()
+        val monthlyStarted = CompletableDeferred<Unit>()
+        val monthlyRows = CompletableDeferred<List<Transaction>>()
+        val monthlyQueries = AtomicInteger()
+        val repo = mockk<TransactionRepository> {
+            every { observeByRange(any(), Long.MAX_VALUE) } answers {
+                if (monthlyQueries.incrementAndGet() == 1) flowOf(listOf(tx)) else flow {
+                    monthlyStarted.complete(Unit)
+                    emit(monthlyRows.await())
+                }
+            }
+            every { observeAll() } returns flow {
+                try {
+                    allStarted.complete(Unit)
+                    awaitCancellation()
+                } finally {
+                    cancelledAll.complete(Unit)
+                    try {
+                        // Model a source which does not finish its work promptly
+                        // when flatMapLatest cancels it. The old rows arrive late.
+                        val late = withContext(NonCancellable) { releaseAll.await() }
+                        attemptedLateEmit.complete(Unit)
+                        // Emit in the original canceled context, not NonCancellable:
+                        // ordinary Flow enforces cancellation and context preservation.
+                        emit(late)
+                    } finally {
+                        finishedAll.complete(Unit)
+                    }
+                }
+            }
+        }
+        val vm = createViewModel(listOf(tx), listOf(TestData.wallet(id = 1L)), transactionRepoOverride = repo)
+        try {
+            vm.state.test {
+                var state = awaitItem()
+                while (state.isLoading) state = awaitItem()
+                assertThat(state.transactions.map { it.id }).containsExactly(1L)
+                vm.selectRange(StatsRange.ALL)
+                while (state.currentPeriod?.range != StatsRange.ALL) state = awaitItem()
+                assertThat(state.isLoading).isTrue()
+                allStarted.await()
+
+                vm.selectRange(StatsRange.MONTH)
+                cancelledAll.await()
+                while (state.currentPeriod?.range != StatsRange.MONTH) state = awaitItem()
+                assertThat(state.isLoading).isTrue()
+                assertThat(state.transactions).isEmpty()
+                assertThat(vm.state.value.isLoading).isTrue()
+                assertThat(attemptedLateEmit.isCompleted).isFalse()
+                assertThat(finishedAll.isCompleted).isFalse()
+                assertThat(monthlyStarted.isCompleted).isFalse()
+                verify(exactly = 1) { repo.observeByRange(any(), Long.MAX_VALUE) }
+
+                releaseAll.complete(listOf(tx, older))
+                attemptedLateEmit.await()
+                finishedAll.await()
+                monthlyStarted.await()
+                verify(exactly = 2) { repo.observeByRange(any(), Long.MAX_VALUE) }
+                assertThat(vm.state.value.isLoading).isTrue()
+                assertThat(vm.state.value.transactions).isEmpty()
+
+                monthlyRows.complete(listOf(fresh))
+                do {
+                    state = awaitItem()
+                    assertThat(state.currentPeriod?.range).isEqualTo(StatsRange.MONTH)
+                    if (state.isLoading) {
+                        assertThat(state.transactions).isEmpty()
+                    } else {
+                        assertThat(state.transactions.map { it.id }).containsExactly(3L)
+                        assertThat(state.totalExpense).isEqualTo(Money(80_000_00L))
+                    }
+                } while (state.isLoading)
+                verify(exactly = 1) { repo.observeAll() }
+                cancelAndIgnoreRemainingEvents()
+            }
+        } finally {
+            releaseAll.complete(listOf(tx, older))
+            monthlyRows.complete(listOf(fresh))
+        }
+    }
+
+    @Test
+    fun `same bounded range across category and week selections reuses its query`() = runTest {
+        val tx = TestData.transaction(
+            id = 1L,
+            amount = Money(75_000_00L),
+            type = TransactionType.EXPENSE,
+            category = Category.FOOD,
+            occurredAt = FIXED_NOW,
+            walletId = 1L,
+        )
+        val repo = mockk<TransactionRepository> {
+            every { observeByRange(any(), Long.MAX_VALUE) } returns flowOf(listOf(tx))
+            every { observeAll() } returns flowOf(listOf(tx))
+        }
+        val vm = createViewModel(listOf(tx), listOf(TestData.wallet(id = 1L)), transactionRepoOverride = repo)
+        vm.state.test {
+            var loaded = awaitItem()
+            while (loaded.isLoading) loaded = awaitItem()
+            vm.selectCategory(Category.FOOD)
+            while (loaded.selectedCategory != Category.FOOD) loaded = awaitItem()
+            vm.selectRange(StatsRange.WEEK)
+            while (loaded.isLoading || loaded.currentPeriod?.range != StatsRange.WEEK) loaded = awaitItem()
+            assertThat(loaded.selectedCategory).isNull()
+            assertThat(loaded.totalExpense).isEqualTo(Money(75_000_00L))
+            verify(exactly = 1) { repo.observeByRange(any(), Long.MAX_VALUE) }
+            verify(exactly = 0) { repo.observeAll() }
             cancelAndIgnoreRemainingEvents()
         }
     }

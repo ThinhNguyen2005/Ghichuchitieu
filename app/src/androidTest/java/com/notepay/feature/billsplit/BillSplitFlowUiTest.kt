@@ -16,6 +16,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -45,15 +46,21 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.notepay.R
 import com.notepay.core.designsystem.formatter.MoneyFormatter
+import com.notepay.core.designsystem.formatter.PresentationDateFormatter
 import com.notepay.core.designsystem.theme.NotePayTheme
+import com.notepay.domain.model.BillSplit
 import com.notepay.domain.model.Category
 import com.notepay.domain.model.Transaction
 import com.notepay.domain.model.TransactionType
 import com.notepay.domain.money.Money
 import com.notepay.feature.billsplit.main.BillSplitActionFrame
 import com.notepay.feature.billsplit.main.BillSplitHeader
+import com.notepay.feature.billsplit.main.BillSplitItemState
 import com.notepay.feature.billsplit.main.BillSplitOverview
 import com.notepay.feature.billsplit.main.DebtorGroupRow
+import com.notepay.feature.billsplit.main.detail.DebtorDetailHeader
+import com.notepay.feature.billsplit.main.detail.DebtorHistoryActionFrame
+import com.notepay.feature.billsplit.main.detail.DebtorHistoryItemCard
 import com.notepay.feature.billsplit.main.sheet.BillSplitCreateSheet
 import kotlin.math.abs
 import kotlin.time.Instant
@@ -387,6 +394,129 @@ class BillSplitFlowUiTest {
         composeRule.runOnIdle { assertEquals(listOf("debtor", "qr"), actions) }
         create.performTouchInput { click() }
         composeRule.runOnIdle { assertEquals(listOf("debtor", "qr", "create"), actions) }
+    }
+
+    @Test
+    fun productionHistoryActions_keepLockedTextAndPaymentDistinctAtActualViewport() {
+        val arguments = InstrumentationRegistry.getArguments()
+        val expectedWidth = arguments.getString("expectedWidthDp")?.toInt()
+        val expectedFont = arguments.getString("expectedFontScale")?.toFloat()
+        val largeProfile = (expectedFont ?: 1f) >= 1.45f || (expectedWidth ?: 432) <= 360
+        var width = 0
+        var fontScale = 0f
+        val actions = mutableListOf<String>()
+        val linkedNote = if (largeProfile) "QA Linked Long Note" else "QA Link"
+        val linkedAmount = Money.fromMajorUnit(if (largeProfile) 123_456_789_012L else 11_000L)
+        val openNote = "QA First"
+        val openAmount = Money.fromMajorUnit(33_000L)
+        val linkedParent = sampleTransactions.first().copy(note = linkedNote, amount = linkedAmount)
+        val openParent = sampleTransactions.last().copy(note = openNote, amount = openAmount)
+        val linked = BillSplitItemState(
+            split = BillSplit(
+                id = 1L, transactionId = linkedParent.id, debtorName = "QA Debtor",
+                amount = linkedAmount, isPaid = true, memoCode = "QA-LINKED",
+                createdAt = Instant.fromEpochMilliseconds(1_000L),
+                paidAt = Instant.fromEpochMilliseconds(2_000L), reconciliationTxId = 999L,
+            ),
+            parentTransaction = linkedParent,
+        )
+        val unpaid = BillSplitItemState(
+            split = BillSplit(
+                id = 2L, transactionId = openParent.id, debtorName = "QA Debtor",
+                amount = openAmount, memoCode = "QA-OPEN",
+                createdAt = Instant.fromEpochMilliseconds(3_000L),
+            ),
+            parentTransaction = openParent,
+        )
+        val linkedTag = "actual_linked_history_card"
+        val unpaidTag = "actual_unpaid_history_card"
+        val listTag = "actual_history_list"
+        val footerLabel = context.getString(R.string.action_confirm_payment)
+        val lockedLabel = context.getString(R.string.feedback_reconciliation_locked)
+        val paidLabel = context.getString(R.string.debt_paid)
+        val linkedMoney = MoneyFormatter.format(linkedAmount)
+        val linkedDate = context.getString(
+            R.string.debt_dates_paid_format,
+            PresentationDateFormatter.formatDate(linked.split.createdAt),
+            PresentationDateFormatter.formatDate(linked.split.paidAt),
+        )
+        val openMoney = MoneyFormatter.format(openAmount)
+        val lockedDelete = context.getString(R.string.billsplit_history_delete_format, linkedNote, linkedMoney)
+        val openDelete = context.getString(R.string.billsplit_history_delete_format, openNote, openMoney)
+        composeRule.setContent {
+            val config = LocalConfiguration.current
+            width = config.screenWidthDp
+            fontScale = config.fontScale
+            NotePayTheme(darkTheme = false, reduceMotion = true) {
+                Box(Modifier.fillMaxSize().testTag("actual_history_host")) {
+                    DebtorHistoryActionFrame(
+                        showPayment = true,
+                        onPayment = { actions += "payment" },
+                        header = {
+                            DebtorDetailHeader(
+                                title = context.getString(R.string.debtor_detail_title, "QA Debtor"),
+                                canShareQr = false,
+                                onBack = {},
+                                onShareQr = {},
+                            )
+                        },
+                    ) { bottomPadding ->
+                        LazyColumn(
+                            modifier = Modifier.weight(1f).testTag(listTag),
+                            contentPadding = PaddingValues(
+                                start = 16.dp, top = 8.dp, end = 16.dp, bottom = bottomPadding,
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(16.dp),
+                        ) {
+                            item {
+                                DebtorHistoryItemCard(unpaid, { actions += "deleteOpen" }, Modifier.testTag(unpaidTag))
+                            }
+                            item {
+                                DebtorHistoryItemCard(linked, { actions += "deleteLocked" }, Modifier.testTag(linkedTag))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        composeRule.runOnIdle {
+            if (expectedWidth != null) assertTrue("Actual history width $width", abs(width - expectedWidth) <= 2)
+            if (expectedFont != null) assertEquals(expectedFont, fontScale, 0.01f)
+        }
+        if (expectedFont != null) assertEquals(expectedFont, composeRule.density.fontScale, 0.01f)
+        val host = composeRule.onNodeWithTag("actual_history_host").fetchSemanticsNode()
+        assertTrue("Actual history host width", abs(host.size.width - with(composeRule.density) { width.dp.toPx() }) <= 4f)
+
+        val list = composeRule.onNodeWithTag(listTag)
+        val footer = actualLabeledAction(hasText(footerLabel))
+        val footerBounds = assertTouchable(footer)
+        if (fontScale >= 1.45f || width <= 360) {
+            assertTrue("In-flow payment footer overlaps history list",
+                list.fetchSemanticsNode().boundsInRoot.bottom <= footerBounds.top + 2f)
+        }
+        assertFullTextVisible(footerLabel)
+        val linkedScope = hasAnyAncestor(hasTestTag(linkedTag))
+        list.performScrollToNode(hasTestTag(linkedTag))
+        for (label in listOf(linkedNote, paidLabel, linkedDate, linkedMoney, lockedLabel)) {
+            val field = composeRule.onNode(hasText(label) and linkedScope, useUnmergedTree = true)
+            field.performScrollTo()
+            assertFullTextVisible(label, linkedScope)
+            assertTrue("Linked history text covered by payment footer: $label",
+                field.fetchSemanticsNode().boundsInRoot.bottom <= footerBounds.top + 2f)
+        }
+        composeRule.onAllNodes(hasContentDescription(lockedDelete), useUnmergedTree = true).assertCountEquals(0)
+        composeRule.runOnIdle { assertTrue(actions.isEmpty()) }
+
+        val openScope = hasAnyAncestor(hasTestTag(unpaidTag))
+        list.performScrollToNode(hasTestTag(unpaidTag))
+        val delete = actualLabeledAction(hasContentDescription(openDelete), openScope)
+        delete.performScrollTo()
+        val deleteBounds = assertTouchable(delete)
+        assertFalse("Delete action overlaps payment footer", deleteBounds.overlaps(footerBounds))
+        delete.performTouchInput { click() }
+        composeRule.runOnIdle { assertEquals(listOf("deleteOpen"), actions) }
+        footer.performTouchInput { click() }
+        composeRule.runOnIdle { assertEquals(listOf("deleteOpen", "payment"), actions) }
     }
 
     private fun actualLabeledAction(
