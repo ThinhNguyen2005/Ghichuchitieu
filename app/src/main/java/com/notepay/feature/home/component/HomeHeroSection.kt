@@ -28,6 +28,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
@@ -44,17 +45,19 @@ import com.notepay.R
 import com.notepay.core.designsystem.component.effect.iosCardShadow
 import com.notepay.core.designsystem.component.surface.AppSurfaceCard
 import com.notepay.core.designsystem.theme.AppTheme
+import com.notepay.core.designsystem.util.CONTROL_ICON_CONTRAST
 import com.notepay.core.designsystem.util.LocalAuthUser
+import com.notepay.core.designsystem.util.readableOn
 import com.notepay.core.designsystem.util.rememberUserGreeting
+import com.notepay.core.designsystem.util.tintOnSurface
 import com.notepay.core.navigation.rememberNotePayHaptic
 import com.notepay.domain.model.AuthUser
 import com.notepay.domain.money.Money
-import androidx.compose.ui.graphics.vector.ImageVector
+import kotlin.time.Clock
 import kotlinx.datetime.DayOfWeek
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.number
 import kotlinx.datetime.toLocalDateTime
-import kotlin.time.Clock
 
 // `internal` because HomeScreen and recent feed share this horizontal screen margin.
 internal val ScreenHorizontalPadding = 16.dp
@@ -185,8 +188,10 @@ private fun HomeQuickActionTile(
 ) {
     val performHaptic = rememberNotePayHaptic()
     val tileShape = AppTheme.shapes.corner20
-    val surfaceColor = AppTheme.colors.surface.copy(alpha = if (AppTheme.colors.isLight) 0.94f else 0.88f)
+    val surfaceColor = AppTheme.colors.surface
     val badgeAlpha = if (AppTheme.colors.isLight) 0.12f else 0.22f
+    val badgeFill = action.accentColor.tintOnSurface(surfaceColor, badgeAlpha)
+    val badgeTint = action.accentColor.readableOn(badgeFill, CONTROL_ICON_CONTRAST)
     val label = stringResource(action.labelRes)
 
     AppSurfaceCard(
@@ -196,7 +201,7 @@ private fun HomeQuickActionTile(
         },
         shape = tileShape,
         containerColor = surfaceColor,
-        contentColor = AppTheme.colors.textPrimary,
+        contentColor = AppTheme.colors.textPrimary.readableOn(surfaceColor),
         elevated = false,
         useShadow = true,
         modifier = modifier.defaultMinSize(minHeight = if (stacked) 48.dp else 72.dp),
@@ -212,13 +217,13 @@ private fun HomeQuickActionTile(
                 Box(
                     modifier = Modifier
                         .size(36.dp)
-                        .background(action.accentColor.copy(alpha = badgeAlpha), CircleShape),
+                        .background(badgeFill, CircleShape),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         imageVector = action.icon,
                         contentDescription = null,
-                        tint = action.accentColor,
+                        tint = badgeTint,
                         modifier = Modifier.size(18.dp),
                     )
                 }
@@ -226,7 +231,7 @@ private fun HomeQuickActionTile(
                     text = label,
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold,
-                    color = AppTheme.colors.textPrimary,
+                    color = AppTheme.colors.textPrimary.readableOn(surfaceColor),
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
@@ -243,13 +248,13 @@ private fun HomeQuickActionTile(
                 Box(
                     modifier = Modifier
                         .size(36.dp)
-                        .background(action.accentColor.copy(alpha = badgeAlpha), CircleShape),
+                        .background(badgeFill, CircleShape),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         imageVector = action.icon,
                         contentDescription = null,
-                        tint = action.accentColor,
+                        tint = badgeTint,
                         modifier = Modifier.size(18.dp),
                     )
                 }
@@ -257,7 +262,7 @@ private fun HomeQuickActionTile(
                     text = label,
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold,
-                    color = AppTheme.colors.textPrimary,
+                    color = AppTheme.colors.textPrimary.readableOn(surfaceColor),
                     textAlign = TextAlign.Center,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
@@ -281,11 +286,15 @@ private fun HomeGreetingBar(
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(modifier = Modifier.weight(1f)) {
+        Column(
+            modifier = Modifier.weight(1f)
+                .background(AppTheme.colors.surface, AppTheme.shapes.corner16)
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+        ) {
             Text(
                 text = rememberHomeDateLabel(),
                 style = AppTheme.typography.eyebrow,
-                color = AppTheme.colors.textSecondary,
+                color = AppTheme.colors.textSecondary.readableOn(AppTheme.colors.surface),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -293,7 +302,7 @@ private fun HomeGreetingBar(
             Text(
                 text = greeting,
                 style = AppTheme.typography.displaySerif,
-                color = AppTheme.colors.textPrimary,
+                color = AppTheme.colors.textPrimary.readableOn(AppTheme.colors.surface),
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )

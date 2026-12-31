@@ -42,7 +42,10 @@ import com.notepay.R
 import com.notepay.core.designsystem.component.effect.iosCardShadow
 import com.notepay.core.designsystem.formatter.MoneyFormatter
 import com.notepay.core.designsystem.theme.AppTheme
+import com.notepay.core.designsystem.util.CONTROL_ICON_CONTRAST
 import com.notepay.core.designsystem.util.WalletUiHelper
+import com.notepay.core.designsystem.util.readableOn
+import com.notepay.core.designsystem.util.tintOnSurface
 import com.notepay.core.navigation.rememberNotePayHaptic
 import com.notepay.domain.model.CurrencyConverter
 import com.notepay.domain.model.SharedWalletRole
@@ -66,6 +69,8 @@ internal fun WalletAssetCard(
     val performHaptic = rememberNotePayHaptic()
     val wallet = item.wallet
     val colorValue = WalletUiHelper.getColor(wallet.colorKey)
+    val cardSurface = AppTheme.colors.surface
+    val iconFill = colorValue.tintOnSurface(cardSurface, 0.14f)
     val typeLabel = stringResource(WalletUiHelper.getWalletTypeTitleRes(wallet.type))
     val isForeign = !wallet.currencyCode.equals("VND", ignoreCase = true)
     val primaryBalanceText = if (isForeign) {
@@ -83,7 +88,7 @@ internal fun WalletAssetCard(
     var menuExpanded by remember { mutableStateOf(false) }
 
     val cardBorder = if (wallet.isActive) {
-        BorderStroke(1.5.dp, AppTheme.colors.sand)
+        BorderStroke(1.5.dp, AppTheme.colors.sand.readableOn(cardSurface, CONTROL_ICON_CONTRAST))
     } else {
         BorderStroke(0.5.dp, AppTheme.colors.hairline)
     }
@@ -99,7 +104,7 @@ internal fun WalletAssetCard(
                 onClick = onClick,
             ),
         shape = AppTheme.shapes.corner20,
-        colors = CardDefaults.cardColors(containerColor = AppTheme.colors.surface),
+        colors = CardDefaults.cardColors(containerColor = cardSurface),
         border = cardBorder,
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
     ) {
@@ -118,14 +123,14 @@ internal fun WalletAssetCard(
                     modifier = Modifier
                         .size(48.dp)
                         .clip(AppTheme.shapes.corner16)
-                        .background(colorValue.copy(alpha = 0.14f)),
+                        .background(iconFill),
                     contentAlignment = Alignment.Center,
                 ) {
                     WalletAppIcon(
                         wallet = wallet,
                         modifier = Modifier,
                         iconSize = 24.dp,
-                        tint = colorValue,
+                        tint = colorValue.readableOn(iconFill, CONTROL_ICON_CONTRAST),
                         contentDescription = null,
                     )
                 }
@@ -142,7 +147,7 @@ internal fun WalletAssetCard(
                             text = wallet.name,
                             style = AppTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
-                            color = AppTheme.colors.textPrimary,
+                            color = AppTheme.colors.textPrimary.readableOn(cardSurface),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false),
@@ -152,7 +157,7 @@ internal fun WalletAssetCard(
                                 modifier = Modifier
                                     .size(7.dp)
                                     .clip(CircleShape)
-                                    .background(AppTheme.colors.sand),
+                                    .background(AppTheme.colors.sand.readableOn(cardSurface, CONTROL_ICON_CONTRAST)),
                             )
                         }
                         if (wallet.isShared) {
@@ -163,7 +168,7 @@ internal fun WalletAssetCard(
                     Text(
                         text = primaryBalanceText,
                         style = AppTheme.typography.amountCard,
-                        color = if (item.balance.amountInCents < 0L) AppTheme.colors.error else AppTheme.colors.textPrimary,
+                        color = (if (item.balance.amountInCents < 0L) AppTheme.colors.error else AppTheme.colors.textPrimary).readableOn(cardSurface),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -179,7 +184,7 @@ internal fun WalletAssetCard(
                                 wallet.currencyCode.uppercase(Locale.ROOT),
                             ),
                             style = AppTheme.typography.bodySmall,
-                            color = AppTheme.colors.textSecondary,
+                            color = AppTheme.colors.textSecondary.readableOn(cardSurface),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false),
@@ -191,7 +196,7 @@ internal fun WalletAssetCard(
                                     MoneyFormatter.format(item.convertedBalanceVnd),
                                 ),
                                 style = AppTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                color = AppTheme.colors.textMuted,
+                                color = AppTheme.colors.textMuted.readableOn(cardSurface),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -208,7 +213,7 @@ internal fun WalletAssetCard(
                             Icon(
                                 imageVector = Icons.Rounded.MoreVert,
                                 contentDescription = stringResource(R.string.cd_wallet_actions_more, wallet.name),
-                                tint = AppTheme.colors.textSecondary,
+                                tint = AppTheme.colors.textSecondary.readableOn(cardSurface, CONTROL_ICON_CONTRAST),
                             )
                         }
                         WalletOverflowMenu(

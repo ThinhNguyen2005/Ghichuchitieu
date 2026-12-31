@@ -78,16 +78,17 @@ import com.notepay.core.designsystem.feedback.NotePayStatusBanner
 import com.notepay.core.designsystem.feedback.UiFeedback
 import com.notepay.core.designsystem.formatter.MoneyFormatter
 import com.notepay.core.designsystem.theme.AppTheme
+import com.notepay.core.designsystem.util.readableOn
 import com.notepay.domain.model.SharedWalletInvite
 import com.notepay.domain.model.SharedWalletMember
 import com.notepay.domain.model.SharedWalletRole
 import com.notepay.domain.money.Money
+import java.util.Locale
+import kotlin.time.Instant
 import kotlinx.coroutines.launch
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.number
 import kotlinx.datetime.toLocalDateTime
-import java.util.Locale
-import kotlin.time.Instant
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -588,7 +589,7 @@ internal fun RoleBadge(role: SharedWalletRole) {
             text = stringResource(labelRes),
             style = MaterialTheme.typography.labelSmall,
             fontWeight = FontWeight.SemiBold,
-            color = textColor,
+            color = textColor.readableOn(containerColor),
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
