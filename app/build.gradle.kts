@@ -70,6 +70,11 @@ val resolvedVersionCode = providers.environmentVariable("NOTEPAY_VERSION_CODE")
 
 val unitTestCoverageEnabled = providers.gradleProperty("notepay.enableUnitTestCoverage").orNull == "true"
 
+// Local QA may suppress, never authorize, the optional cloud receipt fallback.
+val disableSmartReceiptForQa = providers.gradleProperty("notepay.qa.disableSmartReceiptFallback")
+    .map { value -> value.toBooleanStrict() }
+    .orElse(false)
+
 android {
     namespace = "com.notepay"
     compileSdk = 37
@@ -83,6 +88,7 @@ android {
         versionName = resolvedVersionName
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables { useSupportLibrary = true }
+        buildConfigField("boolean", "ALLOW_SMART_RECEIPT_FALLBACK", "true")
         buildConfigField("String", "WEB_CLIENT_ID", "\"$resolvedWebClientId\"")
         buildConfigField("String", "SUPABASE_URL", "\"$resolvedSupabaseUrl\"")
         buildConfigField("String", "SUPABASE_ANON_KEY", "\"$resolvedSupabaseAnonKey\"")
@@ -121,6 +127,7 @@ android {
     buildTypes {
         debug {
             enableUnitTestCoverage = unitTestCoverageEnabled
+            buildConfigField("boolean", "ALLOW_SMART_RECEIPT_FALLBACK", (!disableSmartReceiptForQa.get()).toString())
             isMinifyEnabled = false
             applicationIdSuffix = ".debug"
         }

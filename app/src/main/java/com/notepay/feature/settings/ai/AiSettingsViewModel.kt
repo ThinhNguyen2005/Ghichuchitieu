@@ -36,7 +36,7 @@ sealed interface ApiKeySaveState {
 @Immutable
 data class AiSettingsUiState(
     val apiKey: String? = null,
-    val cloudAiEnabled: Boolean = true,
+    val cloudAiEnabled: Boolean = false,
     val cloudModelName: String = AiSettingsDataStore.DEFAULT_MODEL,
     val availableModels: List<String> = AiSettingsDataStore.AVAILABLE_MODELS,
     val smartReceiptAiEnabled: Boolean = false,
