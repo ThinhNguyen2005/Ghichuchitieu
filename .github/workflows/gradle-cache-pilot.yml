@@ -1,0 +1,65 @@
+name: Gradle cache pilot
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/gradle-cache-pilot.yml'
+      - '.github/qa/notepay-gradle-cache.py'
+      - '.github/qa/test_notepay_gradle_cache.py'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gradle-cache-pilot-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  benchmark:
+    name: ${{ matrix.flavor }}Debug cache pilot
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ github.event_name == 'pull_request' && 40 || 180 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        flavor: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["Full","Play"]' || '["Full"]') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          distribution: jetbrains
+          java-version: '21'
+      - name: Verify harness controls
+        run: python3 -B .github/qa/test_notepay_gradle_cache.py
+      - name: Verify Android SDK platform
+        run: |
+          set -eu
+          if ! test -f "$ANDROID_HOME/platforms/android-37/android.jar"; then
+            sdkmanager "platforms;android-37"
+          fi
+      - name: Run isolated Android cache experiment
+        env:
+          FLAVOR: ${{ matrix.flavor }}
+        run: |
+          set -euo pipefail
+          args=()
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then args+=(--smoke); fi
+          python3 -B .github/qa/notepay-gradle-cache.py --flavor "$FLAVOR" \
+            --out "$RUNNER_TEMP/notepay-gradle-cache-report" "${args[@]}"
+      - name: Append benchmark summary
+        if: always()
+        run: |
+          file="$RUNNER_TEMP/notepay-gradle-cache-report/summary.md"
+          if [[ -f "$file" ]]; then cat "$file" >> "$GITHUB_STEP_SUMMARY"; fi
+      - name: Retain only anonymous measurements
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: notepay-gradle-cache-${{ matrix.flavor }}
+          path: ${{ runner.temp }}/notepay-gradle-cache-report/
+          retention-days: 7
+          if-no-files-found: ignore
