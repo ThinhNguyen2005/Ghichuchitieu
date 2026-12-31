@@ -980,9 +980,102 @@ class ProductionLedgerJourneyTest {
         assertTrue("Action covered by payment footer", semantic.boundsInRoot.bottom <= footer.boundsInRoot.top + 2f)
     }
 
+    private fun historyRouteEvidence(): String {
+        val known = linkedMapOf(
+            "billSplitTitle" to hasText(label(R.string.bill_split_title)),
+            "debtorTitle" to hasText(english.getString(R.string.debtor_detail_title, "QA Debtor")),
+            "debtorCard" to (hasText("QA Debtor") and hasClickAction()),
+            "confirmPayment" to clickText(R.string.action_confirm_payment),
+            "createFab" to clickText(R.string.billsplit_create_cta),
+            "priorTransactionFeedback" to hasText(label(R.string.feedback_transaction_created)),
+            "priorSplitFeedback" to hasText(label(R.string.feedback_bill_split_created)),
+            "dialog" to isDialog(),
+            "scrollContainers" to hasScrollAction(),
+        )
+        return known.map { (name, matcher) ->
+            val nodes = compose.onAllNodes(matcher)
+            "$name=${nodes.fetchSemanticsNodes().mapIndexed { index, node ->
+                "visible=${nodes[index].isDisplayed()},bounds=${node.boundsInRoot}"
+            }}"
+        }.joinToString(", ")
+    }
+
     private fun openHistoryRoute() {
-        scrollAndClick(hasText("QA Debtor") and hasClickAction())
-        awaitDisplayed(hasText(english.getString(R.string.debtor_detail_title, "QA Debtor")))
+        val list = hasScrollAction()
+        val debtor = hasText("QA Debtor") and hasClickAction() and hasAnyAncestor(list)
+        val title = hasText(english.getString(R.string.debtor_detail_title, "QA Debtor"))
+        val fab = clickText(R.string.billsplit_create_cta)
+        val feedback = hasText(label(R.string.feedback_transaction_created)) or
+            hasText(label(R.string.feedback_bill_split_created))
+        val feedbackSurface = SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite) and
+            (feedback or hasAnyDescendant(feedback))
+        val minVisiblePx = with(compose.density) { 48.dp.toPx() }
+        val gutterPx = with(compose.density) { 8.dp.toPx() }
+        var beforeTap = "<target not captured>"
+        try {
+            awaitDisplayed(hasText(label(R.string.bill_split_title)))
+            assertEquals("No modal should obscure the history row", 0, displayedIndices(isDialog()).size)
+            for (step in 0..6) {
+                val viewportNode = awaitDisplayed(list)
+                val viewport = viewportNode.fetchSemanticsNode().boundsInRoot
+                val visible = displayedIndices(debtor)
+                check(visible.size <= 1) { "Ambiguous debtor card" }
+                var scrollForward = true
+                if (visible.size == 1) {
+                    val target = awaitDisplayed(debtor).assertIsEnabled()
+                    val raw = target.getUnclippedBoundsInRoot()
+                    val clipped = target.fetchSemanticsNode().boundsInRoot
+                    val pointer = clipped.center
+                    val fabBounds = displayedIndices(fab).map {
+                        compose.onAllNodes(fab)[it].fetchSemanticsNode().boundsInRoot
+                    }
+                    val host = compose.onAllNodes(feedbackSurface, useUnmergedTree = true)
+                    val feedbackBounds = host.fetchSemanticsNodes().mapIndexedNotNull { index, node ->
+                        node.boundsInRoot.takeIf { host[index].isDisplayed() }
+                    }
+                    beforeTap = "target=$raw, clipped=$clipped, pointer=$pointer, list=$viewport, " +
+                        "fab=$fabBounds, feedback=$feedbackBounds"
+                    assertTrue(
+                        "Visible feedback needs an identifiable actual host: $beforeTap",
+                        displayedIndices(feedback).isEmpty() || feedbackBounds.isNotEmpty(),
+                    )
+                    assertTrue(
+                        "Prior feedback must not intercept history card: $beforeTap",
+                        feedbackBounds.none { it.contains(pointer) },
+                    )
+                    val usable = clipped.width >= minVisiblePx && clipped.height >= minVisiblePx &&
+                        viewport.contains(pointer) && fabBounds.none { it.contains(pointer) }
+                    if (usable) {
+                        target.performTouchInput { click() }
+                        awaitDisplayed(title)
+                        return
+                    }
+                    scrollForward = pointer.y >= viewport.center.y
+                }
+                if (step == 6) break
+                val before = viewportNode.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value()
+                viewportNode.performTouchInput {
+                    val startY = if (scrollForward) height * 0.8f else height * 0.2f
+                    val endY = if (scrollForward) height * 0.2f else height * 0.8f
+                    swipe(Offset(gutterPx, startY), Offset(gutterPx, endY), durationMillis = 400)
+                }
+                compose.waitForIdle()
+                val after = awaitDisplayed(list).fetchSemanticsNode()
+                    .config[SemanticsProperties.VerticalScrollAxisRange].value()
+                assertTrue(
+                    "History list did not reveal debtor card: $before to $after",
+                    if (scrollForward) after > before else after < before,
+                )
+            }
+            throw AssertionError("No unobstructed 48dp history card target in actual list")
+        } catch (failure: Throwable) {
+            throw AssertionError(
+                "Actual history route did not open; beforeTap=$beforeTap; current=${runCatching {
+                    historyRouteEvidence()
+                }.getOrDefault("<unavailable>")}",
+                failure,
+            )
+        }
     }
 
     private fun dialogAction(@StringRes id: Int): SemanticsMatcher =

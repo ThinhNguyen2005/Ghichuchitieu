@@ -95,15 +95,49 @@ assert_ready_guest() {
     home_package="${home_component%%/*}"
     launch_status="$(timeout 30s adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.HOME | tr -d '\r' | sed -n 's/^Status: //p')"
     [[ "$launch_status" == "ok" ]] || { echo 'ERROR: Home launcher did not launch cleanly'; exit 1; }
-    # A visible system error dialog, lock screen or other foreground window
-    # must fail closed. Inspect only the focus line; do not retain the dump.
-    timeout 15s adb shell dumpsys window | python3 -c '
-import re, sys
-package = sys.argv[1]
-focus = [line.strip() for line in sys.stdin if line.lstrip().startswith("mCurrentFocus=")]
-if len(focus) != 1 or not re.search(r"(?<![\w.])" + re.escape(package) + r"/", focus[0]):
-    raise SystemExit("ERROR: Home launcher does not own actual device window focus")
-print("PASS: boot complete and responsive Home launcher owns actual focus")
+    # One Home launch only. Allow the actual asynchronous focus handoff
+    # within the existing 15s budget, but only for an explicit null focus
+    # or the expected launcher startup window. Never dismiss another window.
+    timeout 15s python3 -c '
+import re, subprocess, sys, time
+
+def focus_state(dump, package):
+    focus = [line.strip().partition("=")[2].strip() for line in dump.splitlines()
+             if line.lstrip().startswith("mCurrentFocus=")]
+    if len(focus) != 1:
+        return "invalid"
+    value = focus[0]
+    if value == "null":
+        return "transient"
+    prefix = r"Window\{[0-9a-fA-F]+\s+u\d+\s+"
+    activity = re.escape(package) + r"/[A-Za-z0-9_.$]+\}"
+    if re.fullmatch(prefix + activity, value):
+        return "home"
+    startup = r"(?:Splash Screen|Starting) " + re.escape(package) + r"\}"
+    if re.fullmatch(prefix + startup, value):
+        return "transient"
+    return "other"
+
+if __name__ == "__main__":
+    deadline = time.monotonic() + 14
+    while time.monotonic() < deadline:
+        remaining = deadline - time.monotonic()
+        try:
+            result = subprocess.run(
+                ["adb", "shell", "dumpsys", "window"], check=True,
+                capture_output=True, text=True, timeout=max(0.1, min(3, remaining)),
+            )
+        except (OSError, subprocess.SubprocessError):
+            raise SystemExit("ERROR: Home focus query failed")
+        state = focus_state(result.stdout, sys.argv[1])
+        if state == "home":
+            print("PASS: boot complete and responsive Home launcher owns actual focus")
+            break
+        if state != "transient":
+            raise SystemExit("ERROR: Home focus is invalid or owned by another window")
+        time.sleep(min(0.5, max(0, deadline - time.monotonic())))
+    else:
+        raise SystemExit("ERROR: Home focus handoff did not complete in readiness budget")
 ' "$home_package"
 }
 execute_suite() {
