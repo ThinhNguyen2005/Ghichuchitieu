@@ -10,6 +10,7 @@ import com.notepay.data.local.dao.DebtDao
 import com.notepay.data.local.dao.SyncOutboxDao
 import com.notepay.data.local.entity.TransactionEntity
 import com.notepay.data.local.entity.WalletEntity
+import com.notepay.data.local.entity.BillSplitCreateReceiptEntity
 import com.notepay.data.local.entity.BillSplitEntity
 import com.notepay.data.local.entity.SubscriptionEntity
 import com.notepay.data.local.entity.DebtEntity
@@ -21,12 +22,13 @@ import com.notepay.data.local.entity.SyncOutboxEntity
         TransactionEntity::class,
         WalletEntity::class,
         BillSplitEntity::class,
+        BillSplitCreateReceiptEntity::class,
         SubscriptionEntity::class,
         DebtEntity::class,
         DebtPaymentEntity::class,
         SyncOutboxEntity::class,
     ],
-    version = 13,
+    version = 14,
     exportSchema = true,
 )
 abstract class NotePayDatabase : RoomDatabase() {
@@ -279,6 +281,25 @@ abstract class NotePayDatabase : RoomDatabase() {
                 db.execSQL(
                     "CREATE INDEX IF NOT EXISTS `index_bill_splits_reconciliation_tx_id` " +
                         "ON `bill_splits` (`reconciliation_tx_id`)",
+                )
+            }
+        }
+        val MIGRATION_13_14 = object : androidx.room.migration.Migration(13, 14) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `bill_split_create_receipts` (
+                        `request_id` TEXT NOT NULL,
+                        `transaction_id` INTEGER NOT NULL,
+                        `payload_hash` TEXT NOT NULL,
+                        PRIMARY KEY(`request_id`),
+                        FOREIGN KEY(`transaction_id`) REFERENCES `transactions`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_bill_split_create_receipts_transaction_id` " +
+                        "ON `bill_split_create_receipts` (`transaction_id`)",
                 )
             }
         }

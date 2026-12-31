@@ -1,5 +1,6 @@
 package com.notepay.data.local
 
+import android.database.sqlite.SQLiteConstraintException
 import androidx.room.Room
 import com.google.common.truth.Truth.assertThat
 import com.notepay.data.local.dao.BillSplitDao
@@ -8,6 +9,13 @@ import com.notepay.data.local.dao.WalletDao
 import com.notepay.data.local.entity.BillSplitEntity
 import com.notepay.data.local.entity.TransactionEntity
 import com.notepay.data.local.entity.WalletEntity
+import com.notepay.data.mapper.BillSplitMapper
+import com.notepay.data.repository.BillSplitRepositoryImpl
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.After
@@ -17,6 +25,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import kotlin.test.assertFailsWith
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], manifest = Config.NONE)
@@ -190,6 +199,90 @@ class BillSplitDaoTest {
 
         val paid = billSplitDao.observePaid().first()
         assertThat(paid.map { it.memoCode }).containsExactly("NP-P2", "NP-P1").inOrder()
+    }
+
+    @Test
+    fun createOnce_twoConcurrentSubmitsWriteOneGroupAndCorrectTotal() = runTest {
+        val transactionId = seedWalletAndTransaction()
+        val repository = BillSplitRepositoryImpl(billSplitDao, BillSplitMapper(), db, Dispatchers.IO)
+        val amounts = listOf("An" to 1_000_000L, "Bình" to 2_000_000L)
+        val entered = Channel<Unit>(capacity = 2)
+        val start = CompletableDeferred<Unit>()
+        val attempts = List(2) {
+            async(Dispatchers.IO) {
+                entered.send(Unit)
+                start.await()
+                repository.createOnce("same-request", transactionId, amounts)
+            }
+        }
+        repeat(2) { entered.receive() }
+        start.complete(Unit)
+
+        assertThat(attempts.awaitAll()).containsExactly(true, true)
+        val rows = billSplitDao.getAll()
+        assertThat(rows.map { it.debtorName to it.amountCents }).containsExactlyElementsIn(amounts)
+        assertThat(rows.sumOf { it.amountCents }).isEqualTo(3_000_000L)
+        assertThat(billSplitDao.getCreateReceipt("same-request")).isNotNull()
+    }
+
+    @Test
+    fun createOnce_childInsertFailureRollsBackReceiptAndRows_thenSameRequestRetries() = runTest {
+        val transactionId = seedWalletAndTransaction()
+        val repository = BillSplitRepositoryImpl(billSplitDao, BillSplitMapper(), db, Dispatchers.IO)
+        val amounts = listOf("An" to 1_000_000L, "Bình" to 2_000_000L)
+        db.openHelper.writableDatabase.execSQL(
+            """
+            CREATE TRIGGER fail_second_split BEFORE INSERT ON bill_splits
+            WHEN NEW.debtor_name = 'Bình'
+            BEGIN SELECT RAISE(ABORT, 'synthetic SQLite write error'); END
+            """.trimIndent(),
+        )
+
+        assertFailsWith<SQLiteConstraintException> { repository.createOnce("failed-request", transactionId, amounts) }
+        assertThat(billSplitDao.getAll()).isEmpty()
+        assertThat(billSplitDao.getCreateReceipt("failed-request")).isNull()
+
+        db.openHelper.writableDatabase.execSQL("DROP TRIGGER fail_second_split")
+        assertThat(repository.createOnce("failed-request", transactionId, amounts)).isTrue()
+        assertThat(billSplitDao.getAll().sumOf { it.amountCents }).isEqualTo(3_000_000L)
+        assertThat(billSplitDao.getAll()).hasSize(2)
+    }
+
+    @Test
+    fun createOnce_distinctDraftsWithIdenticalNamesAmountsAndMemoRemainValid() = runTest {
+        val transactionId = seedWalletAndTransaction()
+        val repository = BillSplitRepositoryImpl(billSplitDao, BillSplitMapper(), db, Dispatchers.IO)
+        val amounts = listOf("An" to 1_000_000L)
+        assertThat(repository.createOnce("draft-a", transactionId, amounts)).isTrue()
+        val firstId = billSplitDao.getAll().single().id
+        assertThat(repository.createOnce("draft-b", transactionId, amounts)).isTrue()
+        assertThat(repository.createOnce("draft-a", transactionId, listOf("An" to 2_000_000L))).isFalse()
+        val rows = billSplitDao.getAll()
+        assertThat(rows).hasSize(2)
+        assertThat(rows.map { it.id }.toSet()).hasSize(2)
+        assertThat(rows.map { it.memoCode }.toSet()).hasSize(1)
+        assertThat(rows.sumOf { it.amountCents }).isEqualTo(2_000_000L)
+
+        // A replay is not a new write, nor can it recreate an intentionally deleted receivable.
+        billSplitDao.delete(firstId)
+        assertThat(repository.createOnce("draft-a", transactionId, amounts)).isTrue()
+        assertThat(billSplitDao.getAll()).hasSize(1)
+    }
+
+    @Test
+    fun createOnce_rejectsExpenseReducedWhileEditingWithoutConsumingDraft() = runTest {
+        val transactionId = seedWalletAndTransaction()
+        val repository = BillSplitRepositoryImpl(billSplitDao, BillSplitMapper(), db, Dispatchers.IO)
+        val amounts = listOf("An" to 1_000_000L)
+        val original = requireNotNull(transactionDao.getById(transactionId))
+        transactionDao.upsert(original.copy(amountCents = 500_000L))
+
+        assertFailsWith<IllegalArgumentException> { repository.createOnce("stale-total", transactionId, amounts) }
+        assertThat(billSplitDao.getAll()).isEmpty()
+        assertThat(billSplitDao.getCreateReceipt("stale-total")).isNull()
+
+        assertThat(repository.createOnce("stale-total", transactionId, listOf("An" to 500_000L))).isTrue()
+        assertThat(billSplitDao.getAll().single().amountCents).isEqualTo(500_000L)
     }
 
     private suspend fun seedWallet(): Long = walletDao.upsert(

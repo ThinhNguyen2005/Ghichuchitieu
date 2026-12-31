@@ -1,0 +1,50 @@
+name: Temporary BillSplit Room v14 Schema Export
+on:
+  push:
+    branches: [fix/issue-85-billsplit-create-once]
+permissions:
+  contents: read
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Generate Room v14 with the Android Full compiler
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          previous="app/schemas/com.notepay.data.local.NotePayDatabase/13.json"
+          schema="app/schemas/com.notepay.data.local.NotePayDatabase/14.json"
+          expected="7a17ed50e220533584816f9eb2b430f43fc85239b7c465be8da2cac6561d24cd"
+          printf '%s  %s\n' "$expected" "$previous" | sha256sum --check
+          test ! -e "$schema"
+          ./gradlew :app:kspFullDebugKotlin --max-workers=1 --no-build-cache --rerun-tasks --stacktrace
+          printf '%s  %s\n' "$expected" "$previous" | sha256sum --check
+          python - "$schema" <<'PY'
+          import json
+          import re
+          import sys
+          with open(sys.argv[1], encoding="utf-8") as source:
+              schema = json.load(source)["database"]
+          assert schema["version"] == 14
+          assert re.fullmatch("[0-9a-f]{32}", schema["identityHash"])
+          receipt = next(entity for entity in schema["entities"] if entity["tableName"] == "bill_split_create_receipts")
+          assert receipt["primaryKey"]["columnNames"] == ["request_id"]
+          assert any(fk["onDelete"] == "CASCADE" and fk["table"] == "transactions" for fk in receipt["foreignKeys"])
+          print("Room identity:", schema["identityHash"])
+          PY
+          sha256sum "$schema"
+          base64 -w 76 "$schema" | sed 's/^/ROOM_SCHEMA_14_B64:/'
+      - uses: actions/upload-artifact@v7
+        with:
+          name: room-schema-v14
+          path: app/schemas/com.notepay.data.local.NotePayDatabase/14.json
+          if-no-files-found: error

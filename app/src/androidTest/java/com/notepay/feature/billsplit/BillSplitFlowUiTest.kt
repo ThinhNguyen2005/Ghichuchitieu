@@ -1,5 +1,6 @@
 package com.notepay.feature.billsplit
 
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -107,7 +108,45 @@ class BillSplitFlowUiTest {
         )
     }
 
+    @Test
+    fun saveFailureKeepsEnteredAmountsAndAllowsRetry() {
+        val saving = mutableStateOf(false)
+        val saveError = mutableStateOf<Int?>(null)
+        val submissions = mutableListOf<Pair<Long, List<Pair<String, Long>>>>()
+
+        launchSheetAndAdvanceWithTwoDebtors(
+            isSaving = { saving.value },
+            saveError = { saveError.value },
+            onConfirm = { parentId, entries ->
+                submissions += parentId to entries
+                saving.value = true
+                saveError.value = null
+            },
+        )
+        composeRule.onNodeWithText(context.getString(R.string.billsplit_split_include_me))
+            .performScrollTo()
+            .performClick()
+        val save = composeRule.onNodeWithText(context.getString(R.string.billsplit_save_invoice_split))
+        save.performClick()
+        composeRule.onNodeWithText(context.getString(R.string.action_saving)).assertIsNotEnabled()
+
+        composeRule.runOnIdle {
+            assertEquals(1, submissions.size)
+            saving.value = false
+            saveError.value = R.string.feedback_bill_split_create_failed
+        }
+        composeRule.onNodeWithText(context.getString(R.string.feedback_bill_split_create_failed))
+            .assertIsDisplayed()
+        save.performClick()
+        composeRule.runOnIdle {
+            val expected = 77L to listOf("Minh" to 3_000_000L, "Lan" to 3_000_000L)
+            assertEquals(listOf(expected, expected), submissions)
+        }
+    }
+
     private fun launchSheetAndAdvanceWithTwoDebtors(
+        isSaving: () -> Boolean = { false },
+        saveError: () -> Int? = { null },
         onConfirm: (Long, List<Pair<String, Long>>) -> Unit,
     ) {
         composeRule.setContent {
@@ -116,6 +155,8 @@ class BillSplitFlowUiTest {
                     recentTransactions = sampleTransactions,
                     onConfirm = onConfirm,
                     onDismiss = {},
+                    isSaving = isSaving(),
+                    saveError = saveError(),
                 )
             }
         }

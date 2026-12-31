@@ -507,8 +507,50 @@ class DatabaseMigrationTest {
     }
 
     @Test
-    fun testMigration1To12FullChain() = runTest {
-        val dbName = "migration_1_to_13_full.db"
+    fun testMigration13To14PreservesReconciledRows() {
+        val dbName = "migration_13_14.db"
+        helper.createDatabase(dbName, 13).use { db ->
+            db.execSQL(
+                """
+                INSERT INTO wallets (id, name, initial_balance_cents, icon_key, color_key, is_active, created_at, currency_code, is_shared, sync_status, updated_at_epoch_ms)
+                VALUES (1, 'Test wallet', 0, 'wallet', 'primary', 1, 1000, 'VND', 0, 'LOCAL_ONLY', 1000)
+                """.trimIndent(),
+            )
+            db.execSQL(
+                """
+                INSERT INTO transactions (id, amount_cents, type, category, note, occurred_at, wallet_id, is_auto_capture, is_internal_transfer, created_at, sync_status, updated_at_epoch_ms)
+                VALUES (1, 50000, 'EXPENSE', 'FOOD', '', 2000, 1, 0, 0, 2000, 'LOCAL_ONLY', 2000),
+                       (2, 20000, 'INCOME', 'OTHER', '', 2001, 1, 0, 0, 2001, 'LOCAL_ONLY', 2001)
+                """.trimIndent(),
+            )
+            db.execSQL(
+                """
+                INSERT INTO bill_splits (id, transaction_id, debtor_name, amount_cents, is_paid, memo_code, paid_at, created_at, reconciliation_tx_id)
+                VALUES (1, 1, 'An', 20000, 1, 'NP1', 3000, 2500, 2)
+                """.trimIndent(),
+            )
+        }
+
+        helper.runMigrationsAndValidate(dbName, 14, true, NotePayDatabase.MIGRATION_13_14).use { db ->
+            db.query("SELECT amount_cents, is_paid, paid_at, reconciliation_tx_id FROM bill_splits").use { cursor ->
+                assertThat(cursor.moveToFirst()).isTrue()
+                assertThat(cursor.getLong(0)).isEqualTo(20_000L)
+                assertThat(cursor.getInt(1)).isEqualTo(1)
+                assertThat(cursor.getLong(2)).isEqualTo(3_000L)
+                assertThat(cursor.getLong(3)).isEqualTo(2L)
+            }
+            db.query("SELECT request_id FROM bill_split_create_receipts").use { cursor ->
+                assertThat(cursor.count).isEqualTo(0)
+            }
+            db.query("PRAGMA foreign_key_check").use { cursor ->
+                assertThat(cursor.count).isEqualTo(0)
+            }
+        }
+    }
+
+    @Test
+    fun testMigration1To14FullChain() = runTest {
+        val dbName = "migration_1_to_14_full.db"
         helper.createDatabase(dbName, 1).use { db ->
             db.execSQL(
                 """
@@ -524,7 +566,7 @@ class DatabaseMigrationTest {
             )
         }
 
-        helper.runMigrationsAndValidate(dbName, 13, true, *ALL_MIGRATIONS).close()
+        helper.runMigrationsAndValidate(dbName, 14, true, *ALL_MIGRATIONS).close()
 
         val roomDb = Room.databaseBuilder(
             RuntimeEnvironment.getApplication(),
@@ -619,6 +661,7 @@ class DatabaseMigrationTest {
             NotePayDatabase.MIGRATION_10_11,
             NotePayDatabase.MIGRATION_11_12,
             NotePayDatabase.MIGRATION_12_13,
+            NotePayDatabase.MIGRATION_13_14,
         )
     }
 
