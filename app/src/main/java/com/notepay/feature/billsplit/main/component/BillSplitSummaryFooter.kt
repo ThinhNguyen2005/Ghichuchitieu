@@ -20,7 +20,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.notepay.R
 import com.notepay.domain.model.Transaction
@@ -116,16 +116,12 @@ internal fun BillSplitSummaryFooter(
                     style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
                     fontWeight = FontWeight.SemiBold,
                     color = statusTextColor,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                 )
             } else if (selectedTx == null) {
                 Text(
                     text = stringResource(R.string.billsplit_select_transaction_hint),
                     style = MaterialTheme.typography.bodyMedium,
                     color = AppTheme.colors.textSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                 )
             }
 
@@ -192,8 +188,7 @@ private fun SheetPrimaryButton(
             text = label,
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.Bold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center,
         )
     }
 }

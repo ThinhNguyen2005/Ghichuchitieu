@@ -57,20 +57,27 @@ execute_suite() {
         echo "Missing JUnit results for $profile"
         exit 1
     fi
-    if [[ "$profile" != "standard" ]]; then
-        # Require exactly one real, successful targeted test for each viewport.
-        python3 - "$collected/$profile" <<'PYTHON'
+    # Verify the independent suite before combining JUnit files. A targeted
+    # success must never mask a missing/skipped baseline.
+    python3 - "$collected/$profile" "$profile" <<'PYTHON'
 import pathlib, sys, xml.etree.ElementTree as ET
 cases = [
     case for path in pathlib.Path(sys.argv[1]).rglob("*.xml")
     for case in ET.parse(path).getroot().iter("testcase")
 ]
 expected = "productionDialog_keepsMoneyStatusAndSaveReachableAtActualViewport"
-assert len(cases) == 1 and cases[0].get("name") == expected, [(c.get("classname"), c.get("name")) for c in cases]
-assert not any(cases[0].find(tag) is not None for tag in ("failure", "error", "skipped"))
-print("Executed and passed:", expected, sys.argv[1])
+names = [(case.get("classname", ""), case.get("name", "")) for case in cases]
+assert cases, "No executed tests"
+assert not any(case.find(tag) is not None for case in cases for tag in ("failure", "error", "skipped")), names
+if sys.argv[2] == "standard":
+    assert len(cases) >= 42, f"Expected prior 41 tests plus the production scenario, got {len(cases)}"
+    matrix = {name for cls, name in names if cls.endswith(".AdaptiveLargeFontMatrixTest")}
+    assert len(matrix) == 7, f"Missing adaptive matrix methods: {matrix}"
+    assert any(cls.endswith(".BillSplitFlowUiTest") and name == expected for cls, name in names), names
+else:
+    assert len(cases) == 1 and names[0][1] == expected and names[0][0].endswith(".BillSplitFlowUiTest"), names
+print("Executed and passed:", len(cases), sys.argv[2])
 PYTHON
-    fi
 }
 adb logcat -c || true
 configure 864x1728 1.0

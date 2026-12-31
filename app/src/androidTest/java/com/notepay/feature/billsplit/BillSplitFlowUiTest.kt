@@ -6,6 +6,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
@@ -17,14 +18,18 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.notepay.R
+import com.notepay.core.designsystem.formatter.MoneyFormatter
 import com.notepay.core.designsystem.theme.NotePayTheme
 import com.notepay.domain.model.Category
 import com.notepay.domain.model.Transaction
@@ -34,6 +39,7 @@ import com.notepay.feature.billsplit.main.sheet.BillSplitCreateSheet
 import kotlin.math.abs
 import kotlin.time.Instant
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -143,7 +149,10 @@ class BillSplitFlowUiTest {
             NotePayTheme(darkTheme = false, reduceMotion = true) {
                 Box(Modifier.fillMaxSize().testTag("actual_bill_split_host"))
                 BillSplitCreateSheet(
-                    recentTransactions = sampleTransactions,
+                    recentTransactions = listOf(
+                        sampleTransactions.first().copy(amount = Money.fromMajorUnit(123_456_789_012L)),
+                        sampleTransactions.last(),
+                    ),
                     onConfirm = { id, entries ->
                         parentId = id
                         saved = entries
@@ -173,28 +182,71 @@ class BillSplitFlowUiTest {
         composeRule.onNodeWithText(context.getString(R.string.billsplit_continue))
             .assertIsDisplayed().assertHasClickAction().performTouchInput { click() }
 
+        val remaining = context.getString(
+            R.string.billsplit_status_remaining_format,
+            MoneyFormatter.format(Money.fromMajorUnit(123_456_789_012L)),
+        )
+        val saveLabel = context.getString(R.string.billsplit_save_invoice_split)
+        assertStatusAboveSave(remaining, saveLabel)
         val fieldLabel = context.getString(R.string.billsplit_person_name)
         composeRule.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex)).performScrollToNode(hasText(fieldLabel))
         composeRule.onNodeWithText(fieldLabel).performTextInput("Minh")
         composeRule.onNodeWithContentDescription(context.getString(R.string.billsplit_add_person))
             .assertIsDisplayed().performTouchInput { click() }
-        val splitLabel = context.getString(R.string.billsplit_split_group_only)
-        composeRule.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex)).performScrollToNode(hasText(splitLabel))
-        composeRule.onNodeWithText(splitLabel).assertIsDisplayed().performTouchInput { click() }
+        val amountLabel = context.getString(R.string.billsplit_person_amount)
+        composeRule.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex))
+            .performScrollToNode(hasText(amountLabel))
+        val amountField = composeRule.onNodeWithText(amountLabel)
+        amountField.performTextReplacement("999999999999")
+        val over = context.getString(
+            R.string.billsplit_status_over_format,
+            MoneyFormatter.format(Money.fromMajorUnit(876_543_210_987L)),
+        )
+        assertStatusAboveSave(over, saveLabel)
+        composeRule.onNodeWithText(saveLabel).assertIsNotEnabled()
+        amountField.performTextReplacement("123456789012")
+        amountField.performImeAction()
 
-        val status = composeRule.onNodeWithText(context.getString(R.string.billsplit_status_exact))
-            .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
-        val save = composeRule.onNodeWithText(context.getString(R.string.billsplit_save_invoice_split))
-            .assertIsDisplayed().assertHasClickAction()
+        val exact = context.getString(R.string.billsplit_status_exact)
+        assertStatusAboveSave(exact, saveLabel)
+        val save = composeRule.onNodeWithText(saveLabel).assertIsDisplayed().assertHasClickAction()
         val saveNode = save.fetchSemanticsNode()
         val saveBounds = saveNode.boundsInRoot
-        assertTrue("Money status overlaps save CTA", status.bottom <= saveBounds.top + 2f)
         assertTrue("Save CTA is clipped", saveBounds.height >= with(composeRule.density) { 48.dp.toPx() } - 2f)
         assertTrue("Save CTA is clipped horizontally", saveBounds.width >= saveNode.size.width - 2f)
         save.performTouchInput { click() }
         composeRule.runOnIdle {
             assertEquals(77L, parentId)
-            assertEquals(listOf("Minh" to 9_000_000L), saved)
+            assertEquals(listOf("Minh" to 12_345_678_901_200L), saved)
+        }
+    }
+
+    private fun assertStatusAboveSave(statusLabel: String, saveLabel: String) {
+        assertFullTextVisible(statusLabel)
+        assertFullTextVisible(saveLabel)
+        val status = composeRule.onNodeWithText(statusLabel).fetchSemanticsNode().boundsInRoot
+        val save = composeRule.onNodeWithText(saveLabel).fetchSemanticsNode().boundsInRoot
+        assertTrue("Money status overlaps save CTA", status.bottom <= save.top + 2f)
+    }
+
+    private fun assertFullTextVisible(label: String) {
+        val node = composeRule.onNodeWithText(label, useUnmergedTree = true)
+            .assertIsDisplayed().fetchSemanticsNode()
+        assertTrue("Text node clipped horizontally for $label", node.boundsInRoot.width >= node.size.width - 2f)
+        assertTrue("Text node clipped vertically for $label", node.boundsInRoot.height >= node.size.height - 2f)
+        val action = checkNotNull(node.config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action)
+        val layouts = mutableListOf<TextLayoutResult>()
+        composeRule.runOnIdle { assertTrue("No layout result for $label", action(layouts)) }
+        assertTrue("Missing layout for $label", layouts.isNotEmpty())
+        layouts.forEach { layout ->
+            assertFalse("Clipped height for $label", layout.didOverflowHeight)
+            assertFalse("Exceeded max lines for $label", layout.multiParagraph.didExceedMaxLines)
+            assertTrue("Empty text layout for $label", layout.lineCount > 0)
+            for (line in 0 until layout.lineCount) {
+                assertFalse("Ellipsized text for $label", layout.isLineEllipsized(line))
+                assertTrue("Clipped line for $label", layout.getLineLeft(line) >= -2f &&
+                    layout.getLineRight(line) <= layout.size.width + 2f)
+            }
         }
     }
 
