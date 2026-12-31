@@ -18,22 +18,8 @@ data class AppDimensions(
     val spaceExtraLarge: Dp = 24.dp,
     val spaceMassive: Dp = 32.dp,
     val minTouchTarget: Dp = 48.dp,
-) {
-    // Thuộc tính tiện ích và tương thích ngược
-    val spaceTiny: Dp get() = spaceExtraSmall
-    val paddingSmall: Dp get() = spaceSmall
-    val paddingMedium: Dp get() = spaceLarge
-    val paddingLarge: Dp get() = spaceExtraLarge
-}
-
-val DefaultAppDimensions = AppDimensions(
-    spaceExtraSmall = 4.dp,
-    spaceSmall = 8.dp,
-    spaceMedium = 12.dp,
-    spaceLarge = 16.dp,
-    spaceExtraLarge = 24.dp,
-    spaceMassive = 32.dp,
-    minTouchTarget = 48.dp,
 )
+
+val DefaultAppDimensions = AppDimensions()
 
 val LocalAppDimensions = staticCompositionLocalOf { DefaultAppDimensions }

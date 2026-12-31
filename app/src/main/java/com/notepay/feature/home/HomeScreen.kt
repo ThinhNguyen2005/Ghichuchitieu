@@ -70,6 +70,7 @@ import com.notepay.core.designsystem.adaptive.WindowLayout
 import com.notepay.core.designsystem.adaptive.usesNavigationRail
 import com.notepay.core.designsystem.component.dialog.ConfirmDeleteDialog
 import com.notepay.core.designsystem.component.surface.AppSurfaceCard
+import com.notepay.core.designsystem.component.surface.chooseSurfaceOutline
 import com.notepay.core.designsystem.component.feedback.EmptyStateWithAction
 import com.notepay.core.designsystem.feedback.UiFeedback
 import com.notepay.core.designsystem.formatter.MoneyFormatter
@@ -659,7 +660,10 @@ private fun BudgetProjectionCard(
         shape = cardShape,
         containerColor = AppTheme.colors.surface,
         contentColor = AppTheme.colors.textPrimary,
-        border = BorderStroke(0.5.dp, status.color.copy(alpha = 0.28f)),
+        border = chooseSurfaceOutline(
+            decorative = null,
+            semantic = BorderStroke(0.5.dp, status.color.copy(alpha = 0.28f)),
+        ),
     ) {
         Column(
             modifier = Modifier
