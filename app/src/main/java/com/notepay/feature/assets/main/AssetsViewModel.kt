@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.notepay.R
 import com.notepay.core.common.suspendRunCatching
+import com.notepay.core.platform.widget.WidgetUpdateHelper
 import com.notepay.core.designsystem.feedback.FeedbackType
 import com.notepay.core.designsystem.feedback.UiFeedback
 import com.notepay.data.remote.CurrencyRateRepository
@@ -16,6 +17,7 @@ import com.notepay.domain.repository.TransactionRepository
 import com.notepay.domain.repository.WalletRepository
 import com.notepay.domain.usecase.TransferBetweenWalletsUseCase
 import com.notepay.domain.usecase.debt.GetDebtSummaryUseCase
+import com.notepay.feature.assets.shared.toSharedWalletSyncFeedback
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
@@ -34,6 +36,7 @@ import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.util.UUID
 import javax.inject.Inject
 
 @HiltViewModel
@@ -46,6 +49,7 @@ class AssetsViewModel internal constructor(
     private val transferBetweenWalletsUseCase: TransferBetweenWalletsUseCase,
     private val currencyRateRepository: CurrencyRateRepository,
     savedStateHandle: SavedStateHandle = SavedStateHandle(),
+    private val onDefaultWalletChanged: (Context) -> Unit = WidgetUpdateHelper::notifyDefaultWalletChanged,
 ) : ViewModel() {
 
     @Inject
@@ -71,7 +75,8 @@ class AssetsViewModel internal constructor(
 
     private val retryVersion = MutableStateFlow(0)
     private val _allocationMode = MutableStateFlow(AllocationMode.ASSET)
-    private val _adjustBalanceWallet = MutableStateFlow<WalletAssetItem?>(null)
+    private val _adjustBalanceWallet = MutableStateFlow<WalletBalanceAdjustmentTarget?>(null)
+    private val adjustBalanceSubmission = MutableStateFlow<Any?>(null)
     private val _ratesSnapshot = MutableStateFlow<CurrencyRateSnapshot?>(null)
     private val _isSharedActionSubmitting = MutableStateFlow(false)
     private val _isSyncingOutbox = MutableStateFlow(false)
@@ -106,18 +111,27 @@ class AssetsViewModel internal constructor(
     private val pendingSyncCountFlow: Flow<Int> =
         sharedWalletRepository?.observePendingSyncCount() ?: flowOf(0)
 
+    // Keep the displayed sheet and submission state independent of repository
+    // queries, so refreshing the portfolio cannot discard the user's draft.
+    private val adjustmentState = combine(_adjustBalanceWallet, adjustBalanceSubmission) { target, submission ->
+        target to (submission != null)
+    }
+
     val state: StateFlow<AssetsUiState> = combine(
         observeAssets(),
         _isSharedActionSubmitting,
         pendingSyncCountFlow,
         _isSyncingOutbox,
-    ) { base, sharedSubmitting, pendingCount, syncingOutbox ->
+        adjustmentState,
+    ) { base, sharedSubmitting, pendingCount, syncingOutbox, adjustment ->
         val cloudConfigured = sharedWalletRepository?.isCloudConfigured == true
         base.copy(
             isCloudConfigured = cloudConfigured,
             isSharedActionSubmitting = sharedSubmitting,
             pendingSyncCount = pendingCount,
             isSyncingOutbox = syncingOutbox,
+            adjustBalanceWallet = adjustment.first,
+            isAdjustBalanceSubmitting = adjustment.second,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -128,7 +142,6 @@ class AssetsViewModel internal constructor(
     private data class ObserveTuple(
         val period: AssetsPeriod,
         val allocMode: AllocationMode,
-        val adjustWallet: WalletAssetItem?,
         val ratesSnapshot: CurrencyRateSnapshot?,
     )
 
@@ -137,10 +150,9 @@ class AssetsViewModel internal constructor(
         assetsPeriodFlow(),
         retryVersion,
         _allocationMode,
-        _adjustBalanceWallet,
         _ratesSnapshot,
-    ) { period, _, allocMode, adjustWallet, ratesSnapshot ->
-        ObserveTuple(period, allocMode, adjustWallet, ratesSnapshot)
+    ) { period, _, allocMode, ratesSnapshot ->
+        ObserveTuple(period, allocMode, ratesSnapshot)
     }.flatMapLatest { tuple ->
         combine(
             walletRepository.observeAll(),
@@ -154,7 +166,6 @@ class AssetsViewModel internal constructor(
                 nonTransferTxs = nonTransferTxs,
                 debtSummary = debtSummary,
                 allocationMode = tuple.allocMode,
-                adjustWallet = tuple.adjustWallet,
                 ratesSnapshot = tuple.ratesSnapshot,
             ).copy(rates = tuple.ratesSnapshot?.rates)
         }.onStart { emit(AssetsUiState()) }
@@ -174,38 +185,7 @@ class AssetsViewModel internal constructor(
         _isSyncingOutbox.value = true
         viewModelScope.launch {
             try {
-                repo.syncAllSharedWallets().fold(
-                    onSuccess = { summary ->
-                        val feedback = if (summary.pushedCount == 0 && summary.pulledTransactionsCount == 0) {
-                            UiFeedback(
-                                message = context.getString(R.string.feedback_outbox_sync_noop),
-                                type = FeedbackType.Info,
-                            )
-                        } else {
-                            UiFeedback(
-                                message = context.resources.getQuantityString(
-                                    R.plurals.shared_wallet_sync_success,
-                                    summary.pulledTransactionsCount,
-                                    summary.pushedCount,
-                                    summary.pulledTransactionsCount,
-                                ),
-                                type = FeedbackType.Success,
-                            )
-                        }
-                        _feedback.emit(feedback)
-                    },
-                    onFailure = { err ->
-                        _feedback.emit(
-                            UiFeedback(
-                                message = context.getString(
-                                    R.string.shared_wallet_action_failed,
-                                    err.message.orEmpty(),
-                                ),
-                                type = FeedbackType.Error,
-                            ),
-                        )
-                    },
-                )
+                _feedback.emit(repo.syncAllSharedWallets().toSharedWalletSyncFeedback(context))
             } finally {
                 _isSyncingOutbox.value = false
             }
@@ -291,26 +271,28 @@ class AssetsViewModel internal constructor(
         _allocationMode.value = mode
     }
 
-    fun openAdjustBalance(item: WalletAssetItem) {
-        _adjustBalanceWallet.value = item
+    fun openAdjustBalance(item: WalletAssetItem): WalletBalanceAdjustmentTarget {
+        // Even the same wallet has a distinct identity on each opening.
+        return WalletBalanceAdjustmentTarget(UUID.randomUUID().toString(), item).also { _adjustBalanceWallet.value = it }
     }
 
-    fun closeAdjustBalance() {
-        _adjustBalanceWallet.value = null
+    fun closeAdjustBalance(target: WalletBalanceAdjustmentTarget) {
+        _adjustBalanceWallet.compareAndSet(target, null)
     }
 
-    fun submitAdjustBalance(walletId: Long, newBalanceCents: Long) {
-        viewModelScope.launch {
+    fun submitAdjustBalance(target: WalletBalanceAdjustmentTarget, newBalanceCents: Long) {
+        if (_adjustBalanceWallet.value !== target) return
+        val submission = Any()
+        if (!adjustBalanceSubmission.compareAndSet(null, submission)) return
+        val job = viewModelScope.launch {
             try {
-                val targetWallet = walletRepository.getById(walletId) ?: return@launch
-                val currentItem = state.value.wallets.firstOrNull { it.wallet.id == walletId }
-                    ?: state.value.archivedWallets.firstOrNull { it.wallet.id == walletId }
-                val currentBalanceCents = currentItem?.balance?.amountInCents ?: targetWallet.initialBalance.amountInCents
-                val diff = newBalanceCents - currentBalanceCents
-                val newInitial = targetWallet.initialBalance.amountInCents + diff
-                val updatedWallet = targetWallet.copy(initialBalance = Money(newInitial))
-                walletRepository.upsert(updatedWallet)
-                _adjustBalanceWallet.value = null
+                if (_adjustBalanceWallet.value !== target) return@launch
+                walletRepository.adjustPersonalBalance(
+                    target.item.wallet.id,
+                    target.item.wallet.currencyCode,
+                    Money(newBalanceCents),
+                )
+                _adjustBalanceWallet.compareAndSet(target, null)
                 _feedback.emit(
                     UiFeedback(
                         message = context.getString(R.string.wallet_adjust_success),
@@ -326,8 +308,13 @@ class AssetsViewModel internal constructor(
                         type = FeedbackType.Error,
                     ),
                 )
+            } finally {
+                adjustBalanceSubmission.compareAndSet(submission, null)
             }
         }
+        // Release even if the scope is cancelled before the coroutine body starts.
+        // A late completion cannot clear a newer submission.
+        job.invokeOnCompletion { adjustBalanceSubmission.compareAndSet(submission, null) }
     }
 
     fun openPayCreditCard(walletId: Long) = transferController.openPayCreditCard(walletId)
@@ -336,6 +323,13 @@ class AssetsViewModel internal constructor(
         viewModelScope.launch {
             try {
                 walletRepository.setActive(walletId)
+                try {
+                    onDefaultWalletChanged(context)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // The wallet mutation succeeded. Widget failure must not report it as failed.
+                }
                 _feedback.tryEmit(
                     UiFeedback(
                         message = context.getString(R.string.feedback_wallet_set_active),

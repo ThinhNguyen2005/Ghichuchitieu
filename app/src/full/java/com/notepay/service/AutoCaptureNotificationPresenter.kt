@@ -367,12 +367,13 @@ internal fun NotePayNotificationListenerService.createNotificationChannel() {
 
 internal fun NotePayNotificationListenerService.showCaptureErrorNotification(
     @StringRes title: Int,
+    @StringRes message: Int = R.string.notif_capture_error_retry,
 ) {
     val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
     val notification = NotificationCompat.Builder(this, NotePayNotificationListenerService.CHANNEL_ID)
         .setContentTitle(getString(title))
-        .setContentText(getString(R.string.notif_capture_error_retry))
+        .setContentText(getString(message))
         .setSmallIcon(R.drawable.ic_notification)
         .setPriority(NotificationCompat.PRIORITY_HIGH)
         .setDefaults(NotificationCompat.DEFAULT_ALL)
@@ -381,4 +382,21 @@ internal fun NotePayNotificationListenerService.showCaptureErrorNotification(
         .build()
 
     manager.notify(NotePayNotificationListenerService.NOTIFICATION_ID + 1, notification)
+}
+
+
+/** Report a blocked storage gate once; never reserve a dedupe key or save a transaction. */
+internal suspend fun NotePayNotificationListenerService.ensureStorageReadyForCapture(): Boolean {
+    if (databaseReadiness.ensureReady()) {
+        storageFailureReported.set(false)
+        return true
+    }
+    if (storageFailureReported.compareAndSet(false, true) && NotificationHelper.hasNotificationPermission(this)) {
+        try {
+            showCaptureErrorNotification(R.string.storage_unavailable_title, R.string.storage_capture_paused)
+        } catch (_: SecurityException) {
+            // Permission can be revoked during notification delivery.
+        }
+    }
+    return false
 }

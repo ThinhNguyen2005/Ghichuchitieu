@@ -1,5 +1,6 @@
 package com.notepay.domain.usecase.billsplit
 
+import com.notepay.domain.model.BillSplitSettlementResult
 import com.notepay.domain.repository.BillSplitRepository
 import kotlinx.coroutines.CancellationException
 import kotlin.time.Clock
@@ -21,6 +22,24 @@ class SettleBillSplitsUseCase @Inject constructor(
         paidAt: Instant = Clock.System.now(),
     ): Result<Int> = try {
         Result.success(billSplitRepository.settleSplitsAtomically(splitIds, paidAt))
+    } catch (cancellation: CancellationException) {
+        throw cancellation
+    } catch (error: Throwable) {
+        Result.failure(error)
+    }
+
+    suspend fun settleWithReconciliation(
+        splitIds: List<Long>,
+        incomeTxId: Long?,
+        paidAt: Instant = Clock.System.now(),
+    ): Result<BillSplitSettlementResult> = try {
+        Result.success(
+            billSplitRepository.settleSplitsWithReconciliationAtomically(
+                splitIds = splitIds,
+                paidAt = paidAt,
+                incomeTxId = incomeTxId,
+            ),
+        )
     } catch (cancellation: CancellationException) {
         throw cancellation
     } catch (error: Throwable) {

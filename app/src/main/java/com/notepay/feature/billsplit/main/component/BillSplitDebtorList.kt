@@ -84,6 +84,7 @@ internal fun LazyListScope.billSplitDebtorListItems(
     onRemoveDebtor: (index: Int) -> Unit,
     onBackToStep1: () -> Unit,
     currencyTransformation: VietnamCurrencyVisualTransformation,
+    enabled: Boolean = true,
 ) {
     if (step != BillSplitStep.MANAGE_DEBTORS) return
 
@@ -107,6 +108,7 @@ internal fun LazyListScope.billSplitDebtorListItems(
             SelectedTransactionCard(
                 transaction = transaction,
                 onClick = onBackToStep1,
+                enabled = enabled,
             )
         }
     }
@@ -123,6 +125,7 @@ internal fun LazyListScope.billSplitDebtorListItems(
         newDebtorName = newDebtorName,
         availableSuggestions = availableSuggestions,
         debtorsCount = debtors.size,
+        enabled = enabled,
         onNewDebtorNameChange = onNewDebtorNameChange,
         onAddDebtor = onAddDebtor,
         onSplitEvenlyIncludePayer = onSplitEvenlyIncludePayer,
@@ -135,6 +138,7 @@ internal fun LazyListScope.billSplitDebtorListItems(
     ) { index, entry ->
         SelectedDebtorCard(
             entry = entry,
+            enabled = enabled,
             onAmountChange = { input ->
                 onAmountChange(index, input)
             },
@@ -148,6 +152,7 @@ private fun LazyListScope.addParticipantControlsItems(
     newDebtorName: String,
     availableSuggestions: List<String>,
     debtorsCount: Int,
+    enabled: Boolean,
     onNewDebtorNameChange: (String) -> Unit,
     onAddDebtor: (String) -> Unit,
     onSplitEvenlyIncludePayer: () -> Unit,
@@ -156,6 +161,7 @@ private fun LazyListScope.addParticipantControlsItems(
     item {
         OutlinedTextField(
             value = newDebtorName,
+            enabled = enabled,
             onValueChange = { onNewDebtorNameChange(it) },
             modifier = Modifier.fillMaxWidth(),
             label = { Text(stringResource(R.string.billsplit_person_name)) },
@@ -172,7 +178,7 @@ private fun LazyListScope.addParticipantControlsItems(
                 IconButton(
                     // Không clearFocus: giữ bàn phím để thêm người tiếp theo.
                     onClick = { onAddDebtor(newDebtorName) },
-                    enabled = newDebtorName.isNotBlank(),
+                    enabled = enabled && newDebtorName.isNotBlank(),
                     modifier = Modifier.size(48.dp),
                 ) {
                     Icon(
@@ -213,6 +219,7 @@ private fun LazyListScope.addParticipantControlsItems(
                     ) { name ->
                         AssistChip(
                             onClick = { onAddDebtor(name) },
+                            enabled = enabled,
                             label = {
                                 Text(
                                     text = name,
@@ -237,6 +244,7 @@ private fun LazyListScope.addParticipantControlsItems(
     item {
         ParticipantControlsHeader(
             debtorsCount = debtorsCount,
+            enabled = enabled,
             onSplitEvenlyIncludePayer = onSplitEvenlyIncludePayer,
             onSplitEvenlyGroupOnly = onSplitEvenlyGroupOnly,
         )
@@ -246,6 +254,7 @@ private fun LazyListScope.addParticipantControlsItems(
 @Composable
 private fun ParticipantControlsHeader(
     debtorsCount: Int,
+    enabled: Boolean,
     onSplitEvenlyIncludePayer: () -> Unit,
     onSplitEvenlyGroupOnly: () -> Unit,
 ) {
@@ -280,6 +289,7 @@ private fun ParticipantControlsHeader(
             ) {
                 Surface(
                     onClick = onSplitEvenlyIncludePayer,
+                    enabled = enabled,
                     shape = AppTheme.shapes.capsule,
                     color = AppTheme.colors.sand,
                     modifier = Modifier
@@ -303,6 +313,7 @@ private fun ParticipantControlsHeader(
 
                 Surface(
                     onClick = onSplitEvenlyGroupOnly,
+                    enabled = enabled,
                     shape = AppTheme.shapes.capsule,
                     color = AppTheme.colors.surface,
                     border = BorderStroke(0.5.dp, AppTheme.colors.hairline),
@@ -334,6 +345,7 @@ private fun ParticipantControlsHeader(
 private fun SelectedTransactionCard(
     transaction: Transaction,
     onClick: () -> Unit,
+    enabled: Boolean,
 ) {
     val category = transaction.category
     val noteText = transaction.note.trim()
@@ -341,6 +353,7 @@ private fun SelectedTransactionCard(
 
     Card(
         onClick = onClick,
+        enabled = enabled,
         modifier = Modifier
             .fillMaxWidth()
             .iosCardShadow(shape = cardShape, elevated = false),
@@ -397,6 +410,7 @@ private fun SelectedTransactionCard(
                 // Trước đây là một dòng chữ nhỏ trong thẻ nên rất dễ bỏ sót.
                 TextButton(
                     onClick = onClick,
+                    enabled = enabled,
                     modifier = Modifier.heightIn(min = 48.dp),
                     contentPadding = PaddingValues(horizontal = 8.dp),
                 ) {
@@ -416,6 +430,7 @@ private fun SelectedTransactionCard(
 @Composable
 private fun SelectedDebtorCard(
     entry: DebtorEntry,
+    enabled: Boolean,
     onAmountChange: (String) -> Unit,
     onRemove: () -> Unit,
     currencyTransformation: VietnamCurrencyVisualTransformation,
@@ -477,6 +492,7 @@ private fun SelectedDebtorCard(
 
                 IconButton(
                     onClick = onRemove,
+                    enabled = enabled,
                     modifier = Modifier.size(48.dp),
                 ) {
                     Icon(
@@ -489,6 +505,7 @@ private fun SelectedDebtorCard(
 
             OutlinedTextField(
                 value = entry.amountInput,
+                enabled = enabled,
                 onValueChange = { rawInput ->
                     onAmountChange(
                         rawInput

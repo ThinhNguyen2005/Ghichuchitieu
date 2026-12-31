@@ -181,10 +181,17 @@
     <string name="feedback_bill_split_created">Bill split created</string>
     <string name="bill_split_create_btn">Create new bill</string>
     <string name="subscription_add_btn">Add new reminder</string>
-    <string name="feedback_bill_split_create_failed">Couldn\'t create bill split</string>
+    <string name="feedback_bill_split_create_failed">Couldn\'t save the bill split. Your draft is still here; you can try again.</string>
+    <string name="feedback_bill_split_create_conflict">The previous bill split was saved. Open a new draft to save a separate split.</string>
     <string name="feedback_bill_split_marked_paid">Marked as paid</string>
     <string name="feedback_bill_split_mark_failed">Couldn\'t mark as paid</string>
     <string name="feedback_bill_split_reconciled">Marked as paid &amp; reconciled</string>
+    <string name="feedback_bill_split_nothing_settled">No unpaid splits to settle</string>
+    <string name="feedback_bill_split_partial_settled">Marked %1$d of %2$d splits paid (remaining were already settled)</string>
+    <string name="feedback_bill_split_reconcile_invalid_tx">Selected income transaction is invalid for reconciliation</string>
+    <string name="feedback_bill_split_reconcile_tx_used">This income transaction was already used to reconcile another split</string>
+    <string name="feedback_bill_split_reconcile_amount_mismatch">Income amount (%1$s) doesn\'t match total debt (%2$s)</string>
+    <string name="feedback_bill_split_reconcile_partial_conflict">Debt items changed; please refresh before reconciling</string>
     <string name="feedback_bill_split_deleted">Bill split deleted</string>
     <string name="feedback_bill_split_delete_failed">Couldn\'t delete bill split</string>
     <string name="feedback_vietqr_saved">VietQR settings updated</string>
@@ -947,6 +954,8 @@ Would you like to add it to recurring bills so NotePay can track it automaticall
     <string name="appearance_section_glass">Visual Effects</string>
     <string name="appearance_liquid_glass_title">Liquid Glass Blur</string>
     <string name="appearance_liquid_glass_desc">Physical blur effect on navigation bar</string>
+    <string name="appearance_seasonal_themes_title">Seasonal Effects</string>
+    <string name="appearance_seasonal_themes_desc">Automatically add subtle seasonal accents for Christmas, Tet, and Mid-Autumn</string>
     <string name="appearance_haptic_feedback_title">Haptic Feedback</string>
     <string name="appearance_haptic_feedback_desc">Light vibration when reaching action threshold and confirm vibration on swipe</string>
     <string name="appearance_section_language">Application Language</string>
@@ -1568,6 +1577,10 @@ Would you like to add it to recurring bills so NotePay can track it automaticall
     <string name="shared_wallet_create_success">Created shared wallet \"%1$s\"</string>
     <string name="shared_wallet_join_success">Joined shared wallet \"%1$s\"</string>
     <string name="shared_wallet_action_failed">Shared wallet sync failed: %1$s</string>
+    <string name="shared_wallet_sync_incomplete">Some changes have not synced. Your data is still saved on this device.</string>
+    <string name="shared_wallet_sync_sign_in_required">Your shared wallet session has ended. Sign in again to sync.</string>
+    <string name="shared_wallet_sync_permission_denied">You no longer have permission to sync this shared wallet. Your data is still saved on this device.</string>
+    <string name="shared_wallet_sync_try_again">Could not sync shared wallets. Check your connection and try again.</string>
     <string name="shared_wallet_members_action">Members</string>
     <string name="shared_wallet_members_title">Shared wallet members</string>
     <string name="shared_wallet_role_owner">Owner</string>
@@ -1797,4 +1810,12 @@ Would you like to add it to recurring bills so NotePay can track it automaticall
     <string name="vietqr_card_memo_label">Memo: %1$s</string>
     <string name="ai_open_browser_unavailable">No browser found to open this link</string>
     <string name="category_color_option_cd">Select color %1$s</string>
+    <string name="storage_checking">Checking your data…</string>
+    <string name="storage_unavailable_title">Cannot open data</string>
+    <string name="storage_unavailable_message">NotePay could not open your data safely. Your data has not been reset. Do not uninstall the app or clear its data. Contact support if trying again fails.</string>
+    <string name="storage_retry">Try again</string>
+    <string name="storage_widget_open">Open NotePay to check</string>
+    <string name="storage_capture_paused">Data could not be opened. Automatic transactions have not been saved. Open NotePay to check.</string>
+    <string name="feedback_reconciliation_locked">Cannot change or delete data linked to a reconciliation.</string>
+    <string name="feedback_bill_split_reconcile_shared_unsupported">Transaction reconciliation supports only local personal wallets. For shared wallets, record payment manually.</string>
 </resources>

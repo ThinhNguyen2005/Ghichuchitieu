@@ -12,6 +12,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.notepay.core.designsystem.component.effect.iosCardShadow
 import com.notepay.core.designsystem.theme.AppTheme
@@ -19,8 +22,8 @@ import com.notepay.core.navigation.notePayPressScale
 
 /**
  * Reusable NotePay surface card primitive consolidating shape, hairline border,
- * dual-layer iOS shadow (always applied before [Surface]'s internal clip), and
- * tactile press-scale feedback.
+ * dual-layer iOS shadow (always applied before [Surface]'s internal clip),
+ * accessibility [role] when clickable (default [Role.Button]), and tactile press-scale feedback.
  */
 @Composable
 fun AppSurfaceCard(
@@ -34,6 +37,7 @@ fun AppSurfaceCard(
     onClick: (() -> Unit)? = null,
     enabled: Boolean = true,
     animatePress: Boolean = onClick != null,
+    role: Role? = Role.Button,
     contentPadding: PaddingValues = PaddingValues(0.dp),
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -41,12 +45,26 @@ fun AppSurfaceCard(
     val cardModifier = modifier
         .then(if (useShadow) Modifier.iosCardShadow(shape = shape, elevated = elevated) else Modifier)
         .then(
+            if (onClick != null && role != null) {
+                Modifier.semantics { this.role = role }
+            } else {
+                Modifier
+            },
+        )
+        .then(
             if (animatePress && onClick != null) {
                 Modifier.notePayPressScale(interactionSource, enabled = enabled)
             } else {
                 Modifier
             },
         )
+
+    val cardContent: @Composable () -> Unit = {
+        Column(
+            modifier = Modifier.padding(contentPadding),
+            content = content,
+        )
+    }
 
     if (onClick != null) {
         Surface(
@@ -58,12 +76,8 @@ fun AppSurfaceCard(
             contentColor = contentColor,
             border = border,
             modifier = cardModifier,
-        ) {
-            Column(
-                modifier = Modifier.padding(contentPadding),
-                content = content,
-            )
-        }
+            content = cardContent,
+        )
     } else {
         Surface(
             shape = shape,
@@ -71,11 +85,7 @@ fun AppSurfaceCard(
             contentColor = contentColor,
             border = border,
             modifier = cardModifier,
-        ) {
-            Column(
-                modifier = Modifier.padding(contentPadding),
-                content = content,
-            )
-        }
+            content = cardContent,
+        )
     }
 }

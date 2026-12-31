@@ -2,6 +2,8 @@ package com.notepay.worker
 
 import android.app.NotificationManager
 import android.content.Context
+import androidx.work.workDataOf
+import com.notepay.data.local.DatabaseReadiness
 import androidx.core.app.NotificationCompat
 import androidx.hilt.work.HiltWorker
 import androidx.work.CoroutineWorker
@@ -34,12 +36,14 @@ class SubscriptionReminderWorker @AssistedInject constructor(
     @Assisted private val context: Context,
     @Assisted workerParams: WorkerParameters,
     private val subscriptionRepository: SubscriptionRepository,
+    private val databaseReadiness: DatabaseReadiness,
 ) : CoroutineWorker(context, workerParams) {
 
     internal var clock: Clock = Clock.System
     internal var timeZone: TimeZone = TimeZone.currentSystemDefault()
 
     override suspend fun doWork(): Result {
+        if (!databaseReadiness.ensureReady()) return Result.failure(workDataOf("reason" to "storage_unavailable"))
         NotificationHelper.createNotificationChannels(context)
 
         val now = clock.now()

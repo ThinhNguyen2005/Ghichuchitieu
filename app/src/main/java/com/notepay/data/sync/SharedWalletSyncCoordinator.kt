@@ -8,6 +8,7 @@ import com.notepay.data.mapper.TransactionMapper
 import com.notepay.data.remote.supabase.SupabaseClientProvider
 import com.notepay.domain.model.SyncStatus
 import com.notepay.domain.model.Transaction
+import com.notepay.domain.model.ReconciledTransactionException
 import com.notepay.domain.model.Wallet
 import com.notepay.domain.repository.AuthRepository
 import com.notepay.domain.shared.SharedWalletPermissionDeniedException
@@ -153,8 +154,15 @@ class SharedWalletSyncCoordinator @Inject constructor(
             ) {
                 return@withTransaction false
             }
-            outboxProcessor.enqueueTransactionUpsert(remoteWalletId, entity)
-            transactionDao.upsert(entity.copy(syncStatus = SyncStatus.PENDING.name))
+            val effectiveOpId = entity.operationId?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
+            val effectiveUpdatedAt = entity.updatedAtEpochMs.takeIf { it > 0L } ?: outboxProcessor.currentEpochMs()
+            val updatedEntity = entity.copy(
+                operationId = effectiveOpId,
+                updatedAtEpochMs = effectiveUpdatedAt,
+                syncStatus = SyncStatus.PENDING.name,
+            )
+            outboxProcessor.enqueueTransactionUpsert(remoteWalletId, updatedEntity)
+            transactionDao.upsert(updatedEntity)
             true
         }
         if (scheduled) SharedWalletSyncWorker.enqueueOneTime(context)
@@ -174,6 +182,9 @@ class SharedWalletSyncCoordinator @Inject constructor(
             throw SharedWalletPermissionDeniedException(
                 "Permission denied: role=${wallet.sharedRole} cannot delete transaction $txId",
             )
+        }
+        if (database.billSplitDao().hasReconciliationForTransaction(txId)) {
+            throw ReconciledTransactionException()
         }
         val nextUpdatedAt = maxOf(nowEpochMs, entity.updatedAtEpochMs + 1L)
         val effectiveOpId = entity.operationId?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
