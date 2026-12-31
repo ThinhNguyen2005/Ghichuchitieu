@@ -30,8 +30,6 @@ jobs:
     name: Verify Wrapper and report resolved Full/Play dependencies
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    env:
-      GRADLE_USER_HOME: ${{ runner.temp }}/notepay-supply-gradle
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -42,6 +40,9 @@ jobs:
         with:
           distribution: jetbrains
           java-version: '21'
+
+      - name: Set isolated Gradle home
+        run: printf 'GRADLE_USER_HOME=%s/notepay-supply-gradle\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
 
       - name: Check reviewed Wrapper and verify strict fixture controls
         run: |
