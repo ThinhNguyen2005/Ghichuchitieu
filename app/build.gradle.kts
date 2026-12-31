@@ -334,6 +334,12 @@ dependencies {
 
     // Gemini Nano qua Android AICore: inference local, không gửi dữ liệu tài chính lên cloud.
     implementation(libs.mlkit.genai.prompt)
+    constraints {
+        // ML Kit uses kotlinx-coroutines-guava, which currently requests Guava 32.0.0-jre.
+        implementation(libs.guava.android) {
+            because("Guava 33.8.0 includes fixes for CVE-2026-102554 and CVE-2026-118042")
+        }
+    }
     // Both flavors use the dynamic GMS Latin OCR module to avoid bundling ~40 MB of native OCR binaries.
     implementation(libs.mlkit.text.recognition.play)
 
