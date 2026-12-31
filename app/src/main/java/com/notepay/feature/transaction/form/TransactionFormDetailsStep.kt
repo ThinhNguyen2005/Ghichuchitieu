@@ -332,7 +332,10 @@ internal fun AddTransactionDetailsStep(
             label = stringResource(R.string.action_add_transaction),
             canSave = state.canSave,
             isSaving = state.isSaving,
-            onClick = { onEvent(TransactionFormUiEvent.Save) },
+            onClick = {
+                TransactionSaveTrace.record(TransactionSaveTrace.Step.BUTTON_DISPATCHED)
+                onEvent(TransactionFormUiEvent.Save)
+            },
             modifier = Modifier.padding(bottom = 12.dp),
         )
     }

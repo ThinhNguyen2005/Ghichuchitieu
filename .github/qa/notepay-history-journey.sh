@@ -24,6 +24,7 @@ if [[ "$mode" == prepare ]]; then
         "-Pnotepay.webClientId="
         "-Pnotepay.supabaseUrl="
         "-Pnotepay.supabaseAnonKey="
+        "-Pnotepay.qa.saveTrace=true"
     )
     bash gradlew --no-configuration-cache --no-build-cache --max-workers=2 \
         "${isolated_gradle_args[@]}" \

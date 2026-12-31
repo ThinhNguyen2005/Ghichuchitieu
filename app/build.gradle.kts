@@ -93,6 +93,11 @@ android {
         buildConfigField("String", "WEB_CLIENT_ID", "\"$resolvedWebClientId\"")
         buildConfigField("String", "SUPABASE_URL", "\"$resolvedSupabaseUrl\"")
         buildConfigField("String", "SUPABASE_ANON_KEY", "\"$resolvedSupabaseAnonKey\"")
+        buildConfigField(
+            "boolean",
+            "QA_JOURNEY_SAVE_TRACE",
+            (providers.gradleProperty("notepay.qa.saveTrace").orNull == "true").toString(),
+        )
     }
 
     signingConfigs {

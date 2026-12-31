@@ -7,9 +7,12 @@ import android.database.sqlite.SQLiteDatabase
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Build
+import android.os.ParcelFileDescriptor
 import android.provider.Settings
 import android.view.KeyEvent
 import androidx.annotation.StringRes
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
@@ -22,6 +25,7 @@ import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollAction
@@ -191,6 +195,7 @@ class ProductionLedgerJourneyTest {
 
     private fun requireSafeTarget(animator: Float) {
         assertTrue("Only debug APKs may run this acceptance", BuildConfig.DEBUG)
+        assertTrue("Explicitly opt in to temporary offline save trace", BuildConfig.QA_JOURNEY_SAVE_TRACE)
         assertTrue(
             "Only the isolated Full/Play .debug target packages",
             context.packageName in setOf("com.notepay.full.debug", "com.notepay.debug"),
@@ -596,6 +601,50 @@ class ProductionLedgerJourneyTest {
         }
     }
 
+    // Only capture the fixed enum checkpoints from the explicit debug trace tag;
+    // this emulator is a clean offline guest with synthetic ledger data.
+    private fun saveTrace(): List<String> {
+        val allowed = setOf(
+            "BUTTON_DISPATCHED", "VM_ENTERED", "SAVING_FENCE", "SAVED_FENCE",
+            "CATEGORY_REJECTED", "DIVISION_REJECTED", "DELEGATE_NEW",
+            "DELEGATE_SAVING_FENCE", "DELEGATE_CATEGORY_REJECTED", "VALIDATION_REJECTED",
+            "PERSISTENCE_START", "PERSISTENCE_SUCCESS", "PERSISTENCE_FAILURE", "RESULT_PUBLISHED",
+        )
+        val descriptor = instrumentation.uiAutomation.executeShellCommand(
+            "logcat -d -v raw -s NotePaySaveTrace:I '*:S'",
+        )
+        return ParcelFileDescriptor.AutoCloseInputStream(descriptor).bufferedReader().useLines { lines ->
+            lines.mapNotNull { line ->
+                line.trim().takeIf(allowed::contains)
+            }.toList().takeLast(64)
+        }
+    }
+
+    private fun priorFeedbackGeometry(save: Rect): String {
+        val labels = mapOf(
+            "splitCreated" to R.string.feedback_bill_split_created,
+            "transactionCreated" to R.string.feedback_transaction_created,
+            "viewTransaction" to R.string.action_view_transaction,
+        )
+        return labels.map { (key, id) ->
+            val knownText = hasText(label(id))
+            val surface = SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite) and
+                (knownText or hasAnyDescendant(knownText))
+            fun geometry(matcher: SemanticsMatcher): List<String> {
+                val nodes = compose.onAllNodes(matcher, useUnmergedTree = true)
+                return nodes.fetchSemanticsNodes().mapIndexedNotNull { index, node ->
+                    if (!nodes[index].isDisplayed()) {
+                        null
+                    } else {
+                        val b = node.boundsInRoot
+                        "bounds=$b, overlaps=${b.overlaps(save)}, coversCenter=${b.contains(save.center)}"
+                    }
+                }
+            }
+            "$key: labels=${geometry(knownText)}, surfaces=${geometry(surface)}"
+        }.joinToString(", ")
+    }
+
     private fun createLedgerTransaction(note: String, vnd: Long, income: Boolean) {
         awaitDisplayed(clickDescription(R.string.nav_home))
         click(clickDescription(R.string.quick_add_open_menu))
@@ -616,6 +665,8 @@ class ProductionLedgerJourneyTest {
         assertEquals("Synthetic note must be new before save", 0L, before.expectedNoteRows)
         val observedFeedback = linkedSetOf<String>()
         var nextSampleNanos = 0L
+        var traceBefore = emptyList<String>()
+        var priorFeedback = "<prior feedback not captured>"
         var saveGeometry = "<save target not captured>"
         var saveStage = "wait for IME closure"
         try {
@@ -634,6 +685,8 @@ class ProductionLedgerJourneyTest {
             assertTrue("Save target height: ${bounds.height}", bounds.height >= 48.dp)
             assertTrue("Save target clipped horizontally", semantic.boundsInRoot.width >= semantic.size.width - 2f)
             assertTrue("Save target clipped vertically", semantic.boundsInRoot.height >= semantic.size.height - 2f)
+            traceBefore = saveTrace()
+            priorFeedback = priorFeedbackGeometry(semantic.boundsInRoot)
             saveNode.performTouchInput { click() }
             saveStage = "await feedback and persisted row"
             awaitDisplayed(hasText(label(R.string.action_view_transaction)) and hasClickAction()) {
@@ -649,13 +702,23 @@ class ProductionLedgerJourneyTest {
             }
             assertEquals("Exactly one persisted row for the new synthetic note", 1L, saveLedgerEvidence(note).expectedNoteRows)
             awaitDisplayed(clickDescription(R.string.nav_home))
+            val traceAfter = saveTrace()
+            assertEquals(
+                "Save trace from real button to persisted result",
+                listOf(
+                    "BUTTON_DISPATCHED", "VM_ENTERED", "DELEGATE_NEW",
+                    "PERSISTENCE_START", "PERSISTENCE_SUCCESS", "RESULT_PUBLISHED",
+                ),
+                traceAfter.drop(traceBefore.size),
+            )
         } catch (failure: Throwable) {
             val after = runCatching { saveLedgerEvidence(note).toString() }.getOrDefault("<ledger unavailable>")
             val ui = runCatching { saveUiEvidence(note) }.getOrDefault("<semantics unavailable>")
             throw AssertionError(
                 "Synthetic save failed: expected note=$note, type=$expectedType, cents=${vnd * 100}; " +
                     "stage=$saveStage; saveGeometry=$saveGeometry; before=$before; after=$after; " +
-                    "displayed=$ui; observedFeedback=$observedFeedback",
+                    "displayed=$ui; observedFeedback=$observedFeedback; beforeTapFeedback=$priorFeedback; " +
+                    "traceBefore=$traceBefore; traceAfter=${runCatching { saveTrace() }.getOrDefault(emptyList())}",
                 failure,
             )
         }
