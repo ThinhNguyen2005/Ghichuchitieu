@@ -140,35 +140,13 @@ class SharedWalletMembersViewModel @Inject constructor(
     fun syncNow() {
         viewModelScope.launch {
             _state.update { it.copy(isSubmitting = true) }
-            val result = sharedWalletRepository.syncAllSharedWallets()
-            _state.update { it.copy(isSubmitting = false) }
-            result.fold(
-                onSuccess = { summary ->
-                    _feedback.emit(
-                        UiFeedback(
-                            message = context.resources.getQuantityString(
-                                R.plurals.shared_wallet_sync_success,
-                                summary.pulledTransactionsCount,
-                                summary.pushedCount,
-                                summary.pulledTransactionsCount,
-                            ),
-                            type = FeedbackType.Success,
-                        ),
-                    )
-                    refresh()
-                },
-                onFailure = { err ->
-                    _feedback.emit(
-                        UiFeedback(
-                            message = context.getString(
-                                R.string.shared_wallet_action_failed,
-                                err.message.orEmpty(),
-                            ),
-                            type = FeedbackType.Error,
-                        ),
-                    )
-                },
-            )
+            try {
+                val result = sharedWalletRepository.syncAllSharedWallets()
+                _feedback.emit(result.toSharedWalletSyncFeedback(context))
+                if (result.isSuccess) refresh()
+            } finally {
+                _state.update { it.copy(isSubmitting = false) }
+            }
         }
     }
 

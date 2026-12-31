@@ -21,8 +21,6 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Warning
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -37,6 +35,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.notepay.R
+import com.notepay.core.designsystem.component.button.PrimaryActionButton
 import com.notepay.core.designsystem.component.effect.iosCardShadow
 import com.notepay.core.designsystem.formatter.MoneyFormatter
 import com.notepay.core.designsystem.formatter.PresentationDateFormatter
@@ -169,25 +168,11 @@ private fun NoExpenseWarningCard(onAddExpense: () -> Unit) {
                 }
             }
 
-            Button(
+            PrimaryActionButton(
+                text = stringResource(R.string.billsplit_add_expense_shortcut),
+                leadingIcon = Icons.Rounded.Add,
                 onClick = onAddExpense,
-                shape = AppTheme.shapes.capsule,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = AppTheme.colors.ink,
-                    contentColor = AppTheme.colors.onInk,
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .defaultMinSize(minHeight = 48.dp),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-            ) {
-                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = stringResource(R.string.billsplit_add_expense_shortcut),
-                    fontWeight = FontWeight.Bold,
-                )
-            }
+            )
         }
     }
 }

@@ -155,3 +155,7 @@ Xem [PROVENANCE_FOLLOWUP_97.md](PROVENANCE_FOLLOWUP_97.md) để biết exact ma
 
 - Không chạy Gradle build / Detekt / Unit Test cục bộ vì đây là thay đổi tài liệu thuần túy (`docs/THIRD_PARTY_NOTICES.md`) và không chỉnh sửa mã Kotlin/Gradle/XML; đồng thời Maven Central trên môi trường audit trả `HTTP 429` nên chưa sinh báo cáo transitive dependency graph tự động.
 - Workflow `.github/workflows/android.yml` có cấu hình `paths-ignore` cho `docs/**` và `**.md`, nên các job Android CI sẽ được bỏ qua tự động cho PR chỉ chứa tài liệu.
+
+### Current exact package inventory (distribution HOLD)
+
+See [the current provenance follow-up](PROVENANCE_FOLLOWUP_97.md#current-main-and-actual-package-inventory-plan-distribution-hold). This CI inventory records exact graph and actual unsigned package metadata, not legal clearance. Source notice documents and the Inter OFL reference in this repository do not by themselves establish an accessible notice in the distributed APK/AAB.

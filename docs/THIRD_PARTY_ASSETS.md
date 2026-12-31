@@ -26,3 +26,7 @@ Removing standalone NAPAS/VietQR PNGs did **not** remove their visual marks: `Vi
 ## App icon
 
 The launcher vectors in `res/drawable/` are project assets. Keep them original; this file does not declare a project license.
+
+## Actual unsigned package inventory
+
+[The current provenance follow-up](PROVENANCE_FOLLOWUP_97.md#current-main-and-actual-package-inventory-plan-distribution-hold) records exact source hashes and an audit-only inventory of the same unsigned Full/Play APK and Play AAB checked by the R8 gate. The inventory distinguishes bank files, generated QR marks, Google vector resources and source fonts; missing or present file/notice hashes do not establish permission or release clearance.

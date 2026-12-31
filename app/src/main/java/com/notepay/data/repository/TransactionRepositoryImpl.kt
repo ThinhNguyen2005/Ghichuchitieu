@@ -1,10 +1,12 @@
 package com.notepay.data.repository
 
 import com.notepay.data.local.dao.TransactionDao
+import com.notepay.data.local.entity.TransactionEntity
 import com.notepay.data.local.NotePayDatabase
 import com.notepay.data.mapper.TransactionMapper
 import com.notepay.di.IoDispatcher
 import com.notepay.domain.model.Transaction
+import com.notepay.domain.model.ReconciledTransactionException
 import com.notepay.domain.model.TransactionType
 import com.notepay.domain.model.WalletStats
 import com.notepay.domain.money.Money
@@ -127,6 +129,11 @@ class TransactionRepositoryImpl @Inject constructor(
                 require(existing?.isInternalTransfer != true && existing?.transferGroupId == null) {
                     "Cannot edit an internal transfer"
                 }
+                if (existing != null && changesReconciliationIdentity(existing, transaction) &&
+                    database.billSplitDao().hasReconciliationForTransaction(existing.id)
+                ) {
+                    throw ReconciledTransactionException()
+                }
             }
             dao.upsert(mapper.toEntity(transaction))
         }
@@ -162,6 +169,9 @@ class TransactionRepositoryImpl @Inject constructor(
                 dao.getById(existingTxId)?.takeIf { it.deletedAtEpochMs == null },
             ) {
                 "Existing transaction $existingTxId not found"
+            }
+            if (database.billSplitDao().hasReconciliationForTransaction(existingTxId)) {
+                throw ReconciledTransactionException()
             }
             val existing = mapper.toDomain(existingEntity)
             require(!existing.isInternalTransfer && existing.transferGroupId == null) {
@@ -212,6 +222,9 @@ class TransactionRepositoryImpl @Inject constructor(
     override suspend fun delete(id: Long) {
         database.withTransaction {
             val transaction = dao.getById(id) ?: return@withTransaction
+            if (database.billSplitDao().hasReconciliationForTransaction(id)) {
+                throw ReconciledTransactionException()
+            }
             if (transaction.isInternalTransfer || transaction.transferGroupId != null) {
                 val groupId = requireNotNull(transaction.transferGroupId?.takeIf { it.isNotBlank() }) {
                     "Legacy transfers cannot be deleted without a verified pair"
@@ -228,12 +241,24 @@ class TransactionRepositoryImpl @Inject constructor(
                     incomingWalletId = incomingDomain.walletId,
                 )
                 requireValidTransferPair(outgoingDomain, incomingDomain, allowCrossCurrency)
+                if (pair.any { database.billSplitDao().hasReconciliationForTransaction(it.id) }) {
+                    throw ReconciledTransactionException()
+                }
                 dao.deleteTransferGroup(groupId)
             } else {
                 dao.delete(id)
             }
         }
         notifyWidgetsSafely()
+    }
+
+    private fun changesReconciliationIdentity(existing: TransactionEntity, transaction: Transaction): Boolean {
+        val economicChange = existing.amountCents != transaction.amount.amountInCents ||
+            existing.type != transaction.type.name || existing.walletId != transaction.walletId
+        val lifecycleChange = existing.deletedAtEpochMs != transaction.deletedAtEpochMs ||
+            existing.remoteId != transaction.remoteId || existing.syncStatus != transaction.syncStatus.name
+        val operationChange = existing.operationId != transaction.operationId
+        return economicChange || lifecycleChange || operationChange
     }
 
     private suspend fun isCrossCurrencyTransfer(

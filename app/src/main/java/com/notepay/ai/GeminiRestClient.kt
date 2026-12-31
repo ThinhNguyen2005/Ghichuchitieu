@@ -1,6 +1,7 @@
 package com.notepay.ai
 
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import java.io.IOException
 import java.net.HttpURLConnection
@@ -9,20 +10,34 @@ import java.net.URLEncoder
 
 internal class GeminiApiException(
     val httpStatus: Int,
-    val apiStatus: String?,
-    message: String,
-) : IOException(message) {
+    upstreamStatus: String?,
+    upstreamMessage: String,
+) : IOException("Gemini API HTTP $httpStatus") {
 
-    fun isInvalidApiKey(): Boolean {
-        return httpStatus == 401 ||
-            httpStatus == 403 ||
-            apiStatus == "UNAUTHENTICATED" ||
-            message.orEmpty().contains("API_KEY_INVALID", ignoreCase = true) ||
-            message.orEmpty().contains("API key not valid", ignoreCase = true)
-    }
+    // The provider controls both fields and may echo submitted text or credentials.
+    // Keep known classifications, never raw response messages, status strings or causes.
+    val apiStatus: String? = upstreamStatus?.takeIf(KNOWN_FAILURE_STATUSES::contains)
+    private val invalidKeyHint = upstreamMessage.contains("API_KEY_INVALID", ignoreCase = true) ||
+        upstreamMessage.contains("API key not valid", ignoreCase = true)
+    private val unavailableModelHint = upstreamMessage.contains("grpcerror", ignoreCase = true) ||
+        upstreamMessage.contains("no longer available", ignoreCase = true)
+
+    fun isInvalidApiKey(): Boolean =
+        httpStatus in AUTH_HTTP_STATUSES || apiStatus == "UNAUTHENTICATED" || invalidKeyHint
 
     fun isQuotaOrAuthError(): Boolean =
         isInvalidApiKey() || httpStatus == 429 || apiStatus == "RESOURCE_EXHAUSTED"
+
+    fun isModelUnavailable(): Boolean =
+        httpStatus == 404 || apiStatus == "NOT_FOUND" || unavailableModelHint
+
+    private companion object {
+        val AUTH_HTTP_STATUSES = setOf(401, 403)
+        val KNOWN_FAILURE_STATUSES = setOf(
+            "UNAUTHENTICATED", "PERMISSION_DENIED", "INVALID_ARGUMENT", "RESOURCE_EXHAUSTED",
+            "NOT_FOUND", "FAILED_PRECONDITION", "INTERNAL", "UNAVAILABLE",
+        )
+    }
 }
 
 /**
@@ -110,7 +125,12 @@ internal open class GeminiRestClient {
 
         internal fun extractTextFromResponse(body: String): String {
             if (body.isBlank()) return ""
-            val root = JSONObject(body)
+            val root = try {
+                JSONObject(body)
+            } catch (_: JSONException) {
+                // JSON parser exceptions may include the response text.
+                throw IOException("Gemini response could not be decoded")
+            }
             val candidates = root.optJSONArray("candidates") ?: return ""
             if (candidates.length() == 0) return ""
             val content = candidates.optJSONObject(0)?.optJSONObject("content") ?: return ""
@@ -130,26 +150,15 @@ internal open class GeminiRestClient {
         }
 
         internal fun parseError(httpStatus: Int, body: String): GeminiApiException {
-            var apiStatus: String? = null
-            var message = "Gemini API HTTP $httpStatus"
-            if (body.isNotBlank()) {
-                try {
-                    val errorObj = JSONObject(body).optJSONObject("error")
-                    if (errorObj != null) {
-                        apiStatus = errorObj.optString("status").takeIf { it.isNotBlank() }
-                        val parsedMsg = errorObj.optString("message").takeIf { it.isNotBlank() }
-                        if (parsedMsg != null) {
-                            message = parsedMsg
-                        }
-                    }
-                } catch (_: Exception) {
-                    // Preserve HTTP fallback message when error body is not valid JSON.
-                }
+            val error = try {
+                JSONObject(body).optJSONObject("error")
+            } catch (_: JSONException) {
+                null
             }
             return GeminiApiException(
                 httpStatus = httpStatus,
-                apiStatus = apiStatus,
-                message = message,
+                upstreamStatus = error?.optString("status"),
+                upstreamMessage = error?.optString("message").orEmpty(),
             )
         }
     }
