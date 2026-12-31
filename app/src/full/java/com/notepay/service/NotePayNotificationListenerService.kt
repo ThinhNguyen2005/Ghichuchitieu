@@ -3,7 +3,6 @@ package com.notepay.service
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.content.Context
-import com.notepay.BuildConfig
 import com.notepay.R
 import com.notepay.data.local.DatabaseReadiness
 import java.util.concurrent.atomic.AtomicBoolean
@@ -13,6 +12,7 @@ import com.notepay.data.datastore.BudgetSettingsStore
 import com.notepay.data.datastore.NotificationCaptureStore
 import com.notepay.data.datastore.PendingBankNotification
 import com.notepay.core.common.AppLogger
+import com.notepay.core.common.DiagnosticEvent
 import com.notepay.di.IoDispatcher
 import com.notepay.domain.model.BillSplit
 import com.notepay.domain.model.Category
@@ -125,7 +125,7 @@ class NotePayNotificationListenerService : NotificationListenerService() {
             val flat = android.provider.Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners")
             val isEnabled = flat != null && flat.contains(context.packageName)
             if (isEnabled && !isConnected) {
-                if (BuildConfig.DEBUG) android.util.Log.d("NotePayNotif", "Listener rebind requested")
+                AppLogger.record(DiagnosticEvent.CAPTURE_REBIND_REQUESTED)
                 val pm = context.packageManager
                 val componentName = android.content.ComponentName(context, NotePayNotificationListenerService::class.java)
                 pm.setComponentEnabledSetting(
@@ -175,13 +175,13 @@ class NotePayNotificationListenerService : NotificationListenerService() {
     override fun onListenerConnected() {
         super.onListenerConnected()
         isConnected = true
-        debugLog("NotificationListenerService Connected")
+        AppLogger.record(DiagnosticEvent.CAPTURE_CONNECTED)
     }
 
     override fun onListenerDisconnected() {
         super.onListenerDisconnected()
         isConnected = false
-        debugLog("NotificationListenerService Disconnected")
+        AppLogger.record(DiagnosticEvent.CAPTURE_DISCONNECTED)
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
@@ -210,7 +210,7 @@ class NotePayNotificationListenerService : NotificationListenerService() {
 
             val wallets = walletRepository.observeAll().firstOrNull() ?: emptyList()
             val walletToUse = resolveTargetWallet(packageName, wallets)
-            debugLog("Using selected wallet")
+            AppLogger.record(DiagnosticEvent.CAPTURE_WALLET_SELECTED)
 
             if (classification.decision == NotificationDecision.PENDING) {
                 handlePendingCapture(classification, parsed, walletToUse)
@@ -237,7 +237,7 @@ class NotePayNotificationListenerService : NotificationListenerService() {
         val existingWallet = linkedWallet ?: walletRepository.observeActive().firstOrNull() ?: wallets.firstOrNull()
         if (existingWallet != null) return existingWallet
 
-        debugLog("Database trống ví, tiến hành tự động tạo ví mặc định.")
+        AppLogger.record(DiagnosticEvent.CAPTURE_DEFAULT_WALLET)
         val defaultWallet = Wallet.default()
         val newId = walletRepository.upsert(defaultWallet)
         walletRepository.setActive(newId)
@@ -294,10 +294,10 @@ class NotePayNotificationListenerService : NotificationListenerService() {
         )
         val linkResult = transactionRepository.linkAsInternalTransferPair(matchingKey, counterTx)
         if (linkResult.isFailure) {
-            AppLogger.e("NotePayNotif", "Failed to link internal transfer pair", linkResult.exceptionOrNull())
+            AppLogger.record(DiagnosticEvent.CAPTURE_TRANSFER_LINK_FAILED)
             return false
         }
-        debugLog("Phát hiện chuyển khoản nội bộ thành công!")
+        AppLogger.record(DiagnosticEvent.CAPTURE_TRANSFER_MATCHED)
 
         val matchedPrimary = KnownBankApps.getPrimaryPackageName(matchedTransferPending.packageName)
         val sourceWallet = wallets.find {
@@ -357,7 +357,7 @@ class NotePayNotificationListenerService : NotificationListenerService() {
         currentTime: Long,
     ): Boolean {
         if (parsed.amount.amountInCents < matchingSplit.amount.amountInCents) return false
-        debugLog("Matched single debt repayment")
+        AppLogger.record(DiagnosticEvent.CAPTURE_REPAYMENT_MATCHED)
         val note = TransactionNotePolicy.truncate(
             getString(R.string.notif_debt_repayment_note, matchingSplit.debtorName, matchingSplit.memoCode),
         )
@@ -388,7 +388,7 @@ class NotePayNotificationListenerService : NotificationListenerService() {
         val debtorSplits = unpaidSplits.filter { it.debtorName == matchedDebtor }
         val expectedTotalCents = debtorSplits.sumOf { it.amount.amountInCents }
         if (debtorSplits.isEmpty() || parsed.amount.amountInCents < expectedTotalCents) return false
-        debugLog("Matched bulk debt repayment")
+        AppLogger.record(DiagnosticEvent.CAPTURE_REPAYMENT_MATCHED)
         val note = TransactionNotePolicy.truncate(
             getString(R.string.notif_debt_repayment_bulk_note, matchedDebtor, debtorSplits.size, bulkMemoCode),
         )
@@ -427,10 +427,9 @@ class NotePayNotificationListenerService : NotificationListenerService() {
             }
         } catch (cancellation: CancellationException) {
             throw cancellation
-        } catch (error: Throwable) {
-            AppLogger.e("NotePayNotif", "Failed to record debt repayment", error)
-            val errorMsg = error.message ?: getString(R.string.error_sqlite_domain)
-            showErrorNotification(getString(R.string.error_record_debt_payment), errorMsg)
+        } catch (_: Throwable) {
+            AppLogger.record(DiagnosticEvent.CAPTURE_REPAYMENT_SAVE_FAILED)
+            showCaptureErrorNotification(R.string.error_record_debt_payment)
             return null
         } ?: return null
 
@@ -469,7 +468,7 @@ class NotePayNotificationListenerService : NotificationListenerService() {
         val result = addTransaction(transaction)
         if (result.isSuccess) {
             val savedTxId = result.getOrNull() ?: 0L
-            debugLog("Transaction saved")
+            AppLogger.record(DiagnosticEvent.CAPTURE_SAVED)
             if (savedTxId > 0L) {
                 pendingTransferCache[savedTxId] = PendingTransfer(
                     amountCents = parsed.amount.amountInCents,
@@ -500,9 +499,8 @@ class NotePayNotificationListenerService : NotificationListenerService() {
                 checkSubscriptionDetection(transaction)
             }
         } else {
-            val errorMsg = result.exceptionOrNull()?.message ?: getString(R.string.error_sqlite_domain)
-            debugLog("Transaction save failed")
-            showErrorNotification(getString(R.string.error_record_transaction), errorMsg)
+            AppLogger.record(DiagnosticEvent.CAPTURE_SAVE_FAILED)
+            showCaptureErrorNotification(R.string.error_record_transaction)
         }
     }
 
@@ -512,9 +510,6 @@ class NotePayNotificationListenerService : NotificationListenerService() {
             processedKeys = processedNotificationKeys,
             captureStore = if (::notificationCaptureStore.isInitialized) notificationCaptureStore else null,
         )
-    private fun debugLog(message: String) {
-        if (BuildConfig.DEBUG) android.util.Log.d("NotePayNotif", message)
-    }
 
     private fun isCaptureAllowed(packageName: String): Boolean =
         settingsLoaded &&

@@ -10,7 +10,43 @@ result_dir="app/build/outputs/androidTest-results/connected/debug/flavors/$lower
 diagnostics="ci-diagnostics/$lower"
 mkdir -p "$diagnostics"
 collected="$(mktemp -d)"
+control_report=""
 old_font="$(adb shell settings get system font_scale | tr -d '\r')"
+verify_fixture_log_input() {
+    # Check each synthetic record reached the stream, not merely that logcat returned no rows.
+    # Forward only through the pipe; never print or write a raw log file.
+    python3 -c '
+import collections, re, sys
+expected = {
+    ("NotePayDiagnostic", "BACKUP_EXPORT_FAILED"),
+    ("NotePayDiagnostic", "BACKUP_EXPORT_FAILED NOTEPAY_REDUCER_FIXTURE_SUFFIX"),
+    ("NotePayFixture", "BACKUP_EXPORT_FAILED"),
+}
+seen = collections.Counter()
+for line in sys.stdin:
+    match = re.fullmatch(r"I/(NotePayDiagnostic|NotePayFixture)\s*\(\s*\d+\): (.*)", line.rstrip("\r\n"))
+    if match and match.groups() in expected:
+        seen[match.groups()] += 1
+    sys.stdout.write(line)
+if seen != collections.Counter({item: 1 for item in expected}):
+    raise SystemExit("Synthetic log records missing or duplicated")
+'
+}
+reduce_logcat() {
+    local output="$1"
+    shift
+    local check_input=false
+    if [[ "${1:-}" == "--verify-fixture" ]]; then
+        check_input=true
+        shift
+    fi
+    if ! adb logcat -d -v brief "$@" | {
+        if [[ "$check_input" == true ]]; then verify_fixture_log_input; else cat; fi
+    } | python3 scripts/notepay_ci_diagnostics.py "$output"; then
+        rm -f -- "$output"
+        return 1
+    fi
+}
 cleanup() {
     local code=$?
     trap - EXIT
@@ -27,8 +63,9 @@ cleanup() {
     mkdir -p "$result_dir"
     if ! cp -a "$collected/." "$result_dir/"; then code=1; fi
     rm -rf "$collected"
+    if [[ -n "$control_report" ]]; then rm -f -- "$control_report" || code=1; fi
     if (( code != 0 )); then
-        adb logcat -d > "$diagnostics/logcat.txt" || true
+        reduce_logcat "$diagnostics/diagnostic-events.json" || true
         adb exec-out screencap -p > "$diagnostics/failure-screen.png" || true
     fi
     exit "$code"
@@ -81,7 +118,30 @@ else:
 print("Executed and passed:", len(cases), sys.argv[2])
 PYTHON
 }
-adb logcat -c || true
+verify_reducer_control() {
+    # Synthetic log entries only; the same reducer is used by failure cleanup.
+    # Nothing except the reduced counts is ever written, and the control is removed.
+    control_report="$(mktemp)"
+    adb logcat -c
+    adb shell log -p i -t NotePayDiagnostic BACKUP_EXPORT_FAILED
+    adb shell log -p i -t NotePayDiagnostic BACKUP_EXPORT_FAILED NOTEPAY_REDUCER_FIXTURE_SUFFIX
+    adb shell log -p i -t NotePayFixture BACKUP_EXPORT_FAILED
+    reduce_logcat "$control_report" --verify-fixture NotePayDiagnostic:I NotePayFixture:I '*:S'
+    python3 - "$control_report" <<'PYTHON'
+import json, pathlib, sys
+raw = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
+payload = json.loads(raw)
+assert set(payload) == {"event_counts", "omitted_lines"}, "Unexpected reducer fields"
+assert payload["event_counts"] == {"BACKUP_EXPORT_FAILED": 1}, "Expected exactly one recognized code"
+assert type(payload["omitted_lines"]) is int and payload["omitted_lines"] >= 2, "Negative controls not omitted"
+assert "NOTEPAY_REDUCER_FIXTURE_SUFFIX" not in raw and "NotePayFixture" not in raw, "Raw synthetic marker retained"
+print("PASS: actual emulator logcat recognized exactly one approved code, omitted both negative controls")
+PYTHON
+    rm -f -- "$control_report"
+    control_report=""
+    adb logcat -c
+}
+verify_reducer_control
 configure 864x1728 1.0
 execute_suite standard
 target='com.notepay.feature.billsplit.BillSplitFlowUiTest#productionDialog_keepsMoneyStatusAndSaveReachableAtActualViewport'

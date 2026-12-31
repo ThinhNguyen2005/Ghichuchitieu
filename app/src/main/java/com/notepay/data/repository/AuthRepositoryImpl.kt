@@ -5,6 +5,7 @@ import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.GoogleAuthProvider
 import com.notepay.core.common.AppLogger
+import com.notepay.core.common.DiagnosticEvent
 import com.notepay.data.remote.supabase.SupabaseClientProvider
 import com.notepay.di.IoDispatcher
 import com.notepay.domain.model.AuthUser
@@ -127,9 +128,9 @@ class AuthRepositoryImpl internal constructor(
             _supabaseBridgeStatus.value = SupabaseBridgeStatus.CONNECTED
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (error: Throwable) {
+        } catch (_: Throwable) {
             _supabaseBridgeStatus.value = SupabaseBridgeStatus.FAILED
-            AppLogger.w(TAG, "Supabase auth bridge failed: ${error::class.simpleName}")
+            AppLogger.record(DiagnosticEvent.AUTH_BRIDGE_FAILED)
         }
     }
 
@@ -151,9 +152,5 @@ class AuthRepositoryImpl internal constructor(
             displayName = displayName,
             photoUrl = photoUrl?.toString()
         )
-    }
-
-    private companion object {
-        const val TAG = "AuthRepository"
     }
 }

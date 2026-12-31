@@ -5,6 +5,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import androidx.annotation.StringRes
 import androidx.core.app.NotificationCompat
 import com.notepay.R
 import com.notepay.core.designsystem.formatter.MoneyFormatter
@@ -364,15 +365,15 @@ internal fun NotePayNotificationListenerService.createNotificationChannel() {
     manager.createNotificationChannel(budgetChannel)
 }
 
-internal fun NotePayNotificationListenerService.showErrorNotification(
-    title: String,
-    message: String,
+internal fun NotePayNotificationListenerService.showCaptureErrorNotification(
+    @StringRes title: Int,
+    @StringRes message: Int = R.string.notif_capture_error_retry,
 ) {
     val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
     val notification = NotificationCompat.Builder(this, NotePayNotificationListenerService.CHANNEL_ID)
-        .setContentTitle(title)
-        .setContentText(message)
+        .setContentTitle(getString(title))
+        .setContentText(getString(message))
         .setSmallIcon(R.drawable.ic_notification)
         .setPriority(NotificationCompat.PRIORITY_HIGH)
         .setDefaults(NotificationCompat.DEFAULT_ALL)
@@ -392,7 +393,7 @@ internal suspend fun NotePayNotificationListenerService.ensureStorageReadyForCap
     }
     if (storageFailureReported.compareAndSet(false, true) && NotificationHelper.hasNotificationPermission(this)) {
         try {
-            showErrorNotification(getString(R.string.storage_unavailable_title), getString(R.string.storage_capture_paused))
+            showCaptureErrorNotification(R.string.storage_unavailable_title, R.string.storage_capture_paused)
         } catch (_: SecurityException) {
             // Permission can be revoked during notification delivery.
         }

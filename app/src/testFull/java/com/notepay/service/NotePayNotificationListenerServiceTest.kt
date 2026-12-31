@@ -1,10 +1,14 @@
 package com.notepay.service
 
 import android.app.Notification
+import android.app.NotificationManager
 import android.os.Bundle
 import android.service.notification.StatusBarNotification
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import com.google.common.truth.Truth.assertThat
+import com.notepay.R
+import com.notepay.core.common.AppLogger
+import com.notepay.core.common.DiagnosticEvent
 import com.notepay.domain.model.Category
 import com.notepay.domain.model.Transaction
 import com.notepay.domain.model.TransactionType
@@ -33,6 +37,9 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.shadows.ShadowLog
+import java.io.IOException
 
 import org.junit.Rule
 import org.junit.rules.TemporaryFolder
@@ -258,6 +265,52 @@ class NotePayNotificationListenerServiceTest {
         assertThat(tx.amount).isEqualTo(Money(30_000_00)) // 30.000 đ
         assertThat(tx.type).isEqualTo(TransactionType.EXPENSE)
         assertThat(tx.note).isEqualTo("NAP TIEN VI MOMO - 0000000000")
+    }
+
+    @Test
+    fun `capture write failure never posts private exception details`() = runTest {
+        val marker = "FAKE_NOTE 76501 FAKE_BALANCE FAKE_NAME FAKE_ACCOUNT FAKE_OCR " +
+            "FAKE_NOTIFICATION marker@example.invalid FAKE_TOKEN"
+        val notification = Notification().apply {
+            extras = Bundle().apply {
+                putString(Notification.EXTRA_TITLE, "TPBank")
+                putString(Notification.EXTRA_TEXT, """
+                    (TPBank): 14/06/26;05:51
+                    TK: xxxx0001
+                    PS: -50,000VND
+                    SD: 2,450,000VND
+                    ND: Synthetic purchase
+                    SO GD: FIXTURE0008
+                """.trimIndent())
+            }
+        }
+        val sbn = StatusBarNotification(
+            "com.tpbank", "com.tpbank", 84, "fixture", 1000, 1000, 0,
+            notification, android.os.Process.myUserHandle(), System.currentTimeMillis(),
+        )
+        coEvery { walletRepository.getById(activeWallet.id) } returns activeWallet
+        coEvery { transactionRepository.upsert(any()) } throws IOException(marker)
+        service.createNotificationChannel()
+
+        service.onNotificationPosted(sbn)
+        testScheduler.advanceUntilIdle()
+
+        coVerify(exactly = 1) { transactionRepository.upsert(any()) }
+        val manager = checkNotNull(service.getSystemService(NotificationManager::class.java))
+        val posted = checkNotNull(shadowOf(manager).getNotification(NotePayNotificationListenerService.NOTIFICATION_ID + 1))
+        assertThat(posted.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+            .isEqualTo(service.getString(R.string.error_record_transaction))
+        assertThat(posted.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+            .isEqualTo(service.getString(R.string.notif_capture_error_retry))
+        // Check individual synthetic tokens too; truncating a multi-field error must not leak a subset.
+        marker.split(' ').forEach { token ->
+            assertThat(posted.extras.toString()).doesNotContain(token)
+            assertThat(posted.publicVersion?.extras.toString()).doesNotContain(token)
+        }
+        val diagnostics = ShadowLog.getLogsForTag(AppLogger.TAG)
+        assertThat(diagnostics.map { it.msg }).contains(DiagnosticEvent.CAPTURE_SAVE_FAILED.name)
+        assertThat(diagnostics.all { entry -> entry.throwable == null && DiagnosticEvent.entries.any { it.name == entry.msg } })
+            .isTrue()
     }
 
     @Test

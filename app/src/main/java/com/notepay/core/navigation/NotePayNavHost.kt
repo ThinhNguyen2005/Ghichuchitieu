@@ -53,6 +53,7 @@ import androidx.navigation.compose.composable
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.notepay.core.common.AppLogger
+import com.notepay.core.common.DiagnosticEvent
 import com.notepay.core.platform.OsCompatHelper
 import com.notepay.R
 import com.notepay.core.designsystem.adaptive.LocalWindowLayout
@@ -152,7 +153,7 @@ fun NotePayNavHost(
                 launchSingleTop = true
             }
         } catch (_: IllegalArgumentException) {
-            AppLogger.w("NotePayNavHost", "Ignored invalid pending navigation route")
+            AppLogger.record(DiagnosticEvent.NAVIGATION_ROUTE_REJECTED)
         } finally {
             onRouteHandled()
         }

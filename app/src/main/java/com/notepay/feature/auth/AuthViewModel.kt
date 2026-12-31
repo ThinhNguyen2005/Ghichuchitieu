@@ -19,6 +19,7 @@ import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.notepay.BuildConfig
 import com.notepay.R
 import com.notepay.core.common.AppLogger
+import com.notepay.core.common.DiagnosticEvent
 import com.notepay.domain.repository.AuthRepository
 import com.notepay.domain.repository.AuthUnavailableException
 import com.notepay.core.designsystem.feedback.FeedbackType
@@ -106,10 +107,10 @@ class AuthViewModel @Inject constructor(
                 // Mã này cũng có thể xuất hiện khi OAuth/SHA hoặc quyền truy cập thử nghiệm
                 // bị cấu hình sai; không thể kết luận chắc chắn tài khoản cần đăng nhập lại.
                 if (e.isAccountReauthRequired()) {
-                    AppLogger.e(TAG, "Google Play services could not reauthenticate", e, includeExceptionTypeOnly = true)
+                    AppLogger.record(DiagnosticEvent.AUTH_REAUTH_REQUIRED)
                     emitError(appContext.getString(R.string.auth_error_account_reauth))
                 } else {
-                    AppLogger.w(TAG, "Sign in cancelled")
+                    AppLogger.record(DiagnosticEvent.AUTH_CANCELLED)
                     _feedback.emit(
                         UiFeedback(
                             message = appContext.getString(R.string.auth_error_canceled),
@@ -118,28 +119,28 @@ class AuthViewModel @Inject constructor(
                         )
                     )
                 }
-            } catch (e: NoCredentialException) {
-                AppLogger.e(TAG, "Google sign-in returned no credentials", e, includeExceptionTypeOnly = true)
+            } catch (_: NoCredentialException) {
+                AppLogger.record(DiagnosticEvent.AUTH_NO_CREDENTIAL)
                 emitError(appContext.getString(R.string.auth_error_no_credentials))
-            } catch (e: GetCredentialException) {
-                AppLogger.e(TAG, "Google credential request failed", e, includeExceptionTypeOnly = true)
+            } catch (_: GetCredentialException) {
+                AppLogger.record(DiagnosticEvent.AUTH_CREDENTIAL_FAILED)
                 emitError(appContext.getString(R.string.auth_error_google_services))
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: AuthUnavailableException) {
-                AppLogger.e(TAG, "Firebase Authentication is unavailable", e, includeExceptionTypeOnly = true)
+            } catch (_: AuthUnavailableException) {
+                AppLogger.record(DiagnosticEvent.AUTH_UNAVAILABLE)
                 emitError(appContext.getString(R.string.auth_error_firebase_unavailable))
-            } catch (e: FirebaseAuthInvalidCredentialsException) {
-                AppLogger.e(TAG, "Firebase rejected Google credentials", e, includeExceptionTypeOnly = true)
+            } catch (_: FirebaseAuthInvalidCredentialsException) {
+                AppLogger.record(DiagnosticEvent.AUTH_CREDENTIAL_REJECTED)
                 emitError(appContext.getString(R.string.auth_error_invalid_credentials))
-            } catch (e: FirebaseNetworkException) {
-                AppLogger.e(TAG, "Firebase authentication network failure", e, includeExceptionTypeOnly = true)
+            } catch (_: FirebaseNetworkException) {
+                AppLogger.record(DiagnosticEvent.AUTH_NETWORK_FAILED)
                 emitError(appContext.getString(R.string.auth_error_network))
-            } catch (e: IOException) {
-                AppLogger.e(TAG, "Google sign-in network failure", e, includeExceptionTypeOnly = true)
+            } catch (_: IOException) {
+                AppLogger.record(DiagnosticEvent.AUTH_NETWORK_FAILED)
                 emitError(appContext.getString(R.string.auth_error_network))
-            } catch (e: Exception) {
-                AppLogger.e(TAG, "Google sign-in failed unexpectedly", e, includeExceptionTypeOnly = true)
+            } catch (_: Exception) {
+                AppLogger.record(DiagnosticEvent.AUTH_SIGN_IN_FAILED)
                 emitError(appContext.getString(R.string.auth_error_generic))
             } finally {
                 _uiState.update { it.copy(isLoading = false) }
@@ -166,7 +167,7 @@ class AuthViewModel @Inject constructor(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
-                    AppLogger.w(TAG, "Signed out, but could not clear credential selection")
+                    AppLogger.record(DiagnosticEvent.AUTH_CREDENTIAL_CLEAR_FAILED)
                     _feedback.emit(
                         UiFeedback(
                             message = appContext.getString(R.string.auth_error_clear_credential),
@@ -177,8 +178,8 @@ class AuthViewModel @Inject constructor(
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
-                AppLogger.e(TAG, "Firebase sign out failed", e, includeExceptionTypeOnly = true)
+            } catch (_: Exception) {
+                AppLogger.record(DiagnosticEvent.AUTH_SIGN_OUT_FAILED)
                 emitError(appContext.getString(R.string.auth_error_sign_out_failed))
             } finally {
                 _uiState.update { it.copy(isSigningOut = false) }
@@ -192,8 +193,6 @@ class AuthViewModel @Inject constructor(
         )
     }
 }
-
-private const val TAG = "AuthViewModel"
 
 internal object GoogleSignInNonceGenerator {
     private const val NONCE_BYTE_COUNT = 32
@@ -230,7 +229,7 @@ internal suspend fun requestGoogleCredential(
             googleSheetCredentialRequest(webClientId, authorizedOnly = true, hashedNonce = hashedNonce),
         )
     } catch (_: NoCredentialException) {
-        AppLogger.i(TAG, "No authorized Google credentials; trying all accounts")
+        AppLogger.record(DiagnosticEvent.AUTH_TRY_ALL_ACCOUNTS)
     }
 
     try {
@@ -239,7 +238,7 @@ internal suspend fun requestGoogleCredential(
         )
     } catch (_: NoCredentialException) {
         // Google documents that disabled Sign-in prompts can suppress the bottom sheet.
-        AppLogger.w(TAG, "Google bottom sheet has no credentials; trying explicit button sign-in")
+        AppLogger.record(DiagnosticEvent.AUTH_TRY_EXPLICIT_SIGN_IN)
     }
 
     return getCredential(signInWithGoogleCredentialRequest(webClientId, hashedNonce = hashedNonce))

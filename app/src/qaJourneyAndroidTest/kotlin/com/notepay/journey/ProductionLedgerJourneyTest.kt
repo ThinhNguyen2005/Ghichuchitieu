@@ -7,6 +7,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Build
+import android.os.ParcelFileDescriptor
 import android.provider.Settings
 import android.view.KeyEvent
 import androidx.annotation.StringRes
@@ -44,11 +45,7 @@ import androidx.compose.ui.unit.height
 import androidx.compose.ui.unit.width
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
-import androidx.test.espresso.Espresso.onView
 import androidx.test.espresso.Espresso.pressBack
-import androidx.test.espresso.action.ViewActions.closeSoftKeyboard
-import androidx.test.espresso.matcher.RootMatchers.isDialog
-import androidx.test.espresso.matcher.ViewMatchers.isRoot
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.google.firebase.FirebaseApp
@@ -289,6 +286,37 @@ class ProductionLedgerJourneyTest {
         awaitDisplayed(hasText(label(R.string.bill_split_title)))
     }
 
+    private fun actualImeShown(): Boolean {
+        // This is the explicit isolated offline emulator only. Read exactly
+        // the platform IME visibility flag; never log or save the system dump.
+        val flag = Regex("""\bmInputShown\s*=\s*(true|false)\b""")
+        val states = mutableSetOf<Boolean>()
+        val descriptor = instrumentation.uiAutomation.executeShellCommand("dumpsys -t 3 input_method")
+        ParcelFileDescriptor.AutoCloseInputStream(descriptor).bufferedReader().useLines { lines ->
+            lines.forEachIndexed { index, line ->
+                check(index < 2_048 && line.length <= 8_192) { "IME state dump exceeded diagnostic bound" }
+                flag.findAll(line).forEach { match -> states.add(match.groupValues[1] == "true") }
+            }
+        }
+        check(states.size == 1) { "Actual IME visibility flag was missing or ambiguous" }
+        return states.single()
+    }
+
+    private fun dismissBillSplitKeyboard(vararg participantNames: String) {
+        // Adding a participant intentionally leaves the IME available for the
+        // next name. The IME can own window focus, so Espresso root selection
+        // is not a reliable keyboard-dismiss action on this dialog.
+        if (actualImeShown()) {
+            keyboardPress(KeyEvent.KEYCODE_BACK)
+            compose.waitUntil(TIMEOUT) { !actualImeShown() }
+        }
+        assertFalse("Actual keyboard is hidden before split controls", actualImeShown())
+        scrollTo(hasText(label(R.string.billsplit_add_participant))).assertIsDisplayed()
+        for (name in participantNames) {
+            scrollTo(hasText(name) and !hasClickAction()).assertIsDisplayed()
+        }
+    }
+
     private fun openBillSplitAndCreate() {
         openBillSplit()
         scrollAndClick(clickText(R.string.billsplit_create_cta))
@@ -300,7 +328,7 @@ class ProductionLedgerJourneyTest {
                 .performTextInput(name)
             scrollAndClick(clickDescription(R.string.billsplit_add_person))
         }
-        onView(isRoot()).inRoot(isDialog()).perform(closeSoftKeyboard())
+        dismissBillSplitKeyboard(ALICE, BOB)
         scrollAndClick(clickText(R.string.billsplit_split_include_me))
         click(clickText(R.string.billsplit_save_invoice_split))
         // Feedback from the actual ViewModel after repository completion.
@@ -824,7 +852,7 @@ class ProductionLedgerJourneyTest {
         scrollTo(hasText(label(R.string.billsplit_person_name)) and hasSetTextAction())
             .performTextInput("QA Debtor")
         scrollAndClick(clickDescription(R.string.billsplit_add_person))
-        onView(isRoot()).inRoot(isDialog()).perform(closeSoftKeyboard())
+        dismissBillSplitKeyboard("QA Debtor")
         scrollAndClick(clickText(R.string.billsplit_split_group_only))
         click(clickText(R.string.billsplit_save_invoice_split))
         awaitDisplayed(hasText(label(R.string.feedback_bill_split_created)))
