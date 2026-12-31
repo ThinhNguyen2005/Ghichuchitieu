@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.notepay.R
 import com.notepay.core.common.suspendRunCatching
+import com.notepay.core.platform.widget.WidgetUpdateHelper
 import com.notepay.core.designsystem.feedback.FeedbackType
 import com.notepay.core.designsystem.feedback.UiFeedback
 import com.notepay.data.remote.CurrencyRateRepository
@@ -16,6 +17,7 @@ import com.notepay.domain.repository.TransactionRepository
 import com.notepay.domain.repository.WalletRepository
 import com.notepay.domain.usecase.TransferBetweenWalletsUseCase
 import com.notepay.domain.usecase.debt.GetDebtSummaryUseCase
+import com.notepay.feature.assets.shared.toSharedWalletSyncFeedback
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
@@ -46,6 +48,7 @@ class AssetsViewModel internal constructor(
     private val transferBetweenWalletsUseCase: TransferBetweenWalletsUseCase,
     private val currencyRateRepository: CurrencyRateRepository,
     savedStateHandle: SavedStateHandle = SavedStateHandle(),
+    private val onDefaultWalletChanged: (Context) -> Unit = WidgetUpdateHelper::notifyDefaultWalletChanged,
 ) : ViewModel() {
 
     @Inject
@@ -174,38 +177,7 @@ class AssetsViewModel internal constructor(
         _isSyncingOutbox.value = true
         viewModelScope.launch {
             try {
-                repo.syncAllSharedWallets().fold(
-                    onSuccess = { summary ->
-                        val feedback = if (summary.pushedCount == 0 && summary.pulledTransactionsCount == 0) {
-                            UiFeedback(
-                                message = context.getString(R.string.feedback_outbox_sync_noop),
-                                type = FeedbackType.Info,
-                            )
-                        } else {
-                            UiFeedback(
-                                message = context.resources.getQuantityString(
-                                    R.plurals.shared_wallet_sync_success,
-                                    summary.pulledTransactionsCount,
-                                    summary.pushedCount,
-                                    summary.pulledTransactionsCount,
-                                ),
-                                type = FeedbackType.Success,
-                            )
-                        }
-                        _feedback.emit(feedback)
-                    },
-                    onFailure = { err ->
-                        _feedback.emit(
-                            UiFeedback(
-                                message = context.getString(
-                                    R.string.shared_wallet_action_failed,
-                                    err.message.orEmpty(),
-                                ),
-                                type = FeedbackType.Error,
-                            ),
-                        )
-                    },
-                )
+                _feedback.emit(repo.syncAllSharedWallets().toSharedWalletSyncFeedback(context))
             } finally {
                 _isSyncingOutbox.value = false
             }
@@ -336,6 +308,13 @@ class AssetsViewModel internal constructor(
         viewModelScope.launch {
             try {
                 walletRepository.setActive(walletId)
+                try {
+                    onDefaultWalletChanged(context)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // The wallet mutation succeeded. Widget failure must not report it as failed.
+                }
                 _feedback.tryEmit(
                     UiFeedback(
                         message = context.getString(R.string.feedback_wallet_set_active),

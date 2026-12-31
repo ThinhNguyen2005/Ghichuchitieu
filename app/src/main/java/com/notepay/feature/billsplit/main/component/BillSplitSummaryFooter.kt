@@ -20,7 +20,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.notepay.R
 import com.notepay.domain.model.Transaction
@@ -49,6 +49,7 @@ internal fun BillSplitSummaryFooter(
     onContinue: () -> Unit,
     onSaveSplit: (parentTransactionId: Long, entries: List<Pair<String, Long>>) -> Unit,
     onHapticTap: () -> Unit,
+    isSaving: Boolean = false,
 ) {
     val parentCents = selectedTx?.amount?.amountInCents ?: 0L
     val totalCents = enteredTotalCents(debtors)
@@ -116,16 +117,12 @@ internal fun BillSplitSummaryFooter(
                     style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
                     fontWeight = FontWeight.SemiBold,
                     color = statusTextColor,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                 )
             } else if (selectedTx == null) {
                 Text(
                     text = stringResource(R.string.billsplit_select_transaction_hint),
                     style = MaterialTheme.typography.bodyMedium,
                     color = AppTheme.colors.textSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                 )
             }
 
@@ -140,7 +137,9 @@ internal fun BillSplitSummaryFooter(
                 )
             } else {
                 SheetPrimaryButton(
-                    label = stringResource(R.string.billsplit_save_invoice_split),
+                    label = stringResource(
+                        if (isSaving) R.string.action_saving else R.string.billsplit_save_invoice_split,
+                    ),
                     enabled = canSave,
                     onClick = {
                         selectedTx?.let { transaction ->
@@ -190,10 +189,11 @@ private fun SheetPrimaryButton(
     ) {
         Text(
             text = label,
+            // Give centered text the same width as its paragraph; let the height grow.
+            modifier = Modifier.fillMaxWidth(),
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.Bold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center,
         )
     }
 }

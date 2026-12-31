@@ -173,6 +173,11 @@ class DataImporter @Inject constructor(
                         memoCode = obj.getString("memoCode"),
                         paidAt = if (obj.isNull("paidAt")) null else obj.getLong("paidAt"),
                         createdAt = obj.getLong("createdAt"),
+                        reconciliationTxId = if (obj.has("reconciliationTxId") && !obj.isNull("reconciliationTxId")) {
+                            obj.getLong("reconciliationTxId")
+                        } else {
+                            null
+                        },
                     ),
                 )
             }
@@ -243,7 +248,10 @@ class DataImporter @Inject constructor(
     private fun validateBackupData(data: JSONObject) {
         val walletIds = validateWallets(data.getJSONArray("wallets"))
         val transactionIds = validateTransactions(data.getJSONArray("transactions"), walletIds)
-        if (data.has("billSplits")) validateBillSplits(data.getJSONArray("billSplits"), transactionIds)
+        if (data.has("billSplits")) {
+            validateBillSplits(data.getJSONArray("billSplits"), transactionIds)
+            validateReconciliationLinks(data)
+        }
         if (data.has("subscriptions")) data.getJSONArray("subscriptions")
         val debtIds = if (data.has("debts")) validateDebts(data.getJSONArray("debts"), walletIds) else emptySet()
         if (data.has("debtPayments")) {
@@ -296,7 +304,55 @@ class DataImporter @Inject constructor(
             require(split.getLong("transactionId") in transactionIds) {
                 context.getString(R.string.backup_invalid_transaction)
             }
+            if (split.has("reconciliationTxId") && !split.isNull("reconciliationTxId")) {
+                require(split.getLong("reconciliationTxId") in transactionIds) {
+                    context.getString(R.string.backup_invalid_transaction)
+                }
+            }
         }
+    }
+
+    // Legacy backups without reconciliation links remain valid. Validate linked records before
+    // replacing local data; imported wallets/transactions are deliberately detached from cloud.
+    private fun validateReconciliationLinks(data: JSONObject) {
+        val splits = data.getJSONArray("billSplits")
+        val linked = (0 until splits.length()).map(splits::getJSONObject)
+            .filter { !it.isNull("reconciliationTxId") }
+        if (linked.isEmpty()) return
+        val splitIds = (0 until splits.length()).map { splits.getJSONObject(it).getLong("id") }
+        require(splitIds.distinct().size == splitIds.size) { context.getString(R.string.backup_invalid_transaction) }
+        val transactions = data.getJSONArray("transactions")
+        val txById = (0 until transactions.length()).map(transactions::getJSONObject).associateBy { it.getLong("id") }
+        val wallets = data.getJSONArray("wallets")
+        val currencyById = (0 until wallets.length()).map(wallets::getJSONObject)
+            .associate { it.getLong("id") to it.optString("currencyCode", "VND") }
+        require(txById.size == transactions.length() && currencyById.size == wallets.length()) {
+            context.getString(R.string.backup_invalid_transaction)
+        }
+
+        for ((incomeId, group) in linked.groupBy { it.getLong("reconciliationTxId") }) {
+            val income = requireNotNull(txById[incomeId])
+            val incomeCurrency = currencyById[income.getLong("walletId")]
+            require(isNonTransferType(income, TransactionType.INCOME)) { context.getString(R.string.backup_invalid_transaction) }
+            var total = 0L
+            for (split in group) {
+                val parent = requireNotNull(txById[split.getLong("transactionId")])
+                require(split.getBoolean("isPaid") && !split.isNull("paidAt")) {
+                    context.getString(R.string.backup_invalid_transaction)
+                }
+                require(isNonTransferType(parent, TransactionType.EXPENSE) &&
+                    incomeCurrency == currencyById[parent.getLong("walletId")]
+                ) { context.getString(R.string.backup_invalid_transaction) }
+                total = Math.addExact(total, split.getLong("amountCents"))
+            }
+            require(total == income.getLong("amountCents")) { context.getString(R.string.backup_invalid_amount) }
+        }
+    }
+
+    private fun isNonTransferType(transaction: JSONObject, type: TransactionType): Boolean {
+        val hasGroup = !transaction.isNull("transferGroupId") &&
+            transaction.optString("transferGroupId").isNotBlank()
+        return transaction.getString("type") == type.name && !transaction.optBoolean("isInternalTransfer", false) && !hasGroup
     }
 
     private fun validateDebts(debts: JSONArray, walletIds: Set<Long>): Set<Long> = buildSet {

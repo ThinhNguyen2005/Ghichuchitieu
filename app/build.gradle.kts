@@ -1,4 +1,5 @@
 import org.gradle.api.GradleException
+import org.gradle.testing.jacoco.plugins.JacocoTaskExtension
 import java.io.File
 import java.util.Properties
 
@@ -67,6 +68,8 @@ val resolvedVersionCode = providers.environmentVariable("NOTEPAY_VERSION_CODE")
         }
     }
 
+val unitTestCoverageEnabled = providers.gradleProperty("notepay.enableUnitTestCoverage").orNull == "true"
+
 android {
     namespace = "com.notepay"
     compileSdk = 37
@@ -117,6 +120,7 @@ android {
 
     buildTypes {
         debug {
+            enableUnitTestCoverage = unitTestCoverageEnabled
             isMinifyEnabled = false
             applicationIdSuffix = ".debug"
         }
@@ -171,6 +175,13 @@ android {
             isReturnDefaultValues = false
             all {
                 it.jvmArgs("-XX:+EnableDynamicAgentLoading", "-Xmx768m")
+                if (unitTestCoverageEnabled && it.name.endsWith("DebugUnitTest")) {
+                    it.extensions.getByType(JacocoTaskExtension::class.java).apply {
+                        // Robolectric loads application classes without a JVM code-source location.
+                        isIncludeNoLocationClasses = true
+                        includes = listOf("com.notepay.domain.*", "com.notepay.data.*")
+                    }
+                }
             }
         }
     }
@@ -224,6 +235,16 @@ composeCompiler {
 
 ksp {
     arg("room.schemaLocation", "$projectDir/schemas")
+}
+
+// Full and Play share the same Room database and checked-in schema directory.
+// Serialize production KSP writers without disabling parallel lint or test tasks.
+val roomSchemaWriters = tasks.matching {
+    it.name.startsWith("ksp") && it.name.endsWith("Kotlin") && !it.name.contains("Test")
+}
+roomSchemaWriters.configureEach {
+    val writerName = name
+    mustRunAfter(roomSchemaWriters.matching { it.name < writerName })
 }
 
 // Ensure KSP exports updated Room schema JSONs before debug/test assets are merged for MigrationTestHelper.
