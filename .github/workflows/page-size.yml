@@ -64,8 +64,12 @@ jobs:
           NOTEPAY_PAGE_SIZE_ORIGINS: ${{ runner.temp }}/notepay-page-size-origins.tsv
         run: |
           set -euo pipefail
-          test ! -e app/signing.properties && test ! -e app/release.keystore
-          test ! -e app/google-services.json && test ! -e local.properties
+          for forbidden in app/signing.properties app/release.keystore app/google-services.json local.properties; do
+            if [[ -e "$forbidden" || -L "$forbidden" ]]; then
+              echo "::error::Local signing or production configuration is not allowed in this pilot"
+              exit 1
+            fi
+          done
           git rev-parse HEAD
           bash gradlew --no-configuration-cache --max-workers=2 \
             -I .github/qa/page-size-origins.init.gradle \
