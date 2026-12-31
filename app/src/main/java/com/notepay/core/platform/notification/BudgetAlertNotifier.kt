@@ -95,7 +95,11 @@ class BudgetAlertNotifier internal constructor(
         val scopedWalletId = if (walletBudget != null) activeWallet?.id else null
         val effectiveBudget = walletBudget ?: globalBudget ?: return
 
-        val scopeKey = if (scopedWalletId != null) "$SCOPE_WALLET_PREFIX$scopedWalletId" else SCOPE_GLOBAL
+        val budgetScope = if (scopedWalletId != null) "$SCOPE_WALLET_PREFIX$scopedWalletId" else SCOPE_GLOBAL
+        // Numeric wallet IDs may be reused by restore. The durable ledger epoch
+        // is stable across restart/re-auth, but changes on a committed restore.
+        // Older unstamped threshold entries have no proven origin.
+        val scopeKey = permit?.let { "ledger:${it.epoch}:$budgetScope" } ?: budgetScope
         val lastNotifiedThreshold = appSettingsDataStore.getBudgetAlertThreshold(scopeKey, monthKey)
 
         val totalExpense = if (local != null) {
@@ -113,7 +117,9 @@ class BudgetAlertNotifier internal constructor(
             PackageManager.PERMISSION_GRANTED
         if (!canNotify || localLedger!=null && localLedger.currentPermit()!==permit) return
 
-        notifyThreshold(scopeKey, monthKey, lastNotifiedThreshold, totalExpense, effectiveBudget, percent)
+        notifyThreshold(scopeKey, monthKey, lastNotifiedThreshold, totalExpense, effectiveBudget, percent) {
+            localLedger == null || localLedger.currentPermit() === permit
+        }
     }
 
     private suspend fun notifyThreshold(
@@ -123,26 +129,23 @@ class BudgetAlertNotifier internal constructor(
         totalExpense: Money,
         effectiveBudget: Money,
         percent: Int,
+        isCurrent: () -> Boolean,
     ) {
-        if (percent >= THRESHOLD_EXCEEDED && lastNotifiedThreshold < THRESHOLD_EXCEEDED) {
-            NotificationHelper.sendBudgetAlert(
-                context = context,
-                isOverspent = true,
-                spentFormatted = MoneyFormatter.format(totalExpense),
-                limitFormatted = MoneyFormatter.format(effectiveBudget),
-                percentage = percent,
-            )
-            appSettingsDataStore.recordBudgetAlertNotification(scopeKey, monthKey, THRESHOLD_EXCEEDED)
-        } else if (percent >= THRESHOLD_WARNING && lastNotifiedThreshold < THRESHOLD_WARNING) {
-            NotificationHelper.sendBudgetAlert(
-                context = context,
-                isOverspent = false,
-                spentFormatted = MoneyFormatter.format(totalExpense),
-                limitFormatted = MoneyFormatter.format(effectiveBudget),
-                percentage = percent,
-            )
-            appSettingsDataStore.recordBudgetAlertNotification(scopeKey, monthKey, THRESHOLD_WARNING)
+        val threshold = when {
+            percent >= THRESHOLD_EXCEEDED && lastNotifiedThreshold < THRESHOLD_EXCEEDED -> THRESHOLD_EXCEEDED
+            percent >= THRESHOLD_WARNING && lastNotifiedThreshold < THRESHOLD_WARNING -> THRESHOLD_WARNING
+            else -> return
         }
+        if (!isCurrent()) return
+        val delivered = NotificationHelper.sendBudgetAlert(
+            context = context,
+            isOverspent = threshold == THRESHOLD_EXCEEDED,
+            spentFormatted = MoneyFormatter.format(totalExpense),
+            limitFormatted = MoneyFormatter.format(effectiveBudget),
+            percentage = percent,
+        )
+        // A denied or revoked permission must not consume the threshold.
+        if (delivered && isCurrent()) appSettingsDataStore.recordBudgetAlertNotification(scopeKey, monthKey, threshold)
     }
 
     private suspend fun resolveLocalMonthlyExpense(

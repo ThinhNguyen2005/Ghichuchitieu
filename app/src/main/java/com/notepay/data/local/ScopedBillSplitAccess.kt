@@ -38,6 +38,7 @@ class ScopedBillSplitAccess @Inject constructor(
 
     private suspend fun localExpense(id: Long) = checkNotNull(dao.getTransaction(null,id)).also {
         require(it.type=="EXPENSE" && !it.isInternalTransfer && it.transferGroupId==null)
+        require(!dao.hasDebtPaymentLink(id)) { "Transaction has linked financial history" }
     }
 
     suspend fun upsert(entity: BillSplitEntity): Long {
@@ -76,6 +77,7 @@ class ScopedBillSplitAccess @Inject constructor(
         checkNotNull(getById(id))
         val income=checkNotNull(dao.getTransaction(null,incomeId))
         require(income.type=="INCOME" && !income.isInternalTransfer && income.transferGroupId==null)
+        require(!dao.hasDebtPaymentLink(incomeId)) { "Transaction has linked financial history" }
         return dao.markLocalSplitReconciled(id,paidAt,incomeId)
     }
 

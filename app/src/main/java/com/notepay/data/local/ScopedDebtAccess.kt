@@ -71,6 +71,9 @@ class ScopedDebtAccess @Inject constructor(
         val previous = checkNotNull(getById(entity.id))
         val owner = debtScope(entity)
         require(previous.scopeKey==owner)
+        if (previous.walletId != entity.walletId || previous.type != entity.type) {
+            require(getPaymentsByDebtId(entity.id).isEmpty()) { "Debt has payment history" }
+        }
         check(dao.updateDebt(entity.copy(scopeKey=owner))==1)
     }
 
@@ -78,19 +81,57 @@ class ScopedDebtAccess @Inject constructor(
         require(entity.id==0L)
         val debt = checkNotNull(getById(entity.debtId))
         require(debtScope(debt)==debt.scopeKey)
-        entity.walletId?.let { require(requireWritableWallet(it).scopeKey==debt.scopeKey) }
+        val paymentWallet = entity.walletId?.let { requireWritableWallet(it) }
+        val debtCurrency = debt.walletId?.let { requireWritableWallet(it).currencyCode } ?: "VND"
+        if (paymentWallet != null) {
+            require(paymentWallet.scopeKey == debt.scopeKey && paymentWallet.currencyCode == debtCurrency) {
+                "Payment wallet is incompatible with debt"
+            }
+        }
         entity.transactionId?.let { id ->
-            val tx=checkNotNull(dao.getTransaction(scope(),id))
-            require(tx.scopeKey==debt.scopeKey)
-            require(requireWritableWallet(tx.walletId).scopeKey==debt.scopeKey)
+            validateLinkedPayment(debt, entity, paymentWallet, id)
+            require(!dao.hasDebtPaymentLink(id) && !dao.hasAnyBillSplitLink(id)) {
+                "Transaction has linked financial history"
+            }
         }
         return dao.insertDebtPayment(entity.copy(scopeKey=debt.scopeKey))
+    }
+
+    private suspend fun validateLinkedPayment(
+        debt: DebtEntity, payment: DebtPaymentEntity, wallet: WalletEntity?, transactionId: Long,
+    ) {
+        val tx = requireNotNull(dao.getTransaction(scope(), transactionId)) { "Linked transaction unavailable" }
+        require(wallet != null && tx.scopeKey == debt.scopeKey && tx.walletId == wallet.id) {
+            "Linked payment wallet mismatch"
+        }
+        val expectedType = when (debt.type) {
+            "LEND" -> "INCOME"
+            "BORROW" -> "EXPENSE"
+            else -> throw IllegalArgumentException("Debt direction unavailable")
+        }
+        require(tx.type == expectedType && tx.amountCents == payment.amountCents && payment.amountCents > 0L) {
+            "Linked payment amount or direction mismatch"
+        }
+        require(tx.deletedAtEpochMs == null && !tx.isInternalTransfer && tx.transferGroupId == null) {
+            "Linked payment requires a live non-transfer transaction"
+        }
     }
 
     suspend fun deletePaymentById(id: Long) {
         val payment = checkNotNull(getPaymentById(id))
         val debt = checkNotNull(getById(payment.debtId))
         require(debtScope(debt)==debt.scopeKey)
+        // Never delete an unrelated or multiply-linked legacy transaction merely
+        // because a payment contains its ID. An invalid graph is preserved.
+        payment.transactionId?.let { transactionId ->
+            val wallet = payment.walletId?.let { requireWritableWallet(it) }
+            val currency = debt.walletId?.let { requireWritableWallet(it).currencyCode } ?: "VND"
+            require(wallet?.currencyCode == currency) { "Payment wallet is incompatible with debt" }
+            validateLinkedPayment(debt, payment, wallet, transactionId)
+            require(dao.countDebtPaymentLinks(transactionId) == 1 && !dao.hasAnyBillSplitLink(transactionId)) {
+                "Transaction has linked financial history"
+            }
+        }
         check(dao.deleteDebtPayment(id,debt.scopeKey)==1)
     }
 

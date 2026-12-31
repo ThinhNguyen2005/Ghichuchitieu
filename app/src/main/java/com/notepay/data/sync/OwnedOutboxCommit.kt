@@ -60,6 +60,9 @@ class OwnedOutboxCommit @Inject constructor(
         val serverVersion = Instant.parse(checkNotNull(remote.updatedAt)).toEpochMilliseconds()
         val serverAuthor = UUID.fromString(checkNotNull(remote.createdBy)).toString()
         val tx = snapshot.tx
+        // A replay or owner edit may change economics, never immutable author.
+        // Refuse ACK rather than overwrite locally verified origin.
+        require(serverAuthor == tx.createdByUserId) { "Remote transaction origin mismatch" }
         val item = snapshot.item
         return try {
             authority.transact(lease) {

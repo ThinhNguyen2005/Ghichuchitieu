@@ -497,10 +497,10 @@ class BackupResilienceTest {
         TransactionEntity(
             scopeKey = "LOCAL",
             id = 10L,
-            amountCents = 500_000L,
+            amountCents = 50_000L,
             type = "INCOME",
-            category = "SALARY",
-            note = "Live salary",
+            category = "OTHER",
+            note = "Live debt repayment",
             occurredAt = 2_000L,
             walletId = 1L,
             createdAt = 2_000L,
@@ -593,7 +593,10 @@ class BackupResilienceTest {
         assertThat(database.walletDao().getAll().map { it.id }).containsExactly(101L)
         assertThat(database.walletDao().getById(101L)?.name).isEqualTo("Recovered Wallet")
         assertThat(database.walletDao().getById(101L)?.isShared).isFalse()
-        assertThat(database.transactionDao().getAll().map { it.id }).containsExactly(201L)
+        assertThat(database.transactionDao().getAll().map { it.id }).containsExactly(201L, 202L)
+        assertThat(database.transactionDao().getById(202L)?.amountCents).isEqualTo(40_000L)
+        assertThat(database.transactionDao().getById(202L)?.type).isEqualTo("INCOME")
+        assertThat(database.debtDao().getAllPayments().single().transactionId).isEqualTo(202L)
         assertThat(database.billSplitDao().getByMemoCode("REC-201")?.amountCents).isEqualTo(50_000L)
         assertThat(database.subscriptionDao().getAll().single().name).isEqualTo("Recovered Sub")
         assertThat(database.debtDao().getAllDebts().single().personName).isEqualTo("Recovered User")
@@ -628,6 +631,18 @@ class BackupResilienceTest {
         mutateValidPayload { it.getJSONArray("billSplits").getJSONObject(0).put("amountCents", 0L) },
         mutateValidPayload { it.getJSONArray("debts").getJSONObject(0).put("originalAmountCents", 0L) },
         mutateValidPayload { it.getJSONArray("debtPayments").getJSONObject(0).put("amountCents", -10L) },
+        mutateValidPayload { it.getJSONArray("debtPayments").getJSONObject(0).put("amountCents", 39_999L) },
+        mutateValidPayload { it.getJSONArray("transactions").getJSONObject(1).put("type", "EXPENSE") },
+        mutateValidPayload { it.getJSONArray("debtPayments").getJSONObject(0).put("walletId", JSONObject.NULL) },
+        mutateValidPayload { it.getJSONArray("debtPayments").getJSONObject(0).put("transactionId", 201L) },
+        mutateValidPayload { it.getJSONArray("transactions").getJSONObject(1).put("isInternalTransfer", true) },
+        mutateValidPayload { it.getJSONArray("debtPayments").put(targetDebtPaymentJson().put("id", 602L)) },
+        mutateValidPayload {
+            it.getJSONArray("wallets").put(targetWalletJson().put("id", 102L).put("currencyCode", "USD"))
+            it.getJSONArray("transactions").getJSONObject(1).put("walletId", 102L)
+            it.getJSONArray("debtPayments").getJSONObject(0).put("walletId", 102L)
+        },
+        mutateValidPayload { it.getJSONArray("debtPayments").getJSONObject(0).put("scopeKey", "ACCOUNT:synthetic") },
         mutateValidPayload { it.getJSONArray("wallets").getJSONObject(0).put("name", "   ") },
         mutateValidPayload {
             val cats = it.getJSONArray("customCategories")
@@ -644,7 +659,10 @@ class BackupResilienceTest {
     private fun buildValidTargetPayload(themeColor: String, budgetCents: Long): String {
         val data = JSONObject()
             .put("wallets", JSONArray().put(targetWalletJson()))
-            .put("transactions", JSONArray().put(targetTransactionJson()))
+            .put("transactions", JSONArray().put(targetTransactionJson()).put(
+                targetTransactionJson().put("id", 202L).put("amountCents", 40_000L)
+                    .put("type", "INCOME").put("note", "Recovered debt repayment")
+            ))
             .put("billSplits", JSONArray().put(targetBillSplitJson()))
             .put("subscriptions", JSONArray().put(targetSubscriptionJson()))
             .put("debts", JSONArray().put(targetDebtJson()))
@@ -729,7 +747,7 @@ class BackupResilienceTest {
         .put("walletId", 101L)
         .put("paidAt", 5_500L)
         .put("note", "partial")
-        .put("transactionId", 201L)
+        .put("transactionId", 202L)
 
     private fun targetCategoryJson(): JSONObject = JSONObject()
         .put("id", TARGET_CATEGORY.id)

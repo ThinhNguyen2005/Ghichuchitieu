@@ -97,6 +97,9 @@ class ScopedTransactionAccess @Inject constructor(
         val existing = if (incoming.id == 0L) null else
             checkNotNull(dao.getTransaction(permit.accountScope, incoming.id)) { "Transaction unavailable" }
         require(existing == null || existing.scopeKey == wallet.scopeKey)
+        if (existing != null && dao.hasDebtPaymentLink(existing.id)) {
+            require(preservesDebtPayment(existing, incoming)) { "Transaction has linked financial history" }
+        }
         if (wallet.scopeKey!="LOCAL" && (incoming.isInternalTransfer || incoming.transferGroupId!=null))
             throw com.notepay.domain.model.SharedTransferUnsupportedException()
         if (wallet.scopeKey == "LOCAL") {
@@ -122,6 +125,11 @@ class ScopedTransactionAccess @Inject constructor(
         if (owned.scopeKey != "LOCAL") queue.enqueue(owned.copy(id = id))
         return id
     }
+
+    private fun preservesDebtPayment(existing: TransactionEntity, incoming: TransactionEntity): Boolean =
+        existing.walletId == incoming.walletId && existing.amountCents == incoming.amountCents &&
+            existing.type == incoming.type && existing.deletedAtEpochMs == incoming.deletedAtEpochMs &&
+            existing.isInternalTransfer == incoming.isInternalTransfer && existing.transferGroupId == incoming.transferGroupId
 
     private fun validateSharedWrite(
         actor: LedgerAuthority.VerifiedActor,

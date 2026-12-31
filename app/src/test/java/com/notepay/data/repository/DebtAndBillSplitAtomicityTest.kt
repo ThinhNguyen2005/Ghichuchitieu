@@ -255,7 +255,7 @@ class DebtAndBillSplitAtomicityTest {
         val paymentId = debtRepository.recordPaymentAtomically(
             samplePayment(debtId = debtId, walletId = 2L, amountCents = 500_000_00L),
         ) {
-            addTransactionUseCase.invokeInTransaction(sampleTransaction(walletId = 2L, type = TransactionType.INCOME))
+            addTransactionUseCase.invokeInTransaction(sampleTransaction(walletId = 2L, type = TransactionType.INCOME, amountCents = 500_000_00L))
         }
         val txId = requireNotNull(database.debtDao().getPaymentById(paymentId)?.transactionId)
         assertThat(database.debtDao().getById(debtId)?.isSettled).isTrue()
@@ -281,7 +281,7 @@ class DebtAndBillSplitAtomicityTest {
         val paymentId = debtRepository.recordPaymentAtomically(
             samplePayment(debtId = debtId, walletId = 1L, amountCents = 300_000_00L),
         ) {
-            addTransactionUseCase.invokeInTransaction(sampleTransaction(walletId = 1L, type = TransactionType.INCOME))
+            addTransactionUseCase.invokeInTransaction(sampleTransaction(walletId = 1L, type = TransactionType.INCOME, amountCents = 300_000_00L))
         }
         val txId = requireNotNull(database.debtDao().getPaymentById(paymentId)?.transactionId)
 
@@ -301,14 +301,14 @@ class DebtAndBillSplitAtomicityTest {
         val personalDebt = debtRepository.upsertDebt(sampleDebt(walletId = 1L, amountCents = 600_000_00L))
         val personalPayment = debtRepository.recordPaymentAtomically(
             samplePayment(debtId = personalDebt, walletId = 1L, amountCents = 200_000_00L),
-        ) { addTransactionUseCase.invokeInTransaction(sampleTransaction(walletId = 1L, type = TransactionType.INCOME)) }
+        ) { addTransactionUseCase.invokeInTransaction(sampleTransaction(walletId = 1L, type = TransactionType.INCOME, amountCents = 200_000_00L)) }
         val personalTx = requireNotNull(database.debtDao().getPaymentById(personalPayment)?.transactionId)
 
         // Old mixed LOCAL/ACCOUNT payment graph is not a supported v15 write.
         assertFailsWith<IllegalArgumentException> {
             debtRepository.recordPaymentAtomically(
                 samplePayment(debtId = personalDebt, walletId = 2L, amountCents = 400_000_00L),
-            ) { addTransactionUseCase.invokeInTransaction(sampleTransaction(walletId = 2L, type = TransactionType.INCOME)) }
+            ) { addTransactionUseCase.invokeInTransaction(sampleTransaction(walletId = 2L, type = TransactionType.INCOME, amountCents = 400_000_00L)) }
         }
         assertThat(database.debtDao().getAllPayments()).hasSize(1)
         assertThat(database.transactionDao().getAll()).hasSize(1)
@@ -317,7 +317,7 @@ class DebtAndBillSplitAtomicityTest {
         val sharedDebt = debtRepository.upsertDebt(sampleDebt(walletId = 2L, amountCents = 400_000_00L))
         val sharedPayment = debtRepository.recordPaymentAtomically(
             samplePayment(debtId = sharedDebt, walletId = 2L, amountCents = 400_000_00L),
-        ) { addTransactionUseCase.invokeInTransaction(sampleTransaction(walletId = 2L, type = TransactionType.INCOME)) }
+        ) { addTransactionUseCase.invokeInTransaction(sampleTransaction(walletId = 2L, type = TransactionType.INCOME, amountCents = 400_000_00L)) }
         val sharedTx = requireNotNull(database.debtDao().getPaymentById(sharedPayment)?.transactionId)
         debtRepository.deleteDebt(personalDebt)
         assertThat(database.debtDao().getById(personalDebt)).isNull()
@@ -342,11 +342,11 @@ class DebtAndBillSplitAtomicityTest {
         val personalDebt = debtRepository.upsertDebt(sampleDebt(walletId = 1L, amountCents = 200_000_00L))
         val personalPayment = debtRepository.recordPaymentAtomically(
             samplePayment(debtId = personalDebt, walletId = 1L, amountCents = 200_000_00L),
-        ) { addTransactionUseCase.invokeInTransaction(sampleTransaction(walletId = 1L, type = TransactionType.INCOME)) }
+        ) { addTransactionUseCase.invokeInTransaction(sampleTransaction(walletId = 1L, type = TransactionType.INCOME, amountCents = 200_000_00L)) }
         val sharedDebt = debtRepository.upsertDebt(sampleDebt(walletId = 2L, amountCents = 400_000_00L))
         val sharedPayment = debtRepository.recordPaymentAtomically(
             samplePayment(debtId = sharedDebt, walletId = 2L, amountCents = 400_000_00L),
-        ) { addTransactionUseCase.invokeInTransaction(sampleTransaction(walletId = 2L, type = TransactionType.INCOME)) }
+        ) { addTransactionUseCase.invokeInTransaction(sampleTransaction(walletId = 2L, type = TransactionType.INCOME, amountCents = 400_000_00L)) }
         val personalTx = requireNotNull(database.debtDao().getPaymentById(personalPayment)?.transactionId)
         val sharedTx = requireNotNull(database.debtDao().getPaymentById(sharedPayment)?.transactionId)
         val priorOutbox = database.syncOutboxDao().getAll()
@@ -361,6 +361,103 @@ class DebtAndBillSplitAtomicityTest {
         assertThat(database.transactionDao().getById(sharedTx)?.deletedAtEpochMs).isNull()
         assertThat(database.syncOutboxDao().getAll()).containsExactlyElementsIn(priorOutbox)
         assertThat(syncPort.scheduleSyncCalls.get()).isEqualTo(0)
+    }
+
+    @Test
+    fun linkedDebtPayment_refusesWrongAmountTypeWalletCurrencyAndRollsBackSharedEnqueue() = runTest {
+        seedWallet(2L, true, "remote-w-2", SharedWalletRole.OWNER)
+        seedWallet(3L, true, "remote-w-3", SharedWalletRole.OWNER)
+        seedWallet(4L, true, "remote-w-4", SharedWalletRole.OWNER, currencyCode = "USD")
+        val debtId = debtRepository.upsertDebt(sampleDebt(walletId = 2L))
+        val payment = samplePayment(debtId, 2L, 500_000_00L)
+        val valid = sampleTransaction(2L, TransactionType.INCOME, 500_000_00L)
+        val cases = listOf(
+            payment to valid.copy(amount = Money(499_999_99L)),
+            payment to valid.copy(type = TransactionType.EXPENSE),
+            payment to valid.copy(walletId = 3L),
+            payment.copy(walletId = 4L) to valid.copy(walletId = 4L),
+        )
+        for ((candidate, transaction) in cases) {
+            assertFailsWith<IllegalArgumentException> {
+                debtRepository.recordPaymentAtomically(candidate) {
+                    val id = addTransactionUseCase.invokeInTransaction(transaction)
+                    assertThat(database.syncOutboxDao().getAll()).hasSize(1)
+                    id
+                }
+            }
+            assertThat(database.debtDao().getAllPayments()).isEmpty()
+            assertThat(database.transactionDao().getAll()).isEmpty()
+            assertThat(database.syncOutboxDao().getAll()).isEmpty()
+            assertThat(database.debtDao().getById(debtId)?.isSettled).isFalse()
+        }
+        // Valid repayment into another wallet of the same scope/currency.
+        val positive = debtRepository.recordPaymentAtomically(payment.copy(walletId = 3L)) {
+            addTransactionUseCase.invokeInTransaction(valid.copy(walletId = 3L))
+        }
+        assertThat(database.debtDao().getPaymentById(positive)?.walletId).isEqualTo(3L)
+        assertThat(database.debtDao().getById(debtId)?.isSettled).isTrue()
+        assertThat(database.syncOutboxDao().getAll()).hasSize(1)
+        assertThat(syncPort.scheduleSyncCalls.get()).isEqualTo(0)
+    }
+
+    @Test
+    fun linkedDebtPayment_rejectsReuseTransferAndTombstoneAndPreservesBorrowDirection() = runTest {
+        seedWallet(1L, false)
+        val debtId = debtRepository.upsertDebt(sampleDebt(walletId = 1L).copy(type = DebtType.BORROW))
+        val another = debtRepository.upsertDebt(sampleDebt(walletId = 1L).copy(type = DebtType.BORROW))
+        val payment = samplePayment(debtId, 1L, 500_000_00L)
+        val valid = sampleTransaction(1L, TransactionType.EXPENSE, 500_000_00L)
+        val badIds = listOf(
+            database.transactionDao().upsert(TransactionMapper().toEntity(valid).copy(
+                scopeKey = "LOCAL", isInternalTransfer = true, transferGroupId = "synthetic-group",
+            )),
+            database.transactionDao().upsert(TransactionMapper().toEntity(valid).copy(
+                scopeKey = "LOCAL", deletedAtEpochMs = 25_000L,
+            )),
+        )
+        for (id in badIds) {
+            assertFailsWith<IllegalArgumentException> {
+                debtRepository.recordPayment(payment.copy(transactionId = id))
+            }
+        }
+        assertThat(database.debtDao().getAllPayments()).isEmpty()
+        val paymentId = debtRepository.recordPaymentAtomically(payment) {
+            addTransactionUseCase.invokeInTransaction(valid)
+        }
+        val linkedId = requireNotNull(database.debtDao().getPaymentById(paymentId)?.transactionId)
+        assertFailsWith<IllegalArgumentException> {
+            debtRepository.recordPayment(payment.copy(debtId = another, transactionId = linkedId))
+        }
+        val original = requireNotNull(database.transactionDao().getById(linkedId))
+        assertThat(addTransactionUseCase(valid.copy(id = linkedId, amount = Money(1L))).isFailure).isTrue()
+        assertThat(database.transactionDao().getById(linkedId)).isEqualTo(original)
+        assertThat(database.debtDao().getAllPayments()).hasSize(1)
+        assertThat(database.debtDao().getById(another)?.isSettled).isFalse()
+        assertThat(database.debtDao().getById(debtId)?.isSettled).isTrue()
+    }
+
+    @Test
+    fun linkedDebtPayment_neverReusesSplitExpenseOrDeletesCorruptLegacyLink() = runTest {
+        seedWallet(1L, false)
+        val debtId = debtRepository.upsertDebt(sampleDebt(walletId = 1L).copy(type = DebtType.BORROW))
+        val payment = samplePayment(debtId, 1L, 100_000_00L)
+        val txId = addTransactionUseCase(sampleTransaction(1L, TransactionType.EXPENSE)).getOrThrow()
+        seedSplit(501L, txId, isPaid = false, paidAt = null)
+        assertFailsWith<IllegalArgumentException> {
+            debtRepository.recordPayment(payment.copy(transactionId = txId))
+        }
+        assertThat(database.debtDao().getAllPayments()).isEmpty()
+        val legacy = com.notepay.data.local.entity.DebtPaymentEntity(
+            scopeKey = "LOCAL", debtId = debtId, amountCents = 1L, walletId = 1L,
+            paidAt = 1_000L, transactionId = txId,
+        )
+        val legacyId = database.debtDao().insertPayment(legacy)
+        val original = database.transactionDao().getById(txId)
+        assertFailsWith<IllegalArgumentException> { debtRepository.deletePayment(legacyId) }
+        assertThat(database.debtDao().getPaymentById(legacyId)).isEqualTo(legacy.copy(id = legacyId))
+        assertThat(database.transactionDao().getById(txId)).isEqualTo(original)
+        assertThat(database.billSplitDao().getById(501L)).isNotNull()
+        assertThat(database.syncOutboxDao().getAll()).isEmpty()
     }
 
     @Test
@@ -662,6 +759,7 @@ class DebtAndBillSplitAtomicityTest {
         isShared: Boolean,
         remoteId: String? = null,
         role: SharedWalletRole? = null,
+        currencyCode: String = "VND",
     ) {
         database.walletDao().upsert(
             WalletEntity(
@@ -676,6 +774,7 @@ class DebtAndBillSplitAtomicityTest {
                 iconKey = "wallet",
                 colorKey = "primary",
                 createdAt = 1_000L,
+                currencyCode = currencyCode,
                 isShared = isShared,
                 remoteId = remoteId,
                 sharedRole = role?.name,
@@ -738,9 +837,10 @@ class DebtAndBillSplitAtomicityTest {
     private fun sampleTransaction(
         walletId: Long,
         type: TransactionType,
+        amountCents: Long = 100_000_00L,
     ) = Transaction(
         id = 0L,
-        amount = Money(100_000_00L),
+        amount = Money(amountCents),
         type = type,
         category = if (type == TransactionType.EXPENSE) Category.BILL else Category.INCOME_OTHER,
         note = "Debt sync tx",

@@ -149,7 +149,8 @@ class SharedWalletSyncCoordinator @Inject constructor(
                 authorizedWallet, transactionMapper.toDomain(entity), actor.subject.toString(),
             )
         ) throw SharedWalletPermissionDeniedException("Shared wallet permission denied")
-        if (database.billSplitDao().hasReconciliationForTransaction(txId)) throw ReconciledTransactionException()
+        if (database.billSplitDao().hasReconciliationForTransaction(txId) || dao.hasDebtPaymentLink(txId))
+            throw ReconciledTransactionException()
         require(!entity.isInternalTransfer && entity.transferGroupId == null) { "Transfer must be deleted as a pair" }
         val updated = entity.copy(
             operationId = entity.operationId?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString(),

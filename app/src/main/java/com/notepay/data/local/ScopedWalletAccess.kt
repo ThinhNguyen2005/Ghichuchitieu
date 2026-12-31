@@ -45,7 +45,7 @@ class ScopedWalletAccess @Inject constructor(
                 val existing = checkNotNull(dao.getWallet(null, incoming.id)) { "Local wallet not found" }
                 require(existing.scopeKey == "LOCAL")
                 if (existing.currencyCode != local.currencyCode &&
-                    database.billSplitDao().hasReconciliationForWallet(existing.id)
+                    (database.billSplitDao().hasReconciliationForWallet(existing.id) || dao.hasDebtWalletLink(existing.id))
                 ) throw com.notepay.domain.model.ReconciledTransactionException()
                 check(dao.updateWallet(local) == 1)
                 incoming.id

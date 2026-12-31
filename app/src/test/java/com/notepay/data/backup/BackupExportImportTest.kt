@@ -397,8 +397,8 @@ class BackupExportImportTest {
         )
         val tx = TransactionEntity(
             scopeKey = "LOCAL",
-            id = 10L, amountCents = 200_000_00L, type = "EXPENSE", category = "OTHER",
-            note = "Cho Minh vay", occurredAt = 2_000L, walletId = 1L, createdAt = 2_000L,
+            id = 10L, amountCents = 50_000_00L, type = "INCOME", category = "OTHER",
+            note = "Minh trả nợ", occurredAt = 2_000L, walletId = 1L, createdAt = 2_000L,
         )
         val debt = DebtEntity(
             scopeKey = "LOCAL",
@@ -510,7 +510,7 @@ class BackupExportImportTest {
     @Test
     fun exportRejectsHiddenParentAndPaymentLinksRatherThanCreatingUnrestorableBackup() = runTest {
         val wallet = syntheticWallet()
-        val tx = syntheticTransaction()
+        val tx = syntheticTransaction().copy(amountCents = 500L)
         database.walletDao().upsert(wallet)
         database.transactionDao().upsert(tx)
         val split = BillSplitEntity(
@@ -551,6 +551,12 @@ class BackupExportImportTest {
         importer.importFromJson(exporter.exportToJson())
         assertThat(database.debtDao().getAllPayments()).containsExactly(payment)
         assertThat(database.transactionDao().getById(tx.id)).isEqualTo(tx)
+
+        val inconsistent = tx.copy(amountCents = payment.amountCents + 1)
+        database.transactionDao().upsert(inconsistent)
+        assertFailsWith<IllegalArgumentException> { exporter.exportToJson() }
+        assertThat(database.transactionDao().getById(tx.id)).isEqualTo(inconsistent)
+        assertThat(database.debtDao().getAllPayments()).containsExactly(payment)
     }
 
     @Test

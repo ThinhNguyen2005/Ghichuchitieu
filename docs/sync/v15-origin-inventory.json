@@ -65,7 +65,7 @@
       "financial port",
       "restore-sensitive device settings"
     ],
-    "sha256": "d8f2d7db7c0819a883c85ba99ca9271abe1f7df2a0cae23f7c306ec3b8ed8347"
+    "sha256": "bd7e91c00c783a6e82c029777158b10c9393a05b7aad8cd0c44f674e15b75d12"
   },
   "app/src/main/java/com/notepay/core/platform/widget/DailyPulseWidgetUpdater.kt": {
     "reason": [

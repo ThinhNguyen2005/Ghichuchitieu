@@ -212,6 +212,19 @@ interface ScopedDebtQueries {
     @Update(onConflict = OnConflictStrategy.ABORT)
     suspend fun updateDebt(entity: DebtEntity): Int
 
+    // Global booleans protect relational identity, not an unscoped data read.
+    @Query("SELECT EXISTS(SELECT 1 FROM debt_payments WHERE transaction_id=:id)")
+    suspend fun hasDebtPaymentLink(id: Long): Boolean
+
+    @Query("SELECT COUNT(*) FROM debt_payments WHERE transaction_id=:id")
+    suspend fun countDebtPaymentLinks(id: Long): Int
+
+    @Query("SELECT EXISTS(SELECT 1 FROM bill_splits WHERE transaction_id=:id OR reconciliation_tx_id=:id)")
+    suspend fun hasAnyBillSplitLink(id: Long): Boolean
+
+    @Query("SELECT EXISTS(SELECT 1 FROM debts WHERE wallet_id=:id) OR EXISTS(SELECT 1 FROM debt_payments WHERE wallet_id=:id)")
+    suspend fun hasDebtWalletLink(id: Long): Boolean
+
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertDebtPayment(entity: DebtPaymentEntity): Long
 

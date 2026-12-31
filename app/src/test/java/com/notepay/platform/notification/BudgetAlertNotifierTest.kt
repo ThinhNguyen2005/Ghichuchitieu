@@ -61,7 +61,7 @@ class BudgetAlertNotifierTest {
     @Before
     fun setUp() {
         mockkObject(NotificationHelper)
-        every { NotificationHelper.sendBudgetAlert(any(), any(), any(), any(), any()) } returns Unit
+        every { NotificationHelper.sendBudgetAlert(any(), any(), any(), any(), any()) } returns true
         coEvery { budgetSettingsStore.settings } returns flowOf(BudgetSettings())
     }
 
@@ -105,6 +105,64 @@ class BudgetAlertNotifierTest {
         coVerify(exactly = 1) {
             appSettingsDataStore.recordBudgetAlertNotification("wallet_1", fixedMonthKey, 80)
         }
+    }
+
+    @Test
+    fun `denied delivery never consumes threshold and later granted delivery may retry`() = runTest {
+        coEvery { appSettingsDataStore.budgetAlertsEnabled } returns flowOf(true)
+        coEvery { appSettingsDataStore.getBudgetAlertThreshold("wallet_1", fixedMonthKey) } returns 0
+        coEvery { walletRepository.getById(1L) } returns TestData.wallet(id = 1L).copy(
+            budgetLimit = Money(10_000_000L),
+        )
+        every { getMonthlySummaryUseCase.invoke(2026, 9, 1L) } returns flowOf(summaryOf(8_500_000L))
+        every { NotificationHelper.sendBudgetAlert(any(), any(), any(), any(), any()) } returnsMany listOf(false, true)
+
+        notifier.checkAndNotify(1L)
+        coVerify(exactly = 0) { appSettingsDataStore.recordBudgetAlertNotification(any(), any(), any()) }
+        notifier.checkAndNotify(1L)
+        coVerify(exactly = 2) { NotificationHelper.sendBudgetAlert(any(), any(), any(), any(), any()) }
+        coVerify(exactly = 1) { appSettingsDataStore.recordBudgetAlertNotification("wallet_1", fixedMonthKey, 80) }
+    }
+
+    @Test
+    fun `durable epoch preserves notification receipt over new permit but never reuses restored wallet receipt`() = runTest {
+        val ledger = mockk<com.notepay.data.local.LocalWidgetLedger>()
+        fun newPermit(epoch: String) = com.notepay.data.local.LedgerAuthority.Permit(
+            com.notepay.data.local.LedgerAuthority.Boundary(), epoch, null,
+        )
+        var current = newPermit("durable-epoch-a")
+        every { ledger.currentPermit() } answers { current }
+        val wallet = TestData.wallet(id = 1L, budgetLimit = Money(10_000_000L))
+        val transaction = TestData.transaction(id = 1L, walletId = 1L, amount = Money(8_500_000L), occurredAt = fixedInstant)
+        coEvery { ledger.read(any(), any(), any()) } returns com.notepay.data.local.LocalWidgetLedger.Snapshot(
+            listOf(wallet), listOf(transaction), listOf(fixedInstant),
+        )
+        val receipts = mutableMapOf<Pair<String, String>, Int>()
+        coEvery { appSettingsDataStore.getBudgetAlertThreshold(any(), any()) } coAnswers {
+            receipts[firstArg<String>() to secondArg<String>()] ?: 0
+        }
+        coEvery { appSettingsDataStore.recordBudgetAlertNotification(any(), any(), any()) } coAnswers {
+            receipts[firstArg<String>() to secondArg<String>()] = thirdArg<Int>()
+        }
+        coEvery { appSettingsDataStore.budgetAlertsEnabled } returns flowOf(true)
+        val scopedNotifier = BudgetAlertNotifier(
+            appSettingsDataStore, budgetSettingsStore, walletRepository, getMonthlySummaryUseCase,
+            context, transactionRepository, currencyRateRepository, fixedClock, TimeZone.UTC, ledger,
+        )
+        scopedNotifier.checkAndNotify(1L)
+        current = newPermit("durable-epoch-a")
+        scopedNotifier.checkAndNotify(1L)
+        coVerify(exactly = 1) { NotificationHelper.sendBudgetAlert(any(), any(), any(), any(), any()) }
+        current = newPermit("durable-epoch-b")
+        scopedNotifier.checkAndNotify(1L)
+        coVerify(exactly = 2) { NotificationHelper.sendBudgetAlert(any(), any(), any(), any(), any()) }
+        kotlin.test.assertEquals(
+            mapOf(
+                ("ledger:durable-epoch-a:wallet_1" to fixedMonthKey) to 80,
+                ("ledger:durable-epoch-b:wallet_1" to fixedMonthKey) to 80,
+            ),
+            receipts,
+        )
     }
 
     @Test
