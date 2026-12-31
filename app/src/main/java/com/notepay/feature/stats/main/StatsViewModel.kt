@@ -33,7 +33,6 @@ import com.notepay.domain.analytics.customPeriod
 import com.notepay.domain.analytics.periodFor
 import com.notepay.domain.analytics.shift
 import com.notepay.domain.model.Category
-import com.notepay.domain.model.Transaction
 import com.notepay.domain.model.TransactionType
 import com.notepay.domain.money.Money
 import com.notepay.domain.repository.SubscriptionRepository
@@ -357,19 +356,21 @@ class StatsViewModel internal constructor(
         }
 
         // 9. Biểu đồ cột theo kỳ dưới biểu đồ tròn phân bổ.
-        val periodExpenseBars = buildPeriodBarPoints(
+        val periodExpenseBars = StatsChartMetricsBuilder.buildPeriodBarPoints(
             transactions = snapshot.filteredTransactions,
             type = TransactionType.EXPENSE,
             period = period,
             selectedCategory = null,
-            currentToday = currentToday,
+            today = currentToday,
+            zone = zone,
         )
-        val periodIncomeBars = buildPeriodBarPoints(
+        val periodIncomeBars = StatsChartMetricsBuilder.buildPeriodBarPoints(
             transactions = snapshot.filteredTransactions,
             type = TransactionType.INCOME,
             period = period,
             selectedCategory = null,
-            currentToday = currentToday,
+            today = currentToday,
+            zone = zone,
         )
 
         val periodStart = period.start
@@ -429,42 +430,7 @@ class StatsViewModel internal constructor(
         _localAdvisor,
         _periodSelection,
     ) { calculated, advisor, selection ->
-        val base = calculated.state
-        // Equality of the visible period alone is insufficient for MONTH → ALL → MONTH.
-        // Require the calculation to carry the current selection generation.
-        if (calculated.generation != selection.key.generation || base.currentPeriod != selection.key.period) {
-            return@combine loadingStatsState(selection.key.period, base.trendWindow, advisor.availability)
-        }
-        if (base.isLoading) {
-            return@combine base.copy(localAdvisor = LocalAdvisorUiState(availability = advisor.availability))
-        }
-        val effectiveCategory = selection.selectedCategory
-        if (effectiveCategory == null) {
-            base.copy(
-                localAdvisor = advisor,
-                selectedCategory = null,
-            )
-        } else {
-            val currentToday = today
-            base.copy(
-                localAdvisor = advisor,
-                selectedCategory = effectiveCategory,
-                periodExpenseBars = buildPeriodBarPoints(
-                    transactions = base.transactions,
-                    type = TransactionType.EXPENSE,
-                    period = base.currentPeriod,
-                    selectedCategory = effectiveCategory,
-                    currentToday = currentToday,
-                ),
-                periodIncomeBars = buildPeriodBarPoints(
-                    transactions = base.transactions,
-                    type = TransactionType.INCOME,
-                    period = base.currentPeriod,
-                    selectedCategory = effectiveCategory,
-                    currentToday = currentToday,
-                ),
-            )
-        }
+        applyStatsSelection(calculated, advisor, selection, { today }, zone)
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
@@ -627,21 +593,53 @@ class StatsViewModel internal constructor(
     fun dismissSubForm() = subscriptionFormDelegate.dismiss()
 
     fun saveSubscription() = subscriptionFormDelegate.save()
+}
 
-    private fun buildPeriodBarPoints(
-        transactions: List<Transaction>,
-        type: TransactionType,
-        period: StatsPeriod?,
-        selectedCategory: Category?,
-        currentToday: LocalDate,
-    ): List<PeriodBarPoint> = StatsChartMetricsBuilder.buildPeriodBarPoints(
-        transactions = transactions,
-        type = type,
-        period = period,
-        selectedCategory = selectedCategory,
-        today = currentToday,
-        zone = zone,
-    )
+private fun applyStatsSelection(
+    calculated: CalculatedStatsState,
+    advisor: LocalAdvisorUiState,
+    selection: PeriodSelection,
+    today: () -> LocalDate,
+    zone: TimeZone,
+): StatsUiState {
+    val base = calculated.state
+    // Equality of the visible period alone is insufficient for MONTH → ALL → MONTH.
+    // Require the calculation to carry the current selection generation.
+    if (calculated.generation != selection.key.generation || base.currentPeriod != selection.key.period) {
+        return loadingStatsState(selection.key.period, base.trendWindow, advisor.availability)
+    }
+    if (base.isLoading) {
+        return base.copy(localAdvisor = LocalAdvisorUiState(availability = advisor.availability))
+    }
+    val effectiveCategory = selection.selectedCategory
+    return if (effectiveCategory == null) {
+        base.copy(
+            localAdvisor = advisor,
+            selectedCategory = null,
+        )
+    } else {
+        val currentToday = today()
+        base.copy(
+            localAdvisor = advisor,
+            selectedCategory = effectiveCategory,
+            periodExpenseBars = StatsChartMetricsBuilder.buildPeriodBarPoints(
+                transactions = base.transactions,
+                type = TransactionType.EXPENSE,
+                period = base.currentPeriod,
+                selectedCategory = effectiveCategory,
+                today = currentToday,
+                zone = zone,
+            ),
+            periodIncomeBars = StatsChartMetricsBuilder.buildPeriodBarPoints(
+                transactions = base.transactions,
+                type = TransactionType.INCOME,
+                period = base.currentPeriod,
+                selectedCategory = effectiveCategory,
+                today = currentToday,
+                zone = zone,
+            ),
+        )
+    }
 }
 
 private const val STATS_LOOKBACK_MONTHS = 25
