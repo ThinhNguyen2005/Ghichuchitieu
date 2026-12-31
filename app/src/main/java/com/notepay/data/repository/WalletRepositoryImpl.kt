@@ -6,7 +6,11 @@ import com.notepay.data.local.dao.TransactionDao
 import com.notepay.data.local.dao.WalletDao
 import com.notepay.data.mapper.WalletMapper
 import com.notepay.di.IoDispatcher
+import com.notepay.domain.model.SyncStatus
+import com.notepay.domain.model.TransactionType
 import com.notepay.domain.model.Wallet
+import com.notepay.domain.model.WalletType
+import com.notepay.domain.money.Money
 import com.notepay.domain.model.ReconciledTransactionException
 import com.notepay.domain.repository.WalletRepository
 import com.notepay.domain.shared.SharedWalletPermissionDeniedException
@@ -15,6 +19,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import java.math.BigDecimal
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -47,6 +52,39 @@ class WalletRepositoryImpl @Inject constructor(
             throw ReconciledTransactionException()
         }
         dao.upsert(mapper.toEntity(wallet))
+    }
+
+    override suspend fun adjustPersonalBalance(
+        walletId: Long,
+        expectedCurrencyCode: String,
+        targetBalance: Money,
+    ) {
+        database.withTransaction {
+            val wallet = requireNotNull(dao.getById(walletId)) { "Wallet is unavailable" }
+            require(!wallet.isShared && wallet.remoteId == null && wallet.syncStatus == SyncStatus.LOCAL_ONLY.name) {
+                "Balance adjustment requires a personal local wallet"
+            }
+            require(!wallet.isArchived) { "Archived wallet cannot be adjusted" }
+            val type = WalletType.fromString(wallet.walletType, wallet.iconKey)
+            require(type.isInvestment || type == WalletType.SAVINGS) { "Wallet does not support balance adjustment" }
+            require(wallet.currencyCode.equals(expectedCurrencyCode, ignoreCase = true)) { "Wallet currency changed" }
+
+            // Do not use a possibly stale UI snapshot or overflowing SQLite/Long SUM.
+            // Exact intermediate values can exceed Long even when the final balance is valid.
+            val netLedger = transactionDao.getBalanceEntries(walletId).fold(BigDecimal.ZERO) { net, entry ->
+                require(entry.amountCents > 0L) { "Invalid ledger amount" }
+                val amount = BigDecimal.valueOf(entry.amountCents)
+                when (entry.type) {
+                    TransactionType.INCOME.name -> net.add(amount)
+                    TransactionType.EXPENSE.name -> net.subtract(amount)
+                    else -> throw IllegalArgumentException("Invalid ledger transaction type")
+                }
+            }
+            val adjustedInitial = BigDecimal.valueOf(targetBalance.amountInCents)
+                .subtract(netLedger)
+                .longValueExact()
+            check(dao.updateInitialBalance(walletId, adjustedInitial) == 1)
+        }
     }
 
     private fun changesReconciliationScope(existing: Wallet, incoming: Wallet): Boolean {
