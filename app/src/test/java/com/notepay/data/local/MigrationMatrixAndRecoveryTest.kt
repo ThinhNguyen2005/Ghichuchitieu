@@ -187,6 +187,90 @@ class MigrationMatrixAndRecoveryTest {
     }
 
     @Test
+    fun migrationV10_failedRoomOpenPreservesDatabaseAndCanRetryAfterVerifiedRepair() = runTest {
+        val context = RuntimeEnvironment.getApplication()
+        val dbName = "migration_v10_failed_open.db"
+        val path = context.getDatabasePath(dbName).absolutePath
+        try {
+            helper.createDatabase(dbName, 10).use { db ->
+                seedV10DedupFixture(db)
+                // First duplicate pair is equivalent. Second pair conflicts after
+                // the first pass has already updated a dependent bill split.
+                db.execSQL("UPDATE transactions SET amount_cents = 23000 WHERE id = 20")
+            }
+            val original = readLegacySnapshot(path)
+            repeat(2) {
+                val room = openRoomDatabase(dbName)
+                try {
+                    // Force the real Room open/migration path, not a manually
+                    // managed transaction around the Migration callback.
+                    val failure = assertFailsWith<Exception> {
+                        room.openHelper.writableDatabase
+                    }
+                    assertThat(generateSequence<Throwable>(failure) { it.cause }.any {
+                        it.message == "Cannot safely deduplicate conflicting v10 transactions"
+                    }).isTrue()
+                } finally {
+                    room.close()
+                }
+                assertThat(readLegacySnapshot(path)).isEqualTo(original)
+            }
+
+            // Test-only repair using the known fixture's authoritative original
+            // amount. Production must not guess or edit a real financial record.
+            SQLiteDatabase.openDatabase(path, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
+                db.execSQL("UPDATE transactions SET amount_cents = 22000 WHERE id = 20")
+            }
+            openRoomDatabase(dbName).let { room ->
+                try {
+                    assertSqliteIntegrityAndForeignKeys(room.openHelper.writableDatabase, "verified repair -> v12")
+                    assertV10DedupSnapshot(room)
+                } finally {
+                    room.close()
+                }
+            }
+        } finally {
+            context.deleteDatabase(dbName)
+        }
+    }
+
+    private fun readLegacySnapshot(path: String): List<List<String?>> =
+        SQLiteDatabase.openDatabase(path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
+            assertThat(db.version).isEqualTo(10)
+            buildList {
+                // Snapshot every persisted domain row and index/DDL definition
+                // using stable ordering, including fields with null values.
+                val queries = listOf(
+                    "SELECT * FROM wallets ORDER BY id",
+                    "SELECT * FROM transactions ORDER BY id",
+                    "SELECT * FROM bill_splits ORDER BY id",
+                    "SELECT * FROM debts ORDER BY id",
+                    "SELECT * FROM debt_payments ORDER BY id",
+                    "SELECT * FROM subscriptions ORDER BY id",
+                    "SELECT * FROM sync_outbox ORDER BY operation_id",
+                    "SELECT type, name, sql FROM sqlite_master ORDER BY type, name",
+                )
+                for (query in queries) {
+                    db.rawQuery(query, null).use { cursor ->
+                        add(listOf(query))
+                        while (cursor.moveToNext()) {
+                            add(List(cursor.columnCount) { column ->
+                                if (cursor.isNull(column)) null else cursor.getString(column)
+                            })
+                        }
+                    }
+                }
+                db.rawQuery("PRAGMA integrity_check", null).use { cursor ->
+                    assertThat(cursor.moveToFirst()).isTrue()
+                    assertThat(cursor.getString(0)).isEqualTo("ok")
+                }
+                db.rawQuery("PRAGMA foreign_key_check", null).use { cursor ->
+                    assertThat(cursor.count).isEqualTo(0)
+                }
+            }
+        }
+
+    @Test
     fun migrationV6ToV12_keepsOlderReleaseLinkedRowsAcrossNullSyncKeys() = runTest {
         val context = RuntimeEnvironment.getApplication()
         val dbName = "migration_v6_linked_rows.db"

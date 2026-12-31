@@ -260,7 +260,25 @@ class BackupResilienceTest {
     fun fullRoundTripWithTransfersDebtsSplitsAndOutbox_persistsConsistentBalancesAcrossReopen() = runTest {
         val seeded = seedLiveSnapshot()
         val exportedJson = exporter.exportToJson()
-        assertThat(JSONObject(exportedJson).getInt("version")).isEqualTo(BACKUP_VERSION)
+        val backup = JSONObject(exportedJson)
+        assertThat(backup.getInt("version")).isEqualTo(BACKUP_VERSION)
+        val portableData = backup.getJSONObject("data")
+        // Portable backup is not a sync recovery journal: do not serialize
+        // account-specific remote identity or queued mutations for replay.
+        assertThat(portableData.has("syncOutbox")).isFalse()
+        assertThat(portableData.has("outbox")).isFalse()
+        val portableWallets = portableData.getJSONArray("wallets")
+        for (i in 0 until portableWallets.length()) {
+            assertThat(portableWallets.getJSONObject(i).has("remoteId")).isFalse()
+            assertThat(portableWallets.getJSONObject(i).has("sharedRole")).isFalse()
+        }
+        val portableTransactions = portableData.getJSONArray("transactions")
+        for (i in 0 until portableTransactions.length()) {
+            val row = portableTransactions.getJSONObject(i)
+            assertThat(row.has("operationId")).isFalse()
+            assertThat(row.has("remoteId")).isFalse()
+            assertThat(row.has("syncStatus")).isFalse()
+        }
 
         val preExportStats = database.transactionDao().observeWalletStats(0L, 50_000L).first()
             .associateBy { it.walletId }
