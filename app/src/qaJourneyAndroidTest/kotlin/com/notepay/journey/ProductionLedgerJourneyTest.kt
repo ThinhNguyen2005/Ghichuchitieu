@@ -332,8 +332,15 @@ class ProductionLedgerJourneyTest {
         return collection.fetchSemanticsNodes().indices.filter { collection[it].isDisplayed() }
     }
 
-    private fun awaitDisplayed(matcher: SemanticsMatcher): SemanticsNodeInteraction {
-        compose.waitUntil(TIMEOUT) { displayedIndices(matcher).size == 1 }
+    private fun awaitDisplayed(
+        matcher: SemanticsMatcher,
+        onWaiting: (() -> Unit)? = null,
+    ): SemanticsNodeInteraction {
+        compose.waitUntil(TIMEOUT) {
+            val displayed = displayedIndices(matcher).size == 1
+            if (!displayed) onWaiting?.invoke()
+            displayed
+        }
         return compose.onAllNodes(matcher)[displayedIndices(matcher).single()].assertIsDisplayed()
     }
 
@@ -502,6 +509,92 @@ class ProductionLedgerJourneyTest {
         }
     }
 
+    private data class SaveLedgerEvidence(
+        val totalRows: Long,
+        val expectedNoteRows: Long,
+        val rows: List<String>,
+    )
+
+    private fun saveLedgerEvidence(expectedNote: String): SaveLedgerEvidence = readLedger { db ->
+        val total = rowCount(db, "transactions")
+        val matching = db.rawQuery("SELECT COUNT(*) FROM transactions WHERE note = ?", arrayOf(expectedNote))
+            .use { cursor ->
+                check(cursor.moveToFirst())
+                cursor.getLong(0)
+            }
+        val knownNotes = setOf("QA Link", "QA Receipt", "QA Second", "QA First", NOTE)
+        val knownCategories = setOf(Category.FOOD.id, Category.SALARY.id)
+        val rows = db.rawQuery(
+            """SELECT id, note, amount_cents, type, wallet_id, category, sync_status,
+                deleted_at_epoch_ms FROM transactions ORDER BY id LIMIT 12""".trimIndent(),
+            null,
+        ).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) {
+                    val note = cursor.getString(1).takeIf { it in knownNotes } ?: "<redacted>"
+                    val type = cursor.getString(3).takeIf { it in setOf("INCOME", "EXPENSE") } ?: "<unknown>"
+                    val category = cursor.getString(5).takeIf { it in knownCategories } ?: "<other>"
+                    val sync = cursor.getString(6).takeIf { it in setOf("LOCAL_ONLY", "PENDING", "SYNCED", "FAILED") }
+                        ?: "<unknown>"
+                    add(
+                        "id=${cursor.getLong(0)},note=$note,cents=${cursor.getLong(2)},type=$type," +
+                            "wallet=${cursor.getLong(4)},category=$category,sync=$sync,deleted=${!cursor.isNull(7)}",
+                    )
+                }
+            }
+        }
+        SaveLedgerEvidence(total, matching, rows)
+    }
+
+    private fun saveUiEvidence(note: String): String {
+        // Fresh offline lab only; report counts for explicitly known labels,
+        // never dump arbitrary free text, credentials, or a whole semantics tree.
+        val matchers = listOf(
+            "home" to clickDescription(R.string.nav_home),
+            "categoryStep" to hasText(label(R.string.add_transaction_step_category_title)),
+            "detailsStep" to hasText(label(R.string.add_transaction_step_details_title)),
+            "saveAction" to clickText(R.string.action_add_transaction),
+            "viewAction" to clickText(R.string.action_view_transaction),
+            "viewLabel" to hasText(label(R.string.action_view_transaction)),
+            "createdFeedback" to hasText(label(R.string.feedback_transaction_created)),
+            "saveFailed" to hasText(label(R.string.feedback_transaction_save_failed)),
+            "retry" to clickText(R.string.action_retry),
+            "categoryInvalid" to hasText(label(R.string.transaction_validation_category)),
+            "amountInvalid" to hasText(label(R.string.transaction_validation_amount)),
+            "walletInvalid" to hasText(label(R.string.transaction_validation_wallet)),
+            "amountWalletInvalid" to hasText(label(R.string.transaction_validation_amount_wallet)),
+            "formInvalid" to hasText(label(R.string.transaction_validation_form)),
+            "sharedWriteDenied" to hasText(label(R.string.shared_wallet_viewer_cannot_write)),
+            "expectedNoteField" to (hasText(note) and hasSetTextAction()),
+        )
+        return matchers.joinToString(",") { (name, matcher) ->
+            "$name=${runCatching { displayedIndices(matcher).size }.getOrDefault(-1)}"
+        }
+    }
+
+    private fun observedSaveFeedback(): Set<String> {
+        val labels = linkedMapOf(
+            "created" to R.string.feedback_transaction_created,
+            "saveFailed" to R.string.feedback_transaction_save_failed,
+            "categoryInvalid" to R.string.transaction_validation_category,
+            "amountInvalid" to R.string.transaction_validation_amount,
+            "walletInvalid" to R.string.transaction_validation_wallet,
+            "amountWalletInvalid" to R.string.transaction_validation_amount_wallet,
+            "formInvalid" to R.string.transaction_validation_form,
+            "sharedWriteDenied" to R.string.shared_wallet_viewer_cannot_write,
+        )
+        val matchers = labels.mapValues { (_, id) -> hasText(label(id)) }
+        val collection = compose.onAllNodes(matchers.values.reduce { first, second -> first or second })
+        val nodes = collection.fetchSemanticsNodes()
+        return buildSet {
+            for ((index, node) in nodes.withIndex()) {
+                if (collection[index].isDisplayed()) {
+                    addAll(matchers.filterValues { it.matches(node) }.keys)
+                }
+            }
+        }
+    }
+
     private fun createLedgerTransaction(note: String, vnd: Long, income: Boolean) {
         awaitDisplayed(clickDescription(R.string.nav_home))
         click(clickDescription(R.string.quick_add_open_menu))
@@ -516,12 +609,35 @@ class ProductionLedgerJourneyTest {
         scrollTo(hasText(label(R.string.transaction_field_note_placeholder)) and hasSetTextAction())
             .performTextInput(note)
         compose.onNode(hasText(note) and hasSetTextAction()).performImeAction()
-        click(clickText(R.string.action_add_transaction))
-        awaitDisplayed(hasText(label(R.string.action_view_transaction)) and hasClickAction())
-        compose.waitUntil(TIMEOUT) {
-            runCatching { transactionId(note, vnd, if (income) "INCOME" else "EXPENSE") }.isSuccess
+        val expectedType = if (income) "INCOME" else "EXPENSE"
+        val before = saveLedgerEvidence(note)
+        assertEquals("Synthetic note must be new before save", 0L, before.expectedNoteRows)
+        val observedFeedback = linkedSetOf<String>()
+        var nextSampleNanos = 0L
+        try {
+            click(clickText(R.string.action_add_transaction))
+            awaitDisplayed(hasText(label(R.string.action_view_transaction)) and hasClickAction()) {
+                // Sample bounded known feedback without changing the same 15s wait.
+                val now = System.nanoTime()
+                if (now >= nextSampleNanos) {
+                    nextSampleNanos = now + 500_000_000L
+                    observedFeedback += runCatching { observedSaveFeedback() }.getOrDefault(emptySet())
+                }
+            }
+            compose.waitUntil(TIMEOUT) {
+                runCatching { transactionId(note, vnd, expectedType) }.isSuccess
+            }
+            assertEquals("Exactly one persisted row for the new synthetic note", 1L, saveLedgerEvidence(note).expectedNoteRows)
+            awaitDisplayed(clickDescription(R.string.nav_home))
+        } catch (failure: Throwable) {
+            val after = runCatching { saveLedgerEvidence(note).toString() }.getOrDefault("<ledger unavailable>")
+            val ui = runCatching { saveUiEvidence(note) }.getOrDefault("<semantics unavailable>")
+            throw AssertionError(
+                "Synthetic save failed: expected note=$note, type=$expectedType, cents=${vnd * 100}; " +
+                    "before=$before; after=$after; displayed=$ui; observedFeedback=$observedFeedback",
+                failure,
+            )
         }
-        awaitDisplayed(clickDescription(R.string.nav_home))
     }
 
     private fun splitOne(note: String) {
