@@ -5,15 +5,11 @@ import com.notepay.core.platform.LocaleHelper
 import com.notepay.data.datastore.AdvisorFeedbackStore
 import com.notepay.data.datastore.AiSettingsDataStore
 import com.notepay.data.datastore.AppSettingsBackupPatch
-import com.notepay.data.datastore.AppSettingsBackupSnapshot
 import com.notepay.data.datastore.AppSettingsDataStore
-import com.notepay.data.datastore.BudgetSettings
 import com.notepay.data.datastore.BudgetSettingsStore
 import com.notepay.data.datastore.CategoryLearningBackup
 import com.notepay.data.datastore.CategoryLearningStoreImpl
-import com.notepay.worker.ReminderScheduler
 import dagger.hilt.android.qualifiers.ApplicationContext
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import org.json.JSONArray
 import org.json.JSONObject
@@ -36,16 +32,15 @@ class BackupPreferencesStore @Inject constructor(
     @param:ApplicationContext private val context: Context,
 ) {
     suspend fun exportPreferences(): BackupPreferences {
-        val appSnapshot = readAppSnapshotOrDefault()
-        val budgetSettings = safeRead(BudgetSettings()) { budgetSettingsStore.settings.first() }
-        val cloudAiEnabled = safeRead(true) { aiSettingsDataStore.cloudAiEnabled.first() }
-        val cloudModelName = safeRead(AiSettingsDataStore.DEFAULT_MODEL) {
-            aiSettingsDataStore.cloudModelName.first()
-        }
-        val smartReceiptAiEnabled = safeRead(false) { aiSettingsDataStore.smartReceiptAiEnabled.first() }
-        val advisorFeedbacks = safeRead(emptyMap()) { advisorFeedbackStore.feedbacks.first() }
+        // An unreadable store is not an empty/default successful backup.
+        val appSnapshot = appSettingsDataStore.readBackupSnapshot()
+        val budgetSettings = budgetSettingsStore.settings.first()
+        val cloudAiEnabled = aiSettingsDataStore.cloudAiEnabled.first()
+        val cloudModelName = aiSettingsDataStore.cloudModelName.first()
+        val smartReceiptAiEnabled = aiSettingsDataStore.smartReceiptAiEnabled.first()
+        val advisorFeedbacks = advisorFeedbackStore.feedbacks.first()
         val categoryLearning = categoryLearningStore.exportAll()
-        val autoCapture = safeRead(null) { autoCaptureBackupBridge.read() }
+        val autoCapture = autoCaptureBackupBridge.read()
 
         return BackupPreferences(
             themeColor = appSnapshot.themeColor,
@@ -119,10 +114,10 @@ class BackupPreferencesStore @Inject constructor(
         put("advisorFeedbacks", JSONObject(preferences.advisorFeedbacks))
     }
 
-    suspend fun importPreferences(prefsObj: JSONObject) {
+    /** These writes are absolute/idempotent. Platform effects are a separate restore phase. */
+    suspend fun applyDurableRestorePreferences(prefsObj: JSONObject) {
         val patch = parseAppSettingsPatch(prefsObj)
         appSettingsDataStore.restoreBackupSnapshot(patch)
-        syncPlatformSideEffects(patch)
 
         if (prefsObj.has("monthlyBudgetCents") && !prefsObj.isNull("monthlyBudgetCents")) {
             budgetSettingsStore.setMonthlyBudget(prefsObj.optLong("monthlyBudgetCents", 0L).coerceAtLeast(0L))
@@ -162,35 +157,6 @@ class BackupPreferencesStore @Inject constructor(
             homeSmartTipsDismissed = prefsObj.optBooleanOrNull("homeSmartTipsDismissed"),
             homeBalanceHidden = prefsObj.optBooleanOrNull("homeBalanceHidden"),
         )
-
-    private suspend fun syncPlatformSideEffects(patch: AppSettingsBackupPatch) {
-        patch.appLanguage?.let { lang ->
-            runCatchingNonCancelable { LocaleHelper.applyLocaleAsync(context, lang) }
-        }
-        if (patch.dailyReminderEnabled != null || patch.reminderHour != null || patch.reminderMinute != null) {
-            runCatchingNonCancelable {
-                val effective = appSettingsDataStore.readBackupSnapshot()
-                if (effective.dailyReminderEnabled) {
-                    ReminderScheduler.scheduleDailyReminder(
-                        context = context,
-                        targetHour = effective.reminderHour,
-                        targetMinute = effective.reminderMinute,
-                    )
-                } else {
-                    ReminderScheduler.cancelDailyReminder(context)
-                }
-            }
-        }
-        patch.weeklyDigestEnabled?.let { enabled ->
-            runCatchingNonCancelable {
-                if (enabled) {
-                    ReminderScheduler.scheduleWeeklyDigest(context)
-                } else {
-                    ReminderScheduler.cancelWeeklyDigest(context)
-                }
-            }
-        }
-    }
 
     private suspend fun importAiFlags(prefsObj: JSONObject) {
         prefsObj.optBooleanOrNull("cloudAiEnabled")?.let { aiSettingsDataStore.setCloudAiEnabled(it) }
@@ -271,49 +237,6 @@ class BackupPreferencesStore @Inject constructor(
         }
         if (enabled != null || packages != null) {
             autoCaptureBackupBridge.restore(enabled = enabled, enabledPackages = packages)
-        }
-    }
-
-    private suspend fun readAppSnapshotOrDefault(): AppSettingsBackupSnapshot =
-        safeRead(
-            AppSettingsBackupSnapshot(
-                themeColor = "sand",
-                themeMode = "system",
-                currencyCode = "VND",
-                currencySymbolPosition = "after",
-                currencyThousandSeparator = "dot",
-                appLanguage = "system",
-                liquidGlassEnabled = false,
-                hapticFeedbackEnabled = true,
-                dailyReminderEnabled = true,
-                reminderHour = 20,
-                reminderMinute = 30,
-                budgetAlertsEnabled = true,
-                weeklyDigestEnabled = true,
-                homeBackgroundPreset = "warm_silk",
-                homeBackgroundBlurEnabled = false,
-                homeSmartTipsDismissed = false,
-                homeBalanceHidden = false,
-            ),
-        ) {
-            appSettingsDataStore.readBackupSnapshot()
-        }
-
-    private suspend inline fun <T> safeRead(fallback: T, block: () -> T): T = try {
-        block()
-    } catch (cancelled: CancellationException) {
-        throw cancelled
-    } catch (_: Exception) {
-        fallback
-    }
-
-    private suspend inline fun runCatchingNonCancelable(block: () -> Unit) {
-        try {
-            block()
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            // Best-effort runtime sync in unit tests without WorkManager or Activity LocaleManager.
         }
     }
 

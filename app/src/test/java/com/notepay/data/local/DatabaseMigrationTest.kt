@@ -549,8 +549,8 @@ class DatabaseMigrationTest {
     }
 
     @Test
-    fun testMigration1To14FullChain() = runTest {
-        val dbName = "migration_1_to_14_full.db"
+    fun testMigration1To15FullChain() = runTest {
+        val dbName = "migration_1_to_15_full.db"
         helper.createDatabase(dbName, 1).use { db ->
             db.execSQL(
                 """
@@ -566,7 +566,7 @@ class DatabaseMigrationTest {
             )
         }
 
-        helper.runMigrationsAndValidate(dbName, 14, true, *ALL_MIGRATIONS).close()
+        helper.runMigrationsAndValidate(dbName, 15, true, *ALL_MIGRATIONS).close()
 
         val roomDb = Room.databaseBuilder(
             RuntimeEnvironment.getApplication(),
@@ -574,6 +574,7 @@ class DatabaseMigrationTest {
             dbName,
         )
             .addMigrations(*ALL_MIGRATIONS)
+            .addCallback(NotePayDatabase.LEDGER_CONTROL_CREATE_CALLBACK)
             .allowMainThreadQueries()
             .build()
         helper.closeWhenFinished(roomDb)
@@ -583,15 +584,21 @@ class DatabaseMigrationTest {
         assertThat(wallet?.name).isEqualTo("Ví Tiết Kiệm")
         assertThat(wallet?.isShared).isFalse()
         assertThat(wallet?.syncStatus).isEqualTo("LOCAL_ONLY")
+        assertThat(wallet?.scopeKey).isEqualTo("LOCAL")
 
         val tx = roomDb.transactionDao().getById(100L)
         assertThat(tx).isNotNull()
         assertThat(tx?.note).isEqualTo("Phở sáng")
         assertThat(tx?.transferGroupId).isNull()
+        assertThat(tx?.scopeKey).isEqualTo("LOCAL")
+        val control = checkNotNull(roomDb.ledgerControlDao().read())
+        assertThat(control.epoch).isNotEmpty()
+        assertThat(control.phase).isEqualTo("IDLE")
 
         roomDb.billSplitDao().upsert(
             BillSplitEntity(
                 transactionId = 100L,
+                scopeKey = "LOCAL",
                 debtorName = "An",
                 amountCents = 22_500_00L,
                 memoCode = "NP100",
@@ -615,6 +622,7 @@ class DatabaseMigrationTest {
                 type = "LEND",
                 originalAmountCents = 500_000_00L,
                 walletId = 42L,
+                scopeKey = "LOCAL",
                 createdAt = 3_000L,
             ),
         )
@@ -662,6 +670,7 @@ class DatabaseMigrationTest {
             NotePayDatabase.MIGRATION_11_12,
             NotePayDatabase.MIGRATION_12_13,
             NotePayDatabase.MIGRATION_13_14,
+            NotePayDatabase.MIGRATION_14_15,
         )
     }
 

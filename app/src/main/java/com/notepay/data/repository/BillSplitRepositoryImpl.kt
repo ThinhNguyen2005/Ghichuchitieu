@@ -1,8 +1,8 @@
 package com.notepay.data.repository
 
-import androidx.room.withTransaction
 import com.notepay.data.local.NotePayDatabase
-import com.notepay.data.local.dao.BillSplitDao
+import com.notepay.data.local.LedgerAuthority
+import com.notepay.data.local.ScopedBillSplitAccess
 import com.notepay.data.local.entity.BillSplitCreateReceiptEntity
 import com.notepay.data.local.entity.BillSplitEntity
 import com.notepay.data.local.entity.TransactionEntity
@@ -14,6 +14,7 @@ import com.notepay.domain.billsplit.BillSplitEngine
 import com.notepay.domain.model.BillSplit
 import com.notepay.domain.model.BillSplitSettlementResult
 import com.notepay.domain.model.ReconciledTransactionException
+import com.notepay.domain.model.StaleLedgerDraftException
 import com.notepay.domain.model.TransactionType
 import com.notepay.domain.repository.BillSplitRepository
 import kotlinx.coroutines.CoroutineDispatcher
@@ -30,10 +31,11 @@ import javax.inject.Singleton
 
 @Singleton
 class BillSplitRepositoryImpl @Inject constructor(
-    private val dao: BillSplitDao,
+    private val dao: ScopedBillSplitAccess,
     private val mapper: BillSplitMapper,
     private val database: NotePayDatabase,
     @param:IoDispatcher private val dispatcher: CoroutineDispatcher,
+    private val authority: LedgerAuthority,
 ) : BillSplitRepository {
 
     override fun observeAll(): Flow<List<BillSplit>> =
@@ -49,33 +51,41 @@ class BillSplitRepositoryImpl @Inject constructor(
         dao.observePaid().map { list -> list.map(mapper::toDomain) }.flowOn(dispatcher)
 
     override suspend fun getByMemoCode(memoCode: String): BillSplit? =
-        dao.getByMemoCode(memoCode)?.let(mapper::toDomain)
+        dao.transact { dao.getByMemoCode(memoCode)?.let(mapper::toDomain) }
 
     override suspend fun getById(id: Long): BillSplit? =
-        dao.getById(id)?.let(mapper::toDomain)
+        dao.transact { dao.getById(id)?.let(mapper::toDomain) }
 
     override suspend fun upsert(billSplit: BillSplit): Long =
-        dao.upsert(mapper.toEntity(billSplit))
+        dao.transact { dao.upsert(mapper.toEntity(billSplit)) }
+
+    override fun observeLedgerEpoch(): Flow<String?> =
+        authority.permit.map { it?.epoch }.flowOn(dispatcher)
 
     override suspend fun createOnce(
         requestId: String,
+        expectedEpoch: String,
         transactionId: Long,
         amountsByDebtor: List<Pair<String, Long>>,
     ): Boolean {
         require(requestId.isNotBlank() && amountsByDebtor.isNotEmpty())
+        requireKnownDraftEpoch(expectedEpoch)
         require(amountsByDebtor.all { (name, amount) -> name.isNotBlank() && amount > 0L })
         val totalCents = amountsByDebtor.fold(0L) { total, (_, amount) -> Math.addExact(total, amount) }
         val payloadHash = createPayloadHash(amountsByDebtor)
+        val lease = requireDraftPermit(expectedEpoch)
         return withContext(dispatcher) {
-            database.withTransaction {
-                // A matching receipt prevents duplicate writes, but cannot confirm a
-                // split against a transaction that was deleted or is no longer an expense.
-                val transaction = requireNotNull(database.transactionDao().getById(transactionId))
+            authority.transact(lease) {
+                // Epoch fence is first; no receipt or numeric parent lookup before it.
+                requireDraftControl(expectedEpoch)
+                // Mixed shared/local split semantics remain unapproved. Only a
+                // visible personal parent can be used in this first-stage adapter.
+                val transaction = requireNotNull(database.scopedLedgerDao().getTransaction(null, transactionId))
                 require(transaction.type == TransactionType.EXPENSE.name && transaction.deletedAtEpochMs == null)
 
                 val receipt = dao.getCreateReceipt(requestId)
                 if (receipt != null) {
-                    return@withTransaction receipt.transactionId == transactionId && receipt.payloadHash == payloadHash
+                    return@transact receipt.transactionId == transactionId && receipt.payloadHash == payloadHash
                 }
 
                 require(totalCents <= transaction.amountCents)
@@ -85,6 +95,7 @@ class BillSplitRepositoryImpl @Inject constructor(
                 dao.insertAll(amountsByDebtor.map { (name, amount) ->
                     BillSplitEntity(
                         transactionId = transactionId,
+                        scopeKey = transaction.scopeKey,
                         debtorName = name,
                         amountCents = amount,
                         memoCode = BillSplitEngine.formatMemoCode(transactionId, name),
@@ -96,6 +107,23 @@ class BillSplitRepositoryImpl @Inject constructor(
         }
     }
 
+    private fun requireKnownDraftEpoch(expectedEpoch: String) {
+        if (expectedEpoch.isBlank()) throw StaleLedgerDraftException()
+    }
+
+    private fun requireDraftPermit(expectedEpoch: String): LedgerAuthority.Permit {
+        val lease = authority.permit.value
+        if (lease == null || lease.epoch != expectedEpoch) throw StaleLedgerDraftException()
+        return lease
+    }
+
+    private suspend fun requireDraftControl(expectedEpoch: String) {
+        val control = database.ledgerControlDao().read() ?: throw StaleLedgerDraftException()
+        if (control.phase != "IDLE" || control.restoreId != null || control.epoch != expectedEpoch) {
+            throw StaleLedgerDraftException()
+        }
+    }
+
     private fun createPayloadHash(amountsByDebtor: List<Pair<String, Long>>): String {
         val payload = JSONArray()
         amountsByDebtor.forEach { (name, amount) -> payload.put(JSONArray().put(name).put(amount)) }
@@ -104,7 +132,7 @@ class BillSplitRepositoryImpl @Inject constructor(
             .toHexString()
     }
 
-    override suspend fun delete(id: Long) = database.withTransaction {
+    override suspend fun delete(id: Long) = dao.transact {
         if (dao.getById(id)?.reconciliationTxId != null) {
             throw ReconciledTransactionException()
         }
@@ -112,7 +140,7 @@ class BillSplitRepositoryImpl @Inject constructor(
     }
 
     override suspend fun markAsPaid(id: Long, paidAt: Instant) {
-        dao.markAsPaid(id, paidAt.toEpochMilliseconds())
+        dao.transact { check(dao.markAsPaid(id, paidAt.toEpochMilliseconds())==1) }
     }
 
     override suspend fun settleSplitsAtomically(
@@ -123,7 +151,7 @@ class BillSplitRepositoryImpl @Inject constructor(
         if (distinctIds.isEmpty()) return 0
         val paidAtMs = paidAt.toEpochMilliseconds()
         return withContext(dispatcher) {
-            database.withTransaction {
+            dao.transact {
                 distinctIds.sumOf { id -> dao.markAsPaid(id, paidAtMs) }
             }
         }
@@ -139,7 +167,7 @@ class BillSplitRepositoryImpl @Inject constructor(
         val paidAtMs = paidAt.toEpochMilliseconds()
         return withContext(dispatcher) {
             if (incomeTxId == null) {
-                database.withTransaction {
+                dao.transact {
                     val updated = distinctIds.sumOf { id -> dao.markAsPaid(id, paidAtMs) }
                     when {
                         updated <= 0 -> BillSplitSettlementResult.NothingSettled
@@ -158,45 +186,42 @@ class BillSplitRepositoryImpl @Inject constructor(
         paidAtMs: Long,
         incomeTxId: Long,
     ): BillSplitSettlementResult = try {
-        database.withTransaction {
-            val incomeTx = database.transactionDao().getById(incomeTxId)
-                ?: return@withTransaction BillSplitSettlementResult.InvalidIncomeTransaction
+        dao.transact {
+            val incomeTx = database.scopedLedgerDao().getTransaction(null,incomeTxId)
+                ?: return@transact BillSplitSettlementResult.InvalidIncomeTransaction
             if (!isEligibleReconciliationIncome(incomeTx)) {
-                return@withTransaction BillSplitSettlementResult.InvalidIncomeTransaction
+                return@transact BillSplitSettlementResult.InvalidIncomeTransaction
             }
 
-            if (dao.countByReconciliationTxId(incomeTxId) > 0) {
-                return@withTransaction BillSplitSettlementResult.IncomeAlreadyUsed
+            if (dao.isIncomeAlreadyUsed(incomeTxId)) {
+                return@transact BillSplitSettlementResult.IncomeAlreadyUsed
             }
 
             val splits = distinctIds.mapNotNull { id -> dao.getById(id) }
             val unpaidSplits = splits.filter { !it.isPaid }
             if (unpaidSplits.isEmpty()) {
-                return@withTransaction BillSplitSettlementResult.NothingSettled
+                return@transact BillSplitSettlementResult.NothingSettled
             }
             if (unpaidSplits.size != distinctIds.size) {
-                return@withTransaction BillSplitSettlementResult.PartialConflict
+                return@transact BillSplitSettlementResult.PartialConflict
             }
 
-            val incomeWallet = database.walletDao().getById(incomeTx.walletId) ?: return@withTransaction (
+            val incomeWallet = database.scopedLedgerDao().getWallet(null,incomeTx.walletId) ?: return@transact (
                 BillSplitSettlementResult.InvalidIncomeTransaction
                 )
             if (!isLocalReconciliation(incomeTx, incomeWallet)) {
-                return@withTransaction BillSplitSettlementResult.SharedWalletUnsupported
+                return@transact BillSplitSettlementResult.SharedWalletUnsupported
             }
             for (split in unpaidSplits) {
-                val parentTx = database.transactionDao().getById(split.transactionId)
-                val parentWallet = parentTx?.let { database.walletDao().getById(it.walletId) }
-                if (parentTx == null || parentWallet == null || parentWallet.currencyCode != incomeWallet.currencyCode) {
-                    return@withTransaction BillSplitSettlementResult.InvalidIncomeTransaction
-                }
-                if (parentTx.type != TransactionType.EXPENSE.name || parentTx.isInternalTransfer ||
-                    parentTx.transferGroupId != null
-                ) {
-                    return@withTransaction BillSplitSettlementResult.InvalidIncomeTransaction
+                val parentTx = database.scopedLedgerDao().getTransaction(null,split.transactionId)
+                    ?: return@transact BillSplitSettlementResult.InvalidIncomeTransaction
+                val parentWallet = database.scopedLedgerDao().getWallet(null,parentTx.walletId)
+                    ?: return@transact BillSplitSettlementResult.InvalidIncomeTransaction
+                if (!isEligibleReconciliationParent(parentTx, parentWallet, incomeWallet)) {
+                    return@transact BillSplitSettlementResult.InvalidIncomeTransaction
                 }
                 if (!isLocalReconciliation(parentTx, parentWallet)) {
-                    return@withTransaction BillSplitSettlementResult.SharedWalletUnsupported
+                    return@transact BillSplitSettlementResult.SharedWalletUnsupported
                 }
             }
 
@@ -204,7 +229,7 @@ class BillSplitRepositoryImpl @Inject constructor(
                 Math.addExact(acc, split.amountCents)
             }
             if (incomeTx.amountCents != expectedCents) {
-                return@withTransaction BillSplitSettlementResult.AmountMismatch(
+                return@transact BillSplitSettlementResult.AmountMismatch(
                     expectedCents = expectedCents,
                     actualCents = incomeTx.amountCents,
                 )
@@ -232,7 +257,7 @@ class BillSplitRepositoryImpl @Inject constructor(
         if (distinctIds.isEmpty()) return null
         val paidAtMs = paidAt.toEpochMilliseconds()
         return try {
-            database.withTransaction {
+            dao.transact {
                 var updatedCount = 0
                 for (id in distinctIds) {
                     updatedCount += dao.markAsPaid(id, paidAtMs)
@@ -240,7 +265,9 @@ class BillSplitRepositoryImpl @Inject constructor(
                 if (updatedCount != distinctIds.size) {
                     throw SplitAlreadyPaidException()
                 }
-                onMarkedPaid()
+                val linked = onMarkedPaid()
+                checkNotNull(database.scopedLedgerDao().getTransaction(null,linked)) { "Settlement requires local income" }
+                linked
             }
         } catch (_: SplitAlreadyPaidException) {
             null
@@ -253,6 +280,15 @@ class BillSplitRepositoryImpl @Inject constructor(
         val localTransaction = tx.remoteId.isNullOrBlank() && tx.syncStatus == SyncStatus.LOCAL_ONLY.name &&
             tx.deletedAtEpochMs == null
         return localWallet && localTransaction
+    }
+
+    private suspend fun isEligibleReconciliationParent(
+        tx: TransactionEntity, wallet: WalletEntity, incomeWallet: WalletEntity,
+    ): Boolean {
+        if (wallet.currencyCode != incomeWallet.currencyCode || tx.type != TransactionType.EXPENSE.name || isTransfer(tx)) {
+            return false
+        }
+        return !database.scopedLedgerDao().hasDebtPaymentLink(tx.id)
     }
 
     private fun isEligibleReconciliationIncome(tx: TransactionEntity): Boolean =

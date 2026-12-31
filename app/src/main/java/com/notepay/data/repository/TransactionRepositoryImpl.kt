@@ -1,6 +1,6 @@
 package com.notepay.data.repository
 
-import com.notepay.data.local.dao.TransactionDao
+import com.notepay.data.local.ScopedTransactionAccess
 import com.notepay.data.local.entity.TransactionEntity
 import com.notepay.data.local.NotePayDatabase
 import com.notepay.data.mapper.TransactionMapper
@@ -13,7 +13,6 @@ import com.notepay.domain.money.Money
 import com.notepay.domain.repository.TransactionRepository
 import com.notepay.domain.repository.CategoryRepository
 import com.notepay.core.platform.widget.WidgetUpdateHelper
-import androidx.room.withTransaction
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CancellationException
@@ -33,7 +32,7 @@ import javax.inject.Singleton
 
 @Singleton
 class TransactionRepositoryImpl @Inject constructor(
-    private val dao: TransactionDao,
+    private val dao: ScopedTransactionAccess,
     private val mapper: TransactionMapper,
     private val database: NotePayDatabase,
     private val categoryRepository: CategoryRepository,
@@ -100,10 +99,10 @@ class TransactionRepositoryImpl @Inject constructor(
         dao.observeById(id).map { it?.let(mapper::toDomain) }.flowOn(dispatcher)
 
     override suspend fun getById(id: Long): Transaction? =
-        dao.getById(id)?.let(mapper::toDomain)
+        dao.getVisibleById(id)?.let(mapper::toDomain)
 
     override suspend fun getByOperationId(operationId: String): Transaction? =
-        dao.getByOperationId(operationId)?.let(mapper::toDomain)
+        dao.write { dao.getByOperationId(operationId)?.let(mapper::toDomain) }
 
     override suspend fun upsert(transaction: Transaction): Long = upsert(transaction, deduplicatePendingCapture = false)
 
@@ -115,14 +114,19 @@ class TransactionRepositoryImpl @Inject constructor(
     }
 
     private suspend fun upsert(transaction: Transaction, deduplicatePendingCapture: Boolean): Long {
-        val id = database.withTransaction {
+        val id = dao.write {
             require(!transaction.isInternalTransfer && transaction.transferGroupId == null) {
                 "Transfers can only be created as a pair"
             }
             if (deduplicatePendingCapture && transaction.id == 0L && !transaction.operationId.isNullOrBlank()) {
-                dao.getByOperationId(transaction.operationId)?.takeIf {
-                    it.isAutoCapture && it.walletId == transaction.walletId
-                }?.let { return@withTransaction it.id }
+                // A pending capture receipt is unique across the current actor's visible
+                // local and shared ledger. Never reinterpret a receipt against another wallet.
+                dao.getByOperationId(transaction.operationId)?.let { existing ->
+                    if (!existing.isAutoCapture || existing.walletId != transaction.walletId) {
+                        throw com.notepay.domain.model.OperationIdentifierUnavailableException()
+                    }
+                    return@write existing.id
+                }
             }
             if (transaction.id != 0L) {
                 val existing = dao.getById(transaction.id)
@@ -146,7 +150,7 @@ class TransactionRepositoryImpl @Inject constructor(
         incoming: Transaction,
     ): Pair<Long, Long> {
         require(outgoing.id == 0L && incoming.id == 0L) { "Transfers must be new transactions" }
-        val ids = database.withTransaction {
+        val ids = dao.write {
             val allowCrossCurrency = isCrossCurrencyTransfer(outgoing.walletId, incoming.walletId)
             requireValidTransferPair(outgoing, incoming, allowCrossCurrency)
             require(dao.getByTransferGroupId(requireNotNull(outgoing.transferGroupId)).isEmpty()) {
@@ -164,7 +168,7 @@ class TransactionRepositoryImpl @Inject constructor(
         existingTxId: Long,
         counterTransaction: Transaction,
     ): Result<Pair<Long, Long>> = try {
-        val ids = database.withTransaction {
+        val ids = dao.write {
             val existingEntity = requireNotNull(
                 dao.getById(existingTxId)?.takeIf { it.deletedAtEpochMs == null },
             ) {
@@ -220,8 +224,8 @@ class TransactionRepositoryImpl @Inject constructor(
     }
 
     override suspend fun delete(id: Long) {
-        database.withTransaction {
-            val transaction = dao.getById(id) ?: return@withTransaction
+        dao.write {
+            val transaction = requireNotNull(dao.getById(id)) { "Local transaction unavailable" }
             if (database.billSplitDao().hasReconciliationForTransaction(id)) {
                 throw ReconciledTransactionException()
             }
@@ -265,8 +269,10 @@ class TransactionRepositoryImpl @Inject constructor(
         outgoingWalletId: Long,
         incomingWalletId: Long,
     ): Boolean {
-        val fromWallet = database.walletDao().getById(outgoingWalletId) ?: return false
-        val toWallet = database.walletDao().getById(incomingWalletId) ?: return false
+        val fromWallet = requireNotNull(dao.getWalletInTransaction(outgoingWalletId)) { "Local source wallet unavailable" }
+        val toWallet = requireNotNull(dao.getWalletInTransaction(incomingWalletId)) { "Local target wallet unavailable" }
+        if (fromWallet.scopeKey != "LOCAL" || toWallet.scopeKey != "LOCAL")
+            throw com.notepay.domain.model.SharedTransferUnsupportedException()
         return !fromWallet.currencyCode.equals(toWallet.currencyCode, ignoreCase = true)
     }
 

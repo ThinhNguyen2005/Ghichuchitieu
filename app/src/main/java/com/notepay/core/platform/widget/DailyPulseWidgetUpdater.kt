@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.widget.RemoteViews
 import com.notepay.MainActivity
+import com.notepay.data.local.LedgerAuthority
 import com.notepay.R
 import com.notepay.core.designsystem.formatter.MoneyFormatter
 import com.notepay.domain.analytics.DailyPulse
@@ -79,32 +80,37 @@ object DailyPulseWidgetUpdater {
             widgetIds = ids,
             timeoutMs = timeoutMs,
             readHidden = { entryPoint.appSettingsDataStore().homeBalanceHidden.firstOrNull() ?: true },
-            maskedData = { maskFactory(appContext) },
+            maskedData = { FinancialWidgetViews(maskFactory(appContext)) },
             fetch = { hidden ->
-                StorageUnavailableWidget.loadViews(appContext, { entryPoint.databaseReadiness().ensureReady() }) {
-                    val pulse = loadDailyPulseSnapshot(entryPoint)
-                    viewFactory(appContext, pulse, hidden)
+                var stamp: LedgerAuthority.Permit? = null
+                val views=StorageUnavailableWidget.loadViews(appContext, { entryPoint.databaseReadiness().ensureReady() }) {
+                    val lease=entryPoint.localWidgetLedger().currentPermit()
+                    if (lease==null) maskFactory(appContext)
+                    else {
+                        stamp=lease
+                        viewFactory(appContext, loadDailyPulseSnapshot(entryPoint,lease), hidden)
+                    }
                 }
+                FinancialWidgetViews(views,stamp)
             },
-            commit = { widgetId, views ->
-                appWidgetManager.updateAppWidget(widgetId, views)
+            commit = { widgetId, stamped ->
+                val safe=if (stamped.permit==null || entryPoint.localWidgetLedger().currentPermit()===stamped.permit)
+                    stamped.views else maskFactory(appContext)
+                appWidgetManager.updateAppWidget(widgetId,safe)
             },
         )
     }
 
-    private suspend fun loadDailyPulseSnapshot(entryPoint: WidgetEntryPoint): DailyPulse {
+    private suspend fun loadDailyPulseSnapshot(entryPoint: WidgetEntryPoint, permit: LedgerAuthority.Permit): DailyPulse {
         val zone = TimeZone.currentSystemDefault()
         val today = Clock.System.now().toLocalDateTime(zone).date
         val startMs = today.atStartOfDayIn(zone).toEpochMilliseconds()
         val endMs = today.plus(DatePeriod(days = 1)).atStartOfDayIn(zone).toEpochMilliseconds() - 1L
 
-        val occurred = entryPoint.transactionRepository().observeAllCreatedDates().firstOrNull().orEmpty()
-        val todayTx = entryPoint.transactionRepository().observeByRange(startMs, endMs).firstOrNull().orEmpty()
-        val walletCurrency = entryPoint.walletRepository()
-            .observeAll()
-            .firstOrNull()
-            .orEmpty()
-            .associate { it.id to it.currencyCode }
+        val snapshot=entryPoint.localWidgetLedger().read(permit,startMs,endMs)
+        val occurred=snapshot.dates
+        val todayTx=snapshot.transactions
+        val walletCurrency=snapshot.wallets.associate { it.id to it.currencyCode }
         val rateRepo = entryPoint.currencyRateRepository()
         val rates = rateRepo.readCachedSnapshot()?.rates ?: rateRepo.offlineFallbackSnapshot().rates
 

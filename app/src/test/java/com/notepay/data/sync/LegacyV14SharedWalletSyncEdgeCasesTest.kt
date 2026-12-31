@@ -15,7 +15,7 @@ import com.notepay.data.remote.supabase.SupabaseClientProvider
 import com.notepay.data.remote.supabase.dto.OutboxTransactionPayload
 import com.notepay.data.remote.supabase.dto.RemoteSharedTransactionDto
 import com.notepay.data.repository.SharedPrefsSyncCursorStore
-import com.notepay.data.repository.SharedWalletRepositoryImpl
+import com.notepay.data.repository.LegacyV14SharedWalletRepository
 import com.notepay.domain.model.AuthUser
 import com.notepay.domain.model.Category
 import com.notepay.domain.model.SharedWalletRole
@@ -49,7 +49,7 @@ import kotlin.time.Instant
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], manifest = Config.NONE)
-class SharedWalletSyncEdgeCasesTest {
+class LegacyV14SharedWalletSyncEdgeCasesTest {
 
     private lateinit var context: Context
     private lateinit var database: NotePayDatabase
@@ -517,7 +517,7 @@ class SharedWalletSyncEdgeCasesTest {
 
         // When Bob's remote membership list only contains remote-w-b, remote-w-a is demoted,
         // its realtime subscription stopped, and its cursor cleared without touching remote-w-b.
-        val realtimeManager = mockk<SharedWalletRealtimeManager>(relaxed = true)
+        val realtimeManager = mockk<LegacyV14SharedWalletRealtime>(relaxed = true)
         val cursorStore = SharedPrefsSyncCursorStore(context)
         cursorStore.setCursorEpochMs("remote-w-a", fixedTimeMs)
         cursorStore.setCursorEpochMs("remote-w-b", fixedTimeMs)
@@ -640,10 +640,10 @@ class SharedWalletSyncEdgeCasesTest {
         database = db,
     )
 
-    private fun newCoordinator(outboxProcessor: SyncOutboxProcessor): SharedWalletSyncCoordinator {
+    private fun newCoordinator(outboxProcessor: SyncOutboxProcessor): LegacyV14SharedWalletCoordinator {
         val authRepo = object : AuthRepository {
             override fun observeAuthState(): Flow<AuthUser?> = flowOf(currentUser)
-            override val currentUser: AuthUser? get() = this@SharedWalletSyncEdgeCasesTest.currentUser
+            override val currentUser: AuthUser? get() = this@LegacyV14SharedWalletSyncEdgeCasesTest.currentUser
             override suspend fun signInWithGoogle(idToken: String, rawNonce: String?): Result<AuthUser> =
                 Result.failure(UnsupportedOperationException())
             override suspend fun signOut(): Result<Unit> = Result.success(Unit)
@@ -652,7 +652,7 @@ class SharedWalletSyncEdgeCasesTest {
             override val isConfigured: Boolean = false
             override val client: SupabaseClient? = null
         }
-        return SharedWalletSyncCoordinator(
+        return LegacyV14SharedWalletCoordinator(
             context = context,
             outboxProcessor = outboxProcessor,
             transactionDao = database.transactionDao(),
@@ -666,21 +666,21 @@ class SharedWalletSyncEdgeCasesTest {
     private fun newSharedWalletRepository(
         gateway: SharedTransactionRemoteGateway,
         outboxProcessor: SyncOutboxProcessor,
-        realtimeManager: SharedWalletRealtimeManager,
+        realtimeManager: LegacyV14SharedWalletRealtime,
         cursorStore: SharedPrefsSyncCursorStore,
-    ): SharedWalletRepositoryImpl {
+    ): LegacyV14SharedWalletRepository {
         val supabaseProvider = object : SupabaseClientProvider(json) {
             override val isConfigured: Boolean = false
             override val client: SupabaseClient? = null
         }
         val authRepo = object : AuthRepository {
             override fun observeAuthState(): Flow<AuthUser?> = flowOf(currentUser)
-            override val currentUser: AuthUser? get() = this@SharedWalletSyncEdgeCasesTest.currentUser
+            override val currentUser: AuthUser? get() = this@LegacyV14SharedWalletSyncEdgeCasesTest.currentUser
             override suspend fun signInWithGoogle(idToken: String, rawNonce: String?): Result<AuthUser> =
                 Result.failure(UnsupportedOperationException())
             override suspend fun signOut(): Result<Unit> = Result.success(Unit)
         }
-        return SharedWalletRepositoryImpl(
+        return LegacyV14SharedWalletRepository(
             clientProvider = supabaseProvider,
             remoteGateway = gateway,
             outboxProcessor = outboxProcessor,

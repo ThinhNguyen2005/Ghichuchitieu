@@ -30,6 +30,7 @@ import androidx.room.PrimaryKey
         Index("transaction_id"),
         Index("paid_at"),
         Index("wallet_id"),
+        Index("scope_key"),
     ]
 )
 data class DebtPaymentEntity(
@@ -40,4 +41,5 @@ data class DebtPaymentEntity(
     @ColumnInfo(name = "paid_at") val paidAt: Long,
     @ColumnInfo(name = "note") val note: String = "",
     @ColumnInfo(name = "transaction_id") val transactionId: Long? = null,
+    @ColumnInfo(name = "scope_key", defaultValue = "QUARANTINE") val scopeKey: String = "QUARANTINE",
 )

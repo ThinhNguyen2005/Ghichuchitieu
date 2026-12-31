@@ -84,7 +84,9 @@ fun BillSplitScreen(
         }
     }
 
+    val currentCreateEpoch by viewModel.createEpoch.collectAsStateWithLifecycle()
     var createDraftId by rememberSaveable { mutableStateOf<String?>(null) }
+    var createDraftEpoch by rememberSaveable { mutableStateOf<String?>(null) }
     var createDialogTransactionId by rememberSaveable { mutableStateOf<Long?>(null) }
     var showPaidHistory by rememberSaveable { mutableStateOf(false) }
     var qrConfigWalletId by remember { mutableStateOf<Long?>(null) }
@@ -92,6 +94,8 @@ fun BillSplitScreen(
 
     fun openCreateDraft(transactionId: Long? = null) {
         if (createDraftId == null) {
+            val epoch = currentCreateEpoch ?: return
+            createDraftEpoch = epoch
             createDialogTransactionId = transactionId
             createDraftId = UUID.randomUUID().toString()
         }
@@ -99,6 +103,7 @@ fun BillSplitScreen(
 
     fun closeCreateDraft() {
         createDraftId = null
+        createDraftEpoch = null
         createDialogTransactionId = null
     }
 
@@ -106,8 +111,17 @@ fun BillSplitScreen(
         showPaidHistory = false
     }
 
-    LaunchedEffect(initialShowCreate, initialTransactionId) {
-        if (initialShowCreate) {
+    val staleDraftMessage = stringResource(R.string.feedback_bill_split_stale_draft)
+    LaunchedEffect(currentCreateEpoch, createDraftId, createDraftEpoch) {
+        val live = currentCreateEpoch
+        if (live != null && createDraftId != null && createDraftEpoch != live) {
+            // A legacy saved envelope with no epoch is never assigned a new one.
+            closeCreateDraft()
+            onFeedback(UiFeedback(staleDraftMessage, type = FeedbackType.Warning))
+        }
+    }
+    LaunchedEffect(initialShowCreate, initialTransactionId, currentCreateEpoch) {
+        if (initialShowCreate && currentCreateEpoch != null) {
             openCreateDraft(initialTransactionId)
             onClearShowCreate()
         }
@@ -329,12 +343,16 @@ fun BillSplitScreen(
         )
     }
 
-    createDraftId?.let { draftId ->
+    createDraftId?.takeIf { currentCreateEpoch != null && createDraftEpoch == currentCreateEpoch }?.let { draftId ->
+        val draftEpoch = checkNotNull(createDraftEpoch)
         val submission by viewModel.createSubmission.collectAsStateWithLifecycle()
-        val status = submission?.takeIf { it.requestId == draftId }?.status
+        val status = submission?.takeIf { it.requestId == draftId && it.epoch == draftEpoch }?.status
         val createdFeedback = stringResource(R.string.feedback_bill_split_created)
         LaunchedEffect(draftId, status) {
-            if (status == BillSplitCreateStatus.Saved) {
+            if (status == BillSplitCreateStatus.StaleDraft) {
+                closeCreateDraft()
+                onFeedback(UiFeedback(staleDraftMessage, type = FeedbackType.Warning))
+            } else if (status == BillSplitCreateStatus.Saved) {
                 closeCreateDraft()
                 coroutineScope.launch { onFeedback(UiFeedback(createdFeedback, type = FeedbackType.Success)) }
             }
@@ -361,7 +379,7 @@ fun BillSplitScreen(
                 onAddExpense()
             },
             onConfirm = { parentTransactionId, entries ->
-                viewModel.createBillSplits(draftId, parentTransactionId, entries)
+                viewModel.createBillSplits(draftId, draftEpoch, parentTransactionId, entries)
             },
             onDismiss = ::closeCreateDraft,
         )
@@ -380,4 +398,3 @@ fun BillSplitScreen(
         )
     }
 }
-

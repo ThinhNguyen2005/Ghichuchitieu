@@ -3,6 +3,7 @@ package com.notepay.feature.assets.export
 import android.content.ClipData
 import android.content.Intent
 import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -99,10 +100,12 @@ fun ExportReportBottomSheet(
     val saveDocumentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument(state.mimeType()),
     ) { uri ->
-        if (uri != null) {
+        if (uri == null) {
+            viewModel.cancelSave()
+        } else {
             scope.launch {
-                val ok = viewModel.writeToUri(uri)
-                if (ok) {
+                val ticket = viewModel.writeToUri(uri)
+                if (ticket != null) {
                     sheetState.hide()
                     if (!sheetState.isVisible) onDismiss()
                     onFeedback(
@@ -112,15 +115,13 @@ fun ExportReportBottomSheet(
                             actionLabel = exportShareLabel,
                             duration = FeedbackDuration.Long,
                             onAction = {
-                                runCatching {
-                                    context.startActivity(
-                                        createShareChooserIntent(
-                                            uri = uri,
-                                            mimeType = state.mimeType(),
-                                            shareTitle = shareTitle,
-                                        ),
-                                    )
-                                }
+                                viewModel.launchShare(
+                                    ticket = ticket,
+                                    launch = { savedUri, mimeType ->
+                                        context.startActivity(createShareChooserIntent(savedUri, mimeType, shareTitle))
+                                    },
+                                    onFailure = { Toast.makeText(context, failedMessage, Toast.LENGTH_SHORT).show() },
+                                )
                             },
                         ),
                     )
@@ -301,21 +302,21 @@ fun ExportReportBottomSheet(
                 OutlinedButton(
                     onClick = {
                         scope.launch {
-                            val shareUri = viewModel.createShareUri()
-                            if (shareUri != null) {
-                                context.startActivity(
-                                    createShareChooserIntent(
-                                        uri = shareUri,
-                                        mimeType = state.mimeType(),
-                                        shareTitle = shareTitle,
-                                    ),
+                            val ticket = viewModel.createShareUri()
+                            if (ticket != null) {
+                                viewModel.launchShare(
+                                    ticket = ticket,
+                                    launch = { shareUri, mimeType ->
+                                        context.startActivity(createShareChooserIntent(shareUri, mimeType, shareTitle))
+                                    },
+                                    onFailure = { Toast.makeText(context, failedMessage, Toast.LENGTH_SHORT).show() },
                                 )
                             } else {
                                 onFeedback(UiFeedback(failedMessage, type = FeedbackType.Error))
                             }
                         }
                     },
-                    enabled = !state.isExporting,
+                    enabled = state.isReady && !state.isExporting,
                     shape = AppTheme.shapes.capsule,
                     border = BorderStroke(1.dp, AppTheme.colors.borderStrong),
                     modifier = Modifier
@@ -336,8 +337,17 @@ fun ExportReportBottomSheet(
                 }
 
                 Button(
-                    onClick = { saveDocumentLauncher.launch(state.suggestedFileName()) },
-                    enabled = !state.isExporting,
+                    onClick = {
+                        viewModel.beginSave()?.let { fileName ->
+                            try {
+                                saveDocumentLauncher.launch(fileName)
+                            } catch (_: Exception) {
+                                viewModel.cancelSave()
+                                Toast.makeText(context, failedMessage, Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    },
+                    enabled = state.isReady && !state.isExporting,
                     shape = AppTheme.shapes.capsule,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = AppTheme.colors.ink,

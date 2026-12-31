@@ -70,4 +70,5 @@ data class BackupPreferences(
     val advisorFeedbacks: Map<String, Int> = emptyMap(),
 )
 
-const val BACKUP_VERSION = 3
+const val BACKUP_VERSION = 4
+internal const val BACKUP_LOCAL_SCOPE_POLICY = "DEVICE_LOCAL_ONLY"

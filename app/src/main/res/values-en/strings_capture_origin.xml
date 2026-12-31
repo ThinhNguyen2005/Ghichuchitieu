@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="autocapture_stale_origin">This notification belongs to a previous or unverified ledger. Check the current transaction history before retrying.</string>
+</resources>

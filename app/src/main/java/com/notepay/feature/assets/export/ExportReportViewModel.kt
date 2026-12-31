@@ -7,6 +7,8 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.notepay.R
+import com.notepay.data.local.LedgerAuthority
+import com.notepay.data.local.ScopedReportLedger
 import com.notepay.di.IoDispatcher
 import com.notepay.domain.export.ExportDatePreset
 import com.notepay.domain.export.ExportFormat
@@ -18,8 +20,6 @@ import com.notepay.domain.export.FinancialReportFilter
 import com.notepay.domain.export.PureKotlinXlsxExporter
 import com.notepay.domain.model.Transaction
 import com.notepay.domain.model.Wallet
-import com.notepay.domain.repository.TransactionRepository
-import com.notepay.domain.repository.WalletRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
@@ -30,6 +30,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.datetime.DatePeriod
 import kotlinx.datetime.LocalDate
@@ -39,7 +40,6 @@ import kotlinx.datetime.number
 import kotlinx.datetime.plus
 import kotlinx.datetime.toLocalDateTime
 import java.io.File
-import java.io.IOException
 import java.util.Locale
 import javax.inject.Inject
 import kotlin.time.Clock
@@ -55,6 +55,7 @@ data class ExportReportUiState(
     val format: ExportFormat = ExportFormat.XLSX,
     val matchingCount: Int = 0,
     val isExporting: Boolean = false,
+    val isReady: Boolean = false,
 ) {
     fun suggestedFileName(): String {
         val ext = if (format == ExportFormat.XLSX) "xlsx" else "csv"
@@ -85,10 +86,16 @@ private data class ExportFilterSelection(
     val isExporting: Boolean,
 )
 
+/** Explicit result of one authorized export, never a reusable ambient cache URI. */
+data class ReportShare internal constructor(
+    val uri: Uri,
+    val mimeType: String,
+    internal val permit: LedgerAuthority.Permit,
+)
+
 @HiltViewModel
 class ExportReportViewModel @Inject constructor(
-    transactionRepository: TransactionRepository,
-    walletRepository: WalletRepository,
+    private val ledger: ScopedReportLedger,
     @param:IoDispatcher private val ioDispatcher: CoroutineDispatcher,
     @param:ApplicationContext private val context: Context,
 ) : ViewModel() {
@@ -107,20 +114,20 @@ class ExportReportViewModel @Inject constructor(
         ),
     )
 
-    private var cachedTransactions: List<Transaction> = emptyList()
-    private var cachedWallets: List<Wallet> = emptyList()
+    private val origin = ledger.currentPermit()
+    private val requestLock = Any()
+    private var pendingSave: ExportFilterSelection? = null
 
     private val reportBuilder = FinancialReportBuilder()
     private val xlsxExporter = PureKotlinXlsxExporter()
     private val csvExporter = FinancialCsvExporter()
 
     val state: StateFlow<ExportReportUiState> = combine(
-        transactionRepository.observeAll(),
-        walletRepository.observeAll(),
+        ledger.observe(origin),
         _selection,
-    ) { transactions, wallets, sel ->
-        cachedTransactions = transactions
-        cachedWallets = wallets
+    ) { snapshot, sel ->
+        val transactions = snapshot?.transactions.orEmpty()
+        val wallets = snapshot?.wallets.orEmpty()
         val (effectiveStart, effectiveEnd) = resolveEffectiveRange(transactions, sel)
         val report = buildReport(transactions, wallets, sel, effectiveStart, effectiveEnd)
         ExportReportUiState(
@@ -133,6 +140,7 @@ class ExportReportViewModel @Inject constructor(
             format = sel.format,
             matchingCount = report.rows.size,
             isExporting = sel.isExporting,
+            isReady = snapshot != null && ledger.isCurrent(origin),
         )
     }.stateIn(
         scope = viewModelScope,
@@ -145,7 +153,7 @@ class ExportReportViewModel @Inject constructor(
             _selection.update { it.copy(datePreset = preset) }
             return
         }
-        val (start, end) = presetRange(preset, todayLocal(), cachedTransactions)
+        val (start, end) = presetRange(preset, todayLocal(), emptyList())
         _selection.update { it.copy(datePreset = preset, startDate = start, endDate = end) }
     }
 
@@ -186,47 +194,119 @@ class ExportReportViewModel @Inject constructor(
         _selection.update { it.copy(format = format) }
     }
 
-    suspend fun writeToUri(uri: Uri): Boolean = withContext(ioDispatcher) {
-        _selection.update { it.copy(isExporting = true) }
-        try {
-            val bytes = generateReportBytes()
-            val out = context.contentResolver.openOutputStream(uri) ?: return@withContext false
-            out.use { it.write(bytes) }
-            true
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: IOException) {
-            false
-        } catch (_: SecurityException) {
-            false
-        } finally {
-            _selection.update { it.copy(isExporting = false) }
+    /** Called before launching the SAF picker; result callbacks have no authority of their own. */
+    fun beginSave(): String? = synchronized(requestLock) {
+        val selection = claimRequest() ?: return@synchronized null
+        pendingSave = selection
+        state.value.suggestedFileName()
+    }
+
+    fun cancelSave() {
+        synchronized(requestLock) {
+            if (pendingSave != null) {
+                pendingSave = null
+                finishRequest()
+            }
         }
     }
 
-    suspend fun createShareUri(): Uri? = withContext(ioDispatcher) {
+    private fun claimRequest(): ExportFilterSelection? {
+        val selected = _selection.value
+        if (selected.isExporting) return null
+        if (!state.value.isReady || state.value.format != selected.format || !ledger.isCurrent(origin)) return null
         _selection.update { it.copy(isExporting = true) }
-        try {
-            val currentState = state.value
-            val bytes = generateReportBytes()
-            val dir = File(context.cacheDir, "exported_reports").apply { mkdirs() }
-            pruneExportCache(dir)
-            val file = File(dir, currentState.suggestedFileName())
-            file.writeBytes(bytes)
-            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        return selected
+    }
+
+    private fun finishRequest() {
+        _selection.update { it.copy(isExporting = false) }
+    }
+
+    suspend fun writeToUri(uri: Uri): ReportShare? {
+        val selected = synchronized(requestLock) {
+            pendingSave.also { pendingSave = null }
+        } ?: return null
+        return try {
+            val permit = checkNotNull(origin)
+            withContext(ioDispatcher) {
+                val snapshot = ledger.read(permit)
+                val bytes = generateReportBytes(snapshot, selected)
+                try {
+                    ledger.publish(permit) {
+                        val out = checkNotNull(context.contentResolver.openOutputStream(uri))
+                        out.use { it.write(bytes) }
+                    }
+                    ReportShare(uri, mimeType(selected.format), permit)
+                } finally {
+                    bytes.fill(0)
+                }
+            }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
             null
         } finally {
-            _selection.update { it.copy(isExporting = false) }
+            synchronized(requestLock) { finishRequest() }
         }
     }
 
-    private fun generateReportBytes(): ByteArray {
-        val sel = _selection.value
-        val (effectiveStart, effectiveEnd) = resolveEffectiveRange(cachedTransactions, sel)
-        val report = buildReport(cachedTransactions, cachedWallets, sel, effectiveStart, effectiveEnd)
+    suspend fun createShareUri(): ReportShare? {
+        val selected = synchronized(requestLock) { claimRequest() } ?: return null
+        var file: File? = null
+        var published = false
+        return try {
+            val permit = checkNotNull(origin)
+            withContext(ioDispatcher) {
+                val snapshot = ledger.read(permit)
+                val bytes = generateReportBytes(snapshot, selected)
+                try {
+                    val (_, endDate) = resolveEffectiveRange(snapshot.transactions, selected)
+                    val name = ExportReportUiState(endDate = endDate, format = selected.format).suggestedFileName()
+                    val dir = File(context.cacheDir, "exported_reports").apply { mkdirs() }
+                    val result = ledger.publish(permit) {
+                        pruneExportCache(dir)
+                        // Never overwrite the path of a URI already granted to another receiver/account.
+                        val target = createReportCacheFile(dir, name)
+                        file = target
+                        target.writeBytes(bytes)
+                        ReportShare(FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", target),
+                            mimeType(selected.format), permit)
+                    }
+                    published = true
+                    result
+                } finally {
+                    bytes.fill(0)
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        } finally {
+            if (!published) file?.delete()
+            synchronized(requestLock) { finishRequest() }
+        }
+    }
+
+    /** Revalidate old snackbar/share actions when actually opening the chooser. */
+    fun launchShare(ticket: ReportShare, launch: (Uri, String) -> Unit, onFailure: () -> Unit) {
+        viewModelScope.launch {
+            try {
+                check(ticket.permit === origin)
+                ledger.publish(ticket.permit) { launch(ticket.uri, ticket.mimeType) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                onFailure()
+            }
+        }
+    }
+
+    private fun mimeType(format: ExportFormat): String = ExportReportUiState(format = format).mimeType()
+
+    private fun generateReportBytes(snapshot: ScopedReportLedger.Snapshot, sel: ExportFilterSelection): ByteArray {
+        val (effectiveStart, effectiveEnd) = resolveEffectiveRange(snapshot.transactions, sel)
+        val report = buildReport(snapshot.transactions, snapshot.wallets, sel, effectiveStart, effectiveEnd)
         return when (sel.format) {
             ExportFormat.XLSX -> xlsxExporter.toByteArray(report)
             ExportFormat.CSV -> csvExporter.toUtf8Bytes(
@@ -338,3 +418,6 @@ internal fun pruneExportCache(
         .drop(maxExistingToKeep)
         .forEach { it.delete() }
 }
+
+internal fun createReportCacheFile(dir: File, name: String): File =
+    File.createTempFile(name.substringBeforeLast('.') + "_", "." + name.substringAfterLast('.'), dir)

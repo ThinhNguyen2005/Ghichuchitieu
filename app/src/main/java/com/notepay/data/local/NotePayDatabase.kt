@@ -2,6 +2,12 @@ package com.notepay.data.local
 
 import androidx.room.Database
 import androidx.room.RoomDatabase
+import androidx.sqlite.db.SupportSQLiteDatabase
+import com.notepay.data.local.dao.ScopedLedgerDao
+import com.notepay.data.local.dao.LedgerControlDao
+import com.notepay.data.local.dao.SharedSyncCursorDao
+import com.notepay.data.local.entity.LedgerControlEntity
+import com.notepay.data.local.entity.SharedSyncCursorEntity
 import com.notepay.data.local.dao.TransactionDao
 import com.notepay.data.local.dao.WalletDao
 import com.notepay.data.local.dao.BillSplitDao
@@ -27,8 +33,10 @@ import com.notepay.data.local.entity.SyncOutboxEntity
         DebtEntity::class,
         DebtPaymentEntity::class,
         SyncOutboxEntity::class,
+        LedgerControlEntity::class,
+        SharedSyncCursorEntity::class,
     ],
-    version = 14,
+    version = 15,
     exportSchema = true,
 )
 abstract class NotePayDatabase : RoomDatabase() {
@@ -38,9 +46,23 @@ abstract class NotePayDatabase : RoomDatabase() {
     abstract fun subscriptionDao(): SubscriptionDao
     abstract fun debtDao(): DebtDao
     abstract fun syncOutboxDao(): SyncOutboxDao
+    abstract fun scopedLedgerDao(): ScopedLedgerDao
+    abstract fun ledgerControlDao(): LedgerControlDao
+    abstract fun sharedSyncCursorDao(): SharedSyncCursorDao
 
     companion object {
         const val DB_NAME = "notepay.db"
+
+        // Register this callback with the real v15 builder only in the complete integration.
+        val LEDGER_CONTROL_CREATE_CALLBACK = object : RoomDatabase.Callback() {
+            override fun onCreate(db: SupportSQLiteDatabase) {
+                MigrationLedgerScopeV15.seedLedgerControl(db)
+            }
+        }
+
+        val MIGRATION_14_15 = object : androidx.room.migration.Migration(14, 15) {
+            override fun migrate(db: SupportSQLiteDatabase) = MigrationLedgerScopeV15.run(db)
+        }
 
         val MIGRATION_1_2 = object : androidx.room.migration.Migration(1, 2) {
             override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {

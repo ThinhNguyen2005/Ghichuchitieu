@@ -2,6 +2,8 @@ package com.notepay.feature.debt.detail
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -42,6 +44,8 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.notepay.R
+import com.notepay.feature.debt.DebtRecoveryHeader
+import com.notepay.feature.debt.DebtRecoveryRow
 import com.notepay.core.designsystem.component.bar.GradientTopAppBar
 import com.notepay.core.designsystem.component.dialog.ConfirmDeleteDialog
 import com.notepay.core.designsystem.feedback.FeedbackType
@@ -68,14 +72,20 @@ fun DebtDetailScreen(
     paneMode: Boolean = false,
     viewModel: DebtDetailViewModel = hiltViewModel(),
 ) {
-    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val collectedState by viewModel.uiState.collectAsStateWithLifecycle()
+    val admitted by viewModel.routeAdmitted.collectAsStateWithLifecycle(initialValue = viewModel.isRouteCurrent())
+    val routeCurrent = admitted && viewModel.isRouteCurrent()
+    val uiState = if (routeCurrent) collectedState else DebtDetailUiState(isLoading = true)
     val coroutineScope = rememberCoroutineScope()
     val debtDeletedMsg = stringResource(R.string.debt_delete_success)
 
-    var showPaymentDialog by remember { mutableStateOf(false) }
-    var showQrSheet by remember { mutableStateOf(false) }
-    var showDeleteDebtDialog by remember { mutableStateOf(false) }
-    var paymentToDelete by remember { mutableStateOf<DebtPayment?>(null) }
+    // Replacing the displayed debt or closing the route immediately discards
+    // the old modal state, not one frame later in a launched side effect.
+    val activeDebtId = uiState.debtWithHistory?.debt?.id
+    var showPaymentDialog by remember(routeCurrent, activeDebtId) { mutableStateOf(false) }
+    var showQrSheet by remember(routeCurrent, activeDebtId) { mutableStateOf(false) }
+    var showDeleteDebtDialog by remember(routeCurrent, activeDebtId) { mutableStateOf(false) }
+    var paymentToDelete by remember(routeCurrent, activeDebtId) { mutableStateOf<DebtPayment?>(null) }
 
     val qrSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
@@ -91,6 +101,7 @@ fun DebtDetailScreen(
 
     LaunchedEffect(viewModel.events) {
         viewModel.events.collect { event ->
+            if (!viewModel.isRouteCurrent()) return@collect
             when (event) {
                 is DebtDetailUiEvent.DebtDeleted -> {
                     val feedback = UiFeedback(debtDeletedMsg, type = FeedbackType.Success)
@@ -160,7 +171,16 @@ fun DebtDetailScreen(
             }
         } else {
             val item = uiState.debtWithHistory
-            if (item == null) {
+            val recoveryRecord = uiState.recoveryRecord
+            if (item == null && recoveryRecord != null) {
+                Column(
+                    modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    DebtRecoveryHeader()
+                    DebtRecoveryRow(recoveryRecord)
+                }
+            } else if (item == null) {
                 Box(
                     modifier = Modifier.fillMaxSize(),
                     contentAlignment = Alignment.Center,
@@ -271,7 +291,7 @@ fun DebtDetailScreen(
             isSubmitting = uiState.isSubmitting,
             onDismiss = { showPaymentDialog = false },
             onConfirm = { amount, walletId, note, syncWithWallet ->
-                if (!uiState.isSubmitting) {
+                if (viewModel.isRouteCurrent() && !uiState.isSubmitting) {
                     viewModel.recordPayment(
                         debtWithHistory.debt,
                         amount,
@@ -297,23 +317,23 @@ fun DebtDetailScreen(
     }
 
     // Delete Debt Confirmation Dialog
-    if (showDeleteDebtDialog) {
+    if (showDeleteDebtDialog && debtWithHistory != null) {
         ConfirmDeleteDialog(
             title = stringResource(R.string.debt_confirm_delete_title),
             itemName = debtWithHistory?.debt?.personName.orEmpty(),
             message = stringResource(R.string.debt_confirm_delete_desc),
-            onConfirm = { if (!uiState.isSubmitting) viewModel.deleteDebt() },
+            onConfirm = { if (viewModel.isRouteCurrent() && !uiState.isSubmitting) viewModel.deleteDebt() },
             onDismiss = { showDeleteDebtDialog = false },
         )
     }
 
     // Delete Payment Confirmation Dialog
-    paymentToDelete?.let { payment ->
+    paymentToDelete?.takeIf { debtWithHistory != null }?.let { payment ->
         ConfirmDeleteDialog(
             title = stringResource(R.string.debt_delete_payment_title),
             itemName = "",
             message = stringResource(R.string.debt_delete_payment_desc),
-            onConfirm = { if (!uiState.isSubmitting) viewModel.deletePayment(payment.id) },
+            onConfirm = { if (viewModel.isRouteCurrent() && !uiState.isSubmitting) viewModel.deletePayment(payment.id) },
             onDismiss = { paymentToDelete = null },
         )
     }

@@ -28,6 +28,7 @@ class BillSplitCreateViewModelTest {
         every { observeUnpaid() } returns flowOf(emptyList())
     }
     private val draftId = "draft"
+    private val epoch = "fixture-epoch"
     private val transactionId = 42L
     private val amounts = listOf("An" to 1_000_000L)
 
@@ -40,41 +41,54 @@ class BillSplitCreateViewModelTest {
     @Test
     fun submissionFailureAllowsExactRetryButDoubleTapDoesNotWriteAgain() = runTest(dispatcher) {
         val completion = CompletableDeferred<Boolean>()
-        coEvery { repository.createOnce(draftId, transactionId, amounts) } coAnswers { completion.await() }
+        coEvery { repository.createOnce(draftId, epoch, transactionId, amounts) } coAnswers { completion.await() }
         val viewModel = viewModel()
 
-        viewModel.createBillSplits(draftId, transactionId, amounts)
-        viewModel.createBillSplits(draftId, transactionId, amounts)
+        viewModel.createBillSplits(draftId, epoch, transactionId, amounts)
+        viewModel.createBillSplits(draftId, epoch, transactionId, amounts)
         runCurrent()
         assertThat(viewModel.createSubmission.value?.status).isEqualTo(BillSplitCreateStatus.Saving)
-        coVerify(exactly = 1) { repository.createOnce(draftId, transactionId, amounts) }
+        coVerify(exactly = 1) { repository.createOnce(draftId, epoch, transactionId, amounts) }
 
         completion.completeExceptionally(IllegalStateException("synthetic write failure"))
         advanceUntilIdle()
         assertThat(viewModel.createSubmission.value).isEqualTo(
-            BillSplitCreateSubmission(draftId, BillSplitCreateStatus.Failed),
+            BillSplitCreateSubmission(draftId, epoch, BillSplitCreateStatus.Failed),
         )
 
-        coEvery { repository.createOnce(draftId, transactionId, amounts) } returns true
-        viewModel.createBillSplits(draftId, transactionId, amounts)
+        coEvery { repository.createOnce(draftId, epoch, transactionId, amounts) } returns true
+        viewModel.createBillSplits(draftId, epoch, transactionId, amounts)
         advanceUntilIdle()
-        viewModel.createBillSplits(draftId, transactionId, amounts)
+        viewModel.createBillSplits(draftId, epoch, transactionId, amounts)
         advanceUntilIdle()
 
         assertThat(viewModel.createSubmission.value?.status).isEqualTo(BillSplitCreateStatus.Saved)
-        coVerify(exactly = 2) { repository.createOnce(draftId, transactionId, amounts) }
+        coVerify(exactly = 2) { repository.createOnce(draftId, epoch, transactionId, amounts) }
     }
 
     @Test
     fun conflictingReplayIsNotReportedAsNewSave() = runTest(dispatcher) {
-        coEvery { repository.createOnce(draftId, transactionId, amounts) } returns false
+        coEvery { repository.createOnce(draftId, epoch, transactionId, amounts) } returns false
         val viewModel = viewModel()
-        viewModel.createBillSplits(draftId, transactionId, amounts)
+        viewModel.createBillSplits(draftId, epoch, transactionId, amounts)
         advanceUntilIdle()
 
         assertThat(viewModel.createSubmission.value).isEqualTo(
-            BillSplitCreateSubmission(draftId, BillSplitCreateStatus.ChangedAfterSave),
+            BillSplitCreateSubmission(draftId, epoch, BillSplitCreateStatus.ChangedAfterSave),
         )
+    }
+
+    @Test
+    fun staleEpochIsNotReportedAsSuccessOrAutomaticallyRebound() = runTest(dispatcher) {
+        coEvery { repository.createOnce(draftId, epoch, transactionId, amounts) } throws
+            com.notepay.domain.model.StaleLedgerDraftException()
+        val model = viewModel()
+        model.createBillSplits(draftId, epoch, transactionId, amounts)
+        advanceUntilIdle()
+        assertThat(model.createSubmission.value).isEqualTo(
+            BillSplitCreateSubmission(draftId, epoch, BillSplitCreateStatus.StaleDraft),
+        )
+        coVerify(exactly = 1) { repository.createOnce(draftId, epoch, transactionId, amounts) }
     }
 
     private fun viewModel() = BillSplitViewModel(

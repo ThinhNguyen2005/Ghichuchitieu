@@ -15,7 +15,7 @@ import androidx.work.WorkerParameters
 import com.notepay.MainActivity
 import com.notepay.R
 import com.notepay.data.datastore.AppSettingsDataStore
-import com.notepay.domain.repository.TransactionRepository
+import com.notepay.data.local.LocalWidgetLedger
 import com.notepay.domain.util.StreakTrackerHelper
 import com.notepay.core.platform.notification.NotificationHelper
 import com.notepay.core.platform.widget.WidgetConstants
@@ -40,7 +40,7 @@ class DailyReminderWorker @AssistedInject constructor(
     @Assisted private val context: Context,
     @Assisted workerParams: WorkerParameters,
     private val appSettingsDataStore: AppSettingsDataStore,
-    private val transactionRepository: TransactionRepository,
+    private val localLedger: LocalWidgetLedger,
     private val databaseReadiness: DatabaseReadiness,
 ) : CoroutineWorker(context, workerParams) {
 
@@ -59,18 +59,19 @@ class DailyReminderWorker @AssistedInject constructor(
             today.month.number, today.day, 23, 59, 59, 999000000
         ).toInstant(zone).toEpochMilliseconds()
 
-        val todayTransactions = transactionRepository.observeByRange(todayStartMillis, todayEndMillis).firstOrNull() ?: emptyList()
-        val hasTransactionToday = todayTransactions.isNotEmpty()
+        val permit=localLedger.currentPermit() ?: return Result.success()
+        val snapshot=localLedger.read(permit,todayStartMillis,todayEndMillis)
+        val hasTransactionToday=snapshot.transactions.isNotEmpty()
 
         // Nếu hôm nay chưa ghi chép, gửi thông báo nhắc nhở xoay vòng thông minh
         if (!hasTransactionToday) {
-            val allCreatedDates = transactionRepository.observeAllCreatedDates().firstOrNull() ?: emptyList()
+            val allCreatedDates = snapshot.dates
             val streak = StreakTrackerHelper.calculateStreak(
                 transactionInstants = allCreatedDates,
                 today = today,
             )
 
-            sendReminderNotification(streak, today.day)
+            if (localLedger.currentPermit()===permit) sendReminderNotification(streak, today.day)
         }
 
         return Result.success()

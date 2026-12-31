@@ -4,11 +4,7 @@ import android.content.Context
 import androidx.room.Room
 import com.notepay.data.local.NotePayDatabase
 import com.notepay.data.local.SeedCallback
-import com.notepay.data.local.dao.TransactionDao
-import com.notepay.data.local.dao.WalletDao
-import com.notepay.data.local.dao.BillSplitDao
 import com.notepay.data.local.dao.SubscriptionDao
-import com.notepay.data.local.dao.SyncOutboxDao
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -31,6 +27,7 @@ object DatabaseModule {
         NotePayDatabase.DB_NAME,
     )
         .addCallback(seedCallback)
+        .addCallback(NotePayDatabase.LEDGER_CONTROL_CREATE_CALLBACK)
         .addMigrations(
             NotePayDatabase.MIGRATION_1_2,
             NotePayDatabase.MIGRATION_2_3,
@@ -45,24 +42,11 @@ object DatabaseModule {
             NotePayDatabase.MIGRATION_11_12,
             NotePayDatabase.MIGRATION_12_13,
             NotePayDatabase.MIGRATION_13_14,
+            NotePayDatabase.MIGRATION_14_15,
         )
         .build()
 
     @Provides
-    fun provideTransactionDao(db: NotePayDatabase): TransactionDao = db.transactionDao()
-
-    @Provides
-    fun provideWalletDao(db: NotePayDatabase): WalletDao = db.walletDao()
-
-    @Provides
-    fun provideBillSplitDao(db: NotePayDatabase): BillSplitDao = db.billSplitDao()
-
-    @Provides
     fun provideSubscriptionDao(db: NotePayDatabase): SubscriptionDao = db.subscriptionDao()
 
-    @Provides
-    fun provideDebtDao(db: NotePayDatabase): com.notepay.data.local.dao.DebtDao = db.debtDao()
-
-    @Provides
-    fun provideSyncOutboxDao(db: NotePayDatabase): SyncOutboxDao = db.syncOutboxDao()
 }

@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.notepay.data.local.LedgerAuthority
+import com.notepay.data.local.LedgerUiOrigin
 import com.notepay.core.designsystem.formatter.MoneyFormatter
 import com.notepay.core.platform.LocaleHelper
 import com.notepay.data.datastore.AppSettingsDataStore
@@ -36,6 +38,7 @@ class OnboardingViewModel @Inject constructor(
     private val currencyRateRepository: CurrencyRateRepository,
     @param:ApplicationContext private val context: Context,
     private val savedStateHandle: SavedStateHandle,
+    authority: LedgerAuthority? = null,
 ) : ViewModel() {
 
     internal constructor(
@@ -51,6 +54,7 @@ class OnboardingViewModel @Inject constructor(
         savedStateHandle = SavedStateHandle(),
     )
 
+    private val ledgerOrigin = LedgerUiOrigin(authority, savedStateHandle)
     private val _uiState = MutableStateFlow(restoreDraftState())
     val uiState: StateFlow<OnboardingUiState> = _uiState.asStateFlow()
 
@@ -194,7 +198,7 @@ class OnboardingViewModel @Inject constructor(
         viewModelScope.launch {
             try {
                 val normalized = LocaleHelper.normalizeLanguageCode(code)
-                appSettingsDataStore.setAppLanguage(normalized)
+                ledgerOrigin.localSettings { appSettingsDataStore.setAppLanguage(normalized) }
                 LocaleHelper.applyLocaleAsync(context, normalized)
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -215,7 +219,7 @@ class OnboardingViewModel @Inject constructor(
         _uiState.update { it.copy(isSaving = true, saveError = false) }
         viewModelScope.launch {
             try {
-                appSettingsDataStore.setHasSeenWelcome(true)
+                ledgerOrigin.localSettings { appSettingsDataStore.setHasSeenWelcome(true) }
                 clearDraft()
                 _uiState.update { it.copy(isSaving = false, isCompleted = true) }
             } catch (cancelled: CancellationException) {
@@ -235,19 +239,19 @@ class OnboardingViewModel @Inject constructor(
         viewModelScope.launch {
             try {
                 val seeded = withTimeoutOrNull(1_000) {
-                    walletRepository.observeActive().first { it != null }
+                    walletRepository.observeAll().first { wallets -> wallets.any { !it.isShared && !it.isArchived } }
+                        .firstOrNull { !it.isShared && !it.isArchived && it.isActive }
                 }
 
-                val existing = seeded ?: walletRepository.observeActive().first()
+                val existing = seeded ?: walletRepository.observeAll().first().firstOrNull { !it.isShared && !it.isArchived }
                 val target = (existing ?: Wallet.default()).copy(
                     name = snapshot.walletName.trim(),
                     iconKey = snapshot.walletIconKey,
                     isActive = true,
                 )
-                val walletId = walletRepository.upsert(target)
-                walletRepository.setActive(if (target.id != 0L) target.id else walletId)
+                ledgerOrigin.run { walletRepository.upsertAndSetActive(target) }
 
-                appSettingsDataStore.setCurrencyCode(snapshot.currencyCode)
+                ledgerOrigin.localSettings { appSettingsDataStore.setCurrencyCode(snapshot.currencyCode) }
                 val ratesSnapshot = withContext(Dispatchers.IO) {
                     currencyRateRepository.readCachedSnapshot()
                         ?: currencyRateRepository.offlineFallbackSnapshot()
@@ -257,19 +261,21 @@ class OnboardingViewModel @Inject constructor(
                     ratePerVnd = CurrencyConverter.ratePerVnd(snapshot.currencyCode, ratesSnapshot.rates),
                 )
 
-                appSettingsDataStore.setDailyReminderEnabled(snapshot.reminderEnabled)
-                appSettingsDataStore.setReminderTime(snapshot.reminderHour, snapshot.reminderMinute)
-                if (snapshot.reminderEnabled) {
-                    ReminderScheduler.scheduleDailyReminder(
-                        context,
-                        targetHour = snapshot.reminderHour,
-                        targetMinute = snapshot.reminderMinute,
-                    )
-                } else {
-                    ReminderScheduler.cancelDailyReminder(context)
-                }
+                ledgerOrigin.localSettings {
+                    appSettingsDataStore.setDailyReminderEnabled(snapshot.reminderEnabled)
+                    appSettingsDataStore.setReminderTime(snapshot.reminderHour, snapshot.reminderMinute)
+                    if (snapshot.reminderEnabled) {
+                        ReminderScheduler.scheduleDailyReminder(
+                            context,
+                            targetHour = snapshot.reminderHour,
+                            targetMinute = snapshot.reminderMinute,
+                        )
+                    } else {
+                        ReminderScheduler.cancelDailyReminder(context)
+                    }
 
-                appSettingsDataStore.setHasSeenWelcome(true)
+                    appSettingsDataStore.setHasSeenWelcome(true)
+                }
                 clearDraft()
                 _uiState.update { it.copy(isSaving = false, isCompleted = true) }
             } catch (cancelled: CancellationException) {

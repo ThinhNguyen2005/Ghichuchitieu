@@ -100,16 +100,20 @@ object NotificationHelper {
             .setPublicVersion(publicNotification)
     }
 
-    @RequiresPermission(Manifest.permission.POST_NOTIFICATIONS)
+    /** True means the system accepted the notification attempt, not that the user saw it. */
     fun sendBudgetAlert(
         context: Context,
         isOverspent: Boolean,
         spentFormatted: String,
         limitFormatted: String,
         percentage: Int,
-    ) {
-        if (!hasNotificationPermission(context)) return
+    ): Boolean {
+        if (!hasNotificationPermission(context)) return false
         createNotificationChannels(context)
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            ?: return false
+        val channel = manager.getNotificationChannel(CHANNEL_BUDGET_ALERTS) ?: return false
+        if (channel.importance == NotificationManager.IMPORTANCE_NONE) return false
 
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -147,7 +151,17 @@ object NotificationHelper {
                 .setPriority(NotificationCompat.PRIORITY_HIGH),
         ).build()
 
-        NotificationManagerCompat.from(context).notify(NOTIFICATION_ID_BUDGET, notification)
+        return try {
+            // Permission can be revoked between the initial check and Binder delivery.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ActivityCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+                PackageManager.PERMISSION_GRANTED
+            ) return false
+            NotificationManagerCompat.from(context).notify(NOTIFICATION_ID_BUDGET, notification)
+            true
+        } catch (_: SecurityException) {
+            false
+        }
     }
 
     @RequiresPermission(Manifest.permission.POST_NOTIFICATIONS)

@@ -112,6 +112,9 @@ internal fun TransferBottomSheet(
         else -> stringResource(R.string.feedback_transfer_same_wallet)
     }
     val statusErrorMessage = when {
+        invalid?.permissionError == TransferError.SharedTransferUnsupported ||
+            form.submitError == TransferError.SharedTransferUnsupported ->
+            stringResource(R.string.feedback_transfer_shared_unavailable)
         invalid?.permissionError != null || form.submitError == TransferError.PermissionDenied ->
             stringResource(R.string.feedback_transfer_permission_denied)
         invalid?.rateError != null || form.submitError == TransferError.MissingExchangeRate ->

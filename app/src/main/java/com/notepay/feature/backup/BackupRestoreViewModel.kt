@@ -5,8 +5,14 @@ import androidx.core.content.edit
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.notepay.data.local.LedgerAuthority
+import com.notepay.data.local.LedgerUiOrigin
 import com.notepay.data.backup.DataExporter
-import com.notepay.data.backup.DataImporter
+import com.notepay.data.backup.RestoreCoordinator
+import com.notepay.data.backup.LegacyCredentialRequest
+import com.notepay.data.backup.LegacyVaultAction
+import com.notepay.data.backup.RestoreBlockedException
+import com.notepay.data.backup.RestoreBlockReason
 import com.notepay.R
 import com.notepay.core.designsystem.feedback.FeedbackDuration
 import com.notepay.core.designsystem.feedback.FeedbackType
@@ -29,9 +35,33 @@ import javax.inject.Inject
 @HiltViewModel
 class BackupRestoreViewModel @Inject constructor(
     private val dataExporter: DataExporter,
-    private val dataImporter: DataImporter,
+    private val restoreCoordinator: RestoreCoordinator,
     @param:ApplicationContext private val context: Context,
+    private val authority: LedgerAuthority,
 ) : ViewModel() {
+
+    private val ledgerOrigin = LedgerUiOrigin(authority)
+    private var exportPickerOrigin: LedgerAuthority.Permit? = null
+    private var importPickerOrigin: LedgerAuthority.Permit? = null
+
+    // Capture at user launch, never when the external picker callback returns.
+    fun beginExportPicker(): Boolean {
+        exportPickerOrigin = ledgerOrigin.snapshot()
+        return (exportPickerOrigin != null).also { if (!it) reportStalePicker() }
+    }
+
+    fun beginImportPicker(): Boolean {
+        importPickerOrigin = ledgerOrigin.snapshot()
+        return (importPickerOrigin != null).also { if (!it) reportStalePicker() }
+    }
+
+    fun cancelExportPicker() { exportPickerOrigin = null }
+    fun cancelImportPicker() { importPickerOrigin = null }
+    fun canShareExport(): Boolean = ledgerOrigin.isCurrent()
+
+    private fun reportStalePicker() {
+        _feedback.tryEmit(UiFeedback(context.getString(R.string.backup_export_failed_safe), type = FeedbackType.Error))
+    }
 
     private val prefs by lazy {
         context.getSharedPreferences("notepay_backup", Context.MODE_PRIVATE)
@@ -51,15 +81,24 @@ class BackupRestoreViewModel @Inject constructor(
     }
 
     fun exportToFile(uri: Uri) {
-        if (_state.value.isExporting) return
+        val origin = exportPickerOrigin.also { exportPickerOrigin = null }
+        if (origin == null || authority.permit.value !== origin) {
+            reportStalePicker()
+            return
+        }
+        if (_state.value.isExporting || restoreCoordinator.state.value != com.notepay.data.backup.RestoreUiStatus.Ready) return
         _state.update { it.copy(isExporting = true) }
 
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val json = dataExporter.exportToJson()
-                context.contentResolver.openOutputStream(uri)?.use { stream ->
-                    stream.bufferedWriter().use { it.write(json) }
-                } ?: throw java.io.IOException(context.getString(R.string.backup_file_write_error))
+                val json = authority.withOrigin(origin) { dataExporter.exportToJson() }
+                authority.withOrigin(origin) {
+                    authority.withPortableReadExclusive {
+                        context.contentResolver.openOutputStream(uri)?.use { stream ->
+                            stream.bufferedWriter().use { it.write(json) }
+                        } ?: throw java.io.IOException(context.getString(R.string.backup_file_write_error))
+                    }
+                }
 
                 saveLastBackupDate()
                 _state.update {
@@ -83,7 +122,8 @@ class BackupRestoreViewModel @Inject constructor(
                 _state.update { it.copy(isExporting = false) }
                 _feedback.emit(
                     UiFeedback(
-                        context.getString(R.string.backup_export_error_format, e.message.orEmpty()),
+                        context.getString(if ((e as? RestoreBlockedException)?.reason == RestoreBlockReason.UNSAFE_LOCAL_SCOPE)
+                            R.string.backup_restore_scope_blocked else R.string.backup_export_failed_safe),
                         type = FeedbackType.Error,
                     ),
                 )
@@ -92,33 +132,20 @@ class BackupRestoreViewModel @Inject constructor(
     }
 
     fun importFromFile(uri: Uri) {
-        if (_state.value.isImporting) return
-        _state.update { it.copy(isImporting = true) }
-
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                val json = dataImporter.readFromFile(uri)
-                dataImporter.importFromJson(json)
-                _state.update { it.copy(isImporting = false) }
-                _feedback.emit(
-                    UiFeedback(
-                        context.getString(R.string.backup_restore_success),
-                        type = FeedbackType.Success,
-                    ),
-                )
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                _state.update { it.copy(isImporting = false) }
-                _feedback.emit(
-                    UiFeedback(
-                        context.getString(R.string.backup_import_error_format, e.message.orEmpty()),
-                        type = FeedbackType.Error,
-                    ),
-                )
-            }
+        if (_state.value.isExporting) return
+        val origin = importPickerOrigin.also { importPickerOrigin = null }
+        if (origin == null || authority.permit.value !== origin) {
+            reportStalePicker()
+            return
         }
+        restoreCoordinator.startImport(uri, origin)
     }
+
+    fun requestLegacyCredential(action: LegacyVaultAction): LegacyCredentialRequest? =
+        if (_state.value.isExporting) null else restoreCoordinator.requestLegacyCredential(action)
+
+    fun finishLegacyCredential(nonce: String, result: Int) =
+        restoreCoordinator.finishLegacyCredential(nonce, result)
 
     private fun loadLastBackupDate(): String? {
         return prefs.getString("last_backup_date", null)

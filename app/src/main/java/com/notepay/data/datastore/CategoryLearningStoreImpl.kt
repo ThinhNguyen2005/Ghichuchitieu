@@ -112,13 +112,13 @@ class CategoryLearningStoreImpl @Inject constructor(
         )
     }
 
+    @android.annotation.SuppressLint("UseKtx") // Check the actual synchronous commit result.
     fun replaceAll(backup: CategoryLearningBackup) = synchronized(PREFERENCES_LOCK) {
-        preferences.edit(commit = true) {
-            clear()
-            backup.intEntries.forEach { (key, value) -> putInt(key, value) }
-            backup.stringEntries.forEach { (key, value) -> putString(key, value) }
-            backup.stringSetEntries.forEach { (key, value) -> putStringSet(key, value) }
-        }
+        val editor = preferences.edit().clear()
+        backup.intEntries.forEach { (key, value) -> editor.putInt(key, value) }
+        backup.stringEntries.forEach { (key, value) -> editor.putString(key, value) }
+        backup.stringSetEntries.forEach { (key, value) -> editor.putStringSet(key, value) }
+        check(editor.commit()) { "Category learning restore commit failed" }
         vocabularySizes.clear()
         CategoryLearningType.entries.forEach { type ->
             val typeKey = type.storageKey

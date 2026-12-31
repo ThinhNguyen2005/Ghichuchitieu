@@ -24,7 +24,7 @@ data class BillSplitItemState(
     val wallet: Wallet? = null,
 )
 
-internal enum class BillSplitCreateStatus { Saving, Saved, Failed, ChangedAfterSave }
+internal enum class BillSplitCreateStatus { Saving, Saved, Failed, ChangedAfterSave, StaleDraft }
 
 @Immutable
-internal data class BillSplitCreateSubmission(val requestId: String, val status: BillSplitCreateStatus)
+internal data class BillSplitCreateSubmission(val requestId: String, val epoch: String, val status: BillSplitCreateStatus)

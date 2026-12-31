@@ -21,6 +21,7 @@ import androidx.room.PrimaryKey
         Index("is_paid"),
         Index("memo_code"),
         Index("reconciliation_tx_id"),
+        Index("scope_key"),
     ]
 )
 data class BillSplitEntity(
@@ -33,4 +34,5 @@ data class BillSplitEntity(
     @ColumnInfo(name = "paid_at") val paidAt: Long? = null,
     @ColumnInfo(name = "created_at") val createdAt: Long,
     @ColumnInfo(name = "reconciliation_tx_id") val reconciliationTxId: Long? = null,
+    @ColumnInfo(name = "scope_key", defaultValue = "QUARANTINE") val scopeKey: String = "QUARANTINE",
 )

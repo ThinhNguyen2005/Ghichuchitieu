@@ -122,6 +122,24 @@ object LocaleHelper {
         applyRuntimeLocale(context, target)
     }
 
+    /** Restore uses a checked synchronous mirror write before asking the OS to apply it. */
+    @android.annotation.SuppressLint("UseKtx")
+    internal suspend fun applyLocaleForRestore(context: Context, targetLanguage: String) {
+        val target = normalizeLanguageCode(targetLanguage)
+        withContext(Dispatchers.IO) {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            check(prefs.edit().putString(KEY_APP_LANGUAGE, target).commit()) {
+                "Locale mirror restore commit failed"
+            }
+        }
+        withContext(Dispatchers.Main.immediate) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                checkNotNull(context.getSystemService(LocaleManager::class.java))
+            }
+            applyRuntimeLocale(context, target)
+        }
+    }
+
     private fun persistLanguage(context: Context, target: String) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit { putString(KEY_APP_LANGUAGE, target) }

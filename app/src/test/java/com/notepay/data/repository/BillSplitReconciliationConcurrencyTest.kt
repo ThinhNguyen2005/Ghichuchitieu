@@ -9,6 +9,7 @@ import com.notepay.R
 import com.notepay.core.designsystem.feedback.FeedbackType
 import com.notepay.core.designsystem.feedback.UiFeedback
 import com.notepay.data.local.NotePayDatabase
+import com.notepay.data.local.LedgerAuthority
 import com.notepay.data.local.entity.BillSplitEntity
 import com.notepay.data.local.entity.TransactionEntity
 import com.notepay.data.local.entity.WalletEntity
@@ -35,6 +36,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
@@ -58,6 +60,7 @@ class BillSplitReconciliationConcurrencyTest {
     val mainDispatcherRule = MainDispatcherRule()
 
     private lateinit var database: NotePayDatabase
+    private lateinit var authority: LedgerAuthority
     private lateinit var repository: BillSplitRepositoryImpl
     private lateinit var settle: SettleBillSplitsUseCase
 
@@ -65,8 +68,11 @@ class BillSplitReconciliationConcurrencyTest {
     fun setUp() {
         database = Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(), NotePayDatabase::class.java)
             .allowMainThreadQueries()
+            .addCallback(NotePayDatabase.LEDGER_CONTROL_CREATE_CALLBACK)
             .build()
-        repository = BillSplitRepositoryImpl(database.billSplitDao(), BillSplitMapper(), database, Dispatchers.IO)
+        authority = LedgerAuthority(database, Dispatchers.IO)
+        runBlocking { authority.open(authority.beginBoundary()) }
+        repository = BillSplitRepositoryImpl(com.notepay.data.local.ScopedBillSplitAccess(database,authority), BillSplitMapper(), database, Dispatchers.IO, authority)
         settle = SettleBillSplitsUseCase(repository)
     }
 
@@ -196,6 +202,7 @@ class BillSplitReconciliationConcurrencyTest {
             addTransaction = addTransaction,
             settleBillSplitsUseCase = settle,
             vietQrBankRepository = banks,
+            ledgerAuthority = authority,
         )
 
         val settlements = Channel<UiFeedback>(Channel.UNLIMITED)
@@ -234,10 +241,11 @@ class BillSplitReconciliationConcurrencyTest {
 
     private suspend fun seed(): Fixture {
         database.walletDao().upsert(
-            WalletEntity(1L, "Test wallet", 0L, "wallet", "primary", createdAt = 1_000L),
+            WalletEntity(1L, "Test wallet", 0L, "wallet", "primary", createdAt = 1_000L, scopeKey = "LOCAL"),
         )
         val expenseId = database.transactionDao().upsert(
             TransactionEntity(
+                scopeKey = "LOCAL",
                 amountCents = 200_000_00L,
                 type = TransactionType.EXPENSE.name,
                 category = Category.FOOD.name,
@@ -249,6 +257,7 @@ class BillSplitReconciliationConcurrencyTest {
         )
         val incomeId = database.transactionDao().upsert(
             TransactionEntity(
+                scopeKey = "LOCAL",
                 amountCents = 100_000_00L,
                 type = TransactionType.INCOME.name,
                 category = Category.OTHER.name,
@@ -261,6 +270,7 @@ class BillSplitReconciliationConcurrencyTest {
         database.billSplitDao().upsertAll(
             (1L..4L).map { id ->
                 BillSplitEntity(
+                    scopeKey = "LOCAL",
                     id = id,
                     transactionId = expenseId,
                     debtorName = "An",
@@ -270,6 +280,11 @@ class BillSplitReconciliationConcurrencyTest {
                 )
             },
         )
+        // The scoped reader, not merely raw DAO, must see the exact fixture graph.
+        val scoped = database.scopedLedgerDao()
+        assertThat(scoped.getWallet(null, 1L)?.scopeKey).isEqualTo("LOCAL")
+        assertThat(scoped.getTransaction(null, incomeId)?.walletId).isEqualTo(1L)
+        assertThat(scoped.getTransaction(null, expenseId)?.walletId).isEqualTo(1L)
         return Fixture(expenseId, incomeId, database.transactionDao().getAll().sortedBy { it.id })
     }
 

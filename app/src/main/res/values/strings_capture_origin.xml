@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="autocapture_stale_origin">Không thể xử lý thông báo của phiên dữ liệu trước hoặc chưa xác minh được. Hãy kiểm tra sổ giao dịch hiện tại.</string>
+</resources>

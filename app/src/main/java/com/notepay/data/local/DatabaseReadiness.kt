@@ -22,6 +22,7 @@ import javax.inject.Singleton
 class DatabaseReadiness @Inject constructor(
     private val database: NotePayDatabase,
     @param:IoDispatcher private val ioDispatcher: CoroutineDispatcher,
+    private val ledgerAuthority: LedgerAuthority,
 ) {
     private enum class State { UNKNOWN, READY, BLOCKED }
 
@@ -48,6 +49,11 @@ class DatabaseReadiness @Inject constructor(
     private suspend fun openDatabase(): Boolean {
         val ready = try {
             database.openHelper.writableDatabase
+            // A recovery marker can keep finance unavailable even while storage is open.
+            // Recovery uses the separate exclusive admission path.
+            try { ledgerAuthority.initializeLocalIfClosed() }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { /* durable or auth boundary remains closed */ }
             true
         } catch (cancelled: CancellationException) {
             mutex.withLock { inFlight = null }

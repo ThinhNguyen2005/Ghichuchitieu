@@ -4,8 +4,9 @@ import android.content.Context
 import android.net.Uri
 import androidx.room.withTransaction
 import com.notepay.R
-import com.notepay.core.platform.widget.WidgetUpdateHelper
 import com.notepay.data.local.NotePayDatabase
+import com.notepay.data.local.dao.LedgerControlDao
+import com.notepay.data.local.entity.LedgerControlEntity
 import kotlinx.coroutines.CancellationException
 import com.notepay.data.local.entity.BillSplitEntity
 import com.notepay.data.local.entity.DebtEntity
@@ -14,15 +15,12 @@ import com.notepay.data.local.entity.SubscriptionEntity
 import com.notepay.data.local.entity.TransactionEntity
 import com.notepay.data.local.entity.WalletEntity
 import com.notepay.data.repository.CategoryRepositoryImpl
-import com.notepay.domain.model.AccountNature
+import com.notepay.data.security.BinarySecretCipher
 import com.notepay.domain.model.Category
-import com.notepay.domain.model.DebtType
-import com.notepay.domain.model.TransactionType
-import com.notepay.domain.model.WalletType
 import dagger.hilt.android.qualifiers.ApplicationContext
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.ByteArrayOutputStream
+import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -32,63 +30,145 @@ class DataImporter @Inject constructor(
     private val categoryRepository: CategoryRepositoryImpl,
     private val preferencesStore: BackupPreferencesStore,
     @param:ApplicationContext private val context: Context,
+    private val admission: RestoreAdmission,
+    private val platformReconciler: RestorePlatformReconciler,
+    private val journalCipher: BinarySecretCipher,
 ) {
+    suspend fun readFileBytes(uri: Uri): ByteArray =
+        context.contentResolver.openInputStream(uri)?.use { BackupFileBytes.readBounded(it) }
+            ?: throw java.io.IOException(context.getString(R.string.backup_file_read_error))
+
     suspend fun readFromFile(uri: Uri): String {
-        return context.contentResolver.openInputStream(uri)?.use { stream ->
-            val output = ByteArrayOutputStream()
-            val buffer = ByteArray(16 * 1024)
-            var totalBytes = 0
-            while (true) {
-                val count = stream.read(buffer)
-                if (count < 0) break
-                totalBytes += count
-                require(totalBytes <= MAX_BACKUP_BYTES) { context.getString(R.string.backup_size_limit) }
-                output.write(buffer, 0, count)
-            }
-            output.toString(Charsets.UTF_8.name())
-        } ?: throw java.io.IOException(context.getString(R.string.backup_file_read_error))
+        val bytes = readFileBytes(uri)
+        return try { BackupFileBytes.parseText(bytes) } finally { bytes.fill(0) }
+    }
+
+    /** Returns only durable safe status; never expose journal contents to UI. */
+    suspend fun status(): Pair<String, RestorePhase> {
+        val state = database.ledgerControlDao().read().requireKnownRestoreControl()
+        val phase = state.requireRestorePhase()
+        if (!state.hasConsistentRestoreMarker(phase)) {
+            throw RestoreBlockedException(RestoreBlockReason.STORAGE_UNAVAILABLE)
+        }
+        return state.epoch to phase
     }
 
     /**
-     * Import dữ liệu từ JSON. Các bảng Room được xóa và nhập trong cùng một transaction.
-     * Phải chạy trên IO dispatcher.
+     * Only a v4 local-provenance export may replace an unambiguously local ledger.
+     * v1-3 are preserved as preview-only: their format stripped shared ownership.
+     * The user-selected input is never deleted/edited. Do not auto-localize it.
      */
-    suspend fun importFromJson(jsonString: String) {
+    suspend fun importFromJson(jsonString: String): RestoreOutcome {
+        require(jsonString.toByteArray(Charsets.UTF_8).size <= BackupFileBytes.MAX_BYTES)
         val root = JSONObject(jsonString)
-        val version = root.optInt("version", 0)
-        require(version in 1..BACKUP_VERSION) { context.getString(R.string.backup_version_incompatible, version) }
-
+        val version = BackupFileBytes.requireVersion(root)
+        require(version in 1..BACKUP_VERSION)
         val data = root.getJSONObject("data")
-        validateBackupData(data)
-        val customCategories = parseCustomCategories(data)
+        if (version < BACKUP_VERSION) return BackupFileBytes.legacyPreview(version, data)
+        require(root.optString("scopePolicy") == BACKUP_LOCAL_SCOPE_POLICY)
+        BackupPortableValidator(context).validate(data)
+        val categories = parseCustomCategories(data)
+        val preferences = if (data.has("preferences")) data.getJSONObject("preferences") else null
+        val payload = RestoreSettingsJournal.encode(categories, preferences)
 
-        database.withTransaction {
-            clearExistingTables()
-            insertWallets(data.getJSONArray("wallets"))
-            insertTransactions(data.getJSONArray("transactions"))
-            if (data.has("billSplits")) insertBillSplits(data.getJSONArray("billSplits"))
-            if (data.has("subscriptions")) insertSubscriptions(data.getJSONArray("subscriptions"))
-            if (data.has("debts")) insertDebts(data.getJSONArray("debts"))
-            if (data.has("debtPayments")) insertDebtPayments(data.getJSONArray("debtPayments"))
-        }
-
-        categoryRepository.replaceCustomCategories(customCategories)
-
-        if (data.has("preferences")) {
-            preferencesStore.importPreferences(data.getJSONObject("preferences"))
-        }
-
-        try {
-            WidgetUpdateHelper.notifyWidgetsDataChanged(context)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            // Backup import succeeded; ignore widget refresh issues in unit tests or headless runs.
+        return admission.restoreExclusive {
+            persistPortableLedger(data, payload)
+            finishPendingLocked()
         }
     }
 
+    private suspend fun persistPortableLedger(data: JSONObject, payload: String) = database.withTransaction {
+        val control = database.ledgerControlDao()
+        val state = control.read() ?: throw RestoreBlockedException(RestoreBlockReason.STORAGE_UNAVAILABLE)
+        val reason = when {
+            !state.isIdleRestoreMarker() -> RestoreBlockReason.RESTORE_PENDING
+            state.epoch.isBlank() -> RestoreBlockReason.STORAGE_UNAVAILABLE
+            control.hasUnsafePortableData() -> RestoreBlockReason.UNSAFE_LOCAL_SCOPE
+            else -> null
+        }
+        if (reason != null) throw RestoreBlockedException(reason)
+        // The actor fence is already held; marker and replacement commit together or roll back.
+        val restoreId = UUID.randomUUID().toString()
+        val epoch = UUID.randomUUID().toString()
+        val envelope = RestoreSettingsJournal.seal(payload, epoch, restoreId, journalCipher)
+        clearExistingTables()
+        insertWallets(data.getJSONArray("wallets"))
+        insertTransactions(data.getJSONArray("transactions"))
+        if (data.has("billSplits")) insertBillSplits(data.getJSONArray("billSplits"))
+        if (data.has("subscriptions")) insertSubscriptions(data.getJSONArray("subscriptions"))
+        if (data.has("debts")) insertDebts(data.getJSONArray("debts"))
+        if (data.has("debtPayments")) insertDebtPayments(data.getJSONArray("debtPayments"))
+        check(control.markLedgerCommitted(state.epoch, epoch, restoreId, envelope) == 1)
+    }
+
+    suspend fun pendingJournalUnavailable(): Boolean =
+        database.ledgerControlDao().read()?.failureCode == "JOURNAL_UNAVAILABLE"
+
+    /** Recovery never reads the original backup again or mutates financial rows. */
+    suspend fun resumePending(): RestoreOutcome = admission.restoreExclusive { finishPendingLocked() }
+
+    private suspend fun finishPendingLocked(): RestoreOutcome {
+        val control = database.ledgerControlDao()
+        val state = control.read().requireKnownRestoreControl()
+        if (state.phase == RestorePhase.IDLE.name) {
+            check(state.restoreId == null && state.settingsPayload == null)
+            return RestoreOutcome.NoPending
+        }
+        val phase = state.requireRestorePhase()
+        val restoreId = state.restoreId ?: throw RestoreBlockedException(RestoreBlockReason.STORAGE_UNAVAILABLE)
+        return applyPendingSettings(control, state, phase, restoreId)
+    }
+
+    private suspend fun applyPendingSettings(
+        control: LedgerControlDao, state: LedgerControlEntity, phase: RestorePhase, restoreId: String,
+    ): RestoreOutcome {
+        try {
+            val journal = RestoreSettingsJournal.open(checkNotNull(state.settingsPayload), state.epoch, restoreId, journalCipher)
+            val preferences = journal.optJSONObject("preferences")
+            if (phase == RestorePhase.LEDGER_COMMITTED) {
+                // All are absolute/idempotent writes. If process death occurs
+                // after a write but before phase CAS, repeat this phase only.
+                categoryRepository.replaceCustomCategories(parseCustomCategories(journal))
+                preferences?.let { preferencesStore.applyDurableRestorePreferences(it) }
+                check(control.markSettingsApplied(state.epoch, restoreId) == 1)
+            }
+            platformReconciler.reconcile(preferences)
+            check(control.complete(state.epoch, restoreId) == 1)
+            return RestoreOutcome.Complete
+        } catch (cancelled: CancellationException) {
+            // Durable marker already says the ledger committed; restart can resume.
+            throw cancelled
+        } catch (error: Exception) {
+            return recordPendingFailure(control, state, restoreId, error)
+        }
+    }
+
+    private suspend fun recordPendingFailure(
+        control: LedgerControlDao, state: LedgerControlEntity, restoreId: String, error: Exception,
+    ): RestoreOutcome {
+        // Never include exception messages, backup data or personal identifiers.
+        val observed = control.read()
+        val pending = observed?.takeIf { it.epoch == state.epoch && it.restoreId == restoreId }
+            ?.let { marker -> RestorePhase.entries.firstOrNull { it.name == marker.phase } }
+            ?.takeUnless { it == RestorePhase.IDLE }
+            ?: throw RestoreBlockedException(RestoreBlockReason.STORAGE_UNAVAILABLE)
+        val code = when {
+            error is RestoreJournalUnreadableException -> "JOURNAL_UNAVAILABLE"
+            pending == RestorePhase.LEDGER_COMMITTED -> "SETTINGS_IO"
+            else -> "PLATFORM_RECONCILE"
+        }
+        // Failure annotation is diagnostic; the original durable phase remains authoritative.
+        try {
+            check(control.recordFailure(state.epoch, restoreId, code) == 1)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Do not make an already committed ledger look uncommitted or invite re-import.
+        }
+        return RestoreOutcome.Pending(pending, code == "JOURNAL_UNAVAILABLE")
+    }
+
     private suspend fun clearExistingTables() {
-        database.syncOutboxDao().deleteAll()
         database.debtDao().deleteAllPayments()
         database.debtDao().deleteAllDebts()
         database.billSplitDao().deleteAll()
@@ -128,6 +208,7 @@ class DataImporter @Inject constructor(
                     isShared = false,
                     syncStatus = LOCAL_ONLY_STATUS,
                     sharedRole = null,
+                    scopeKey = "LOCAL",
                 ),
             )
         }
@@ -154,6 +235,7 @@ class DataImporter @Inject constructor(
                     operationId = null,
                     syncStatus = LOCAL_ONLY_STATUS,
                     deletedAtEpochMs = null,
+                    scopeKey = "LOCAL",
                 ),
             )
         }
@@ -178,6 +260,7 @@ class DataImporter @Inject constructor(
                         } else {
                             null
                         },
+                        scopeKey = "LOCAL",
                     ),
                 )
             }
@@ -222,6 +305,7 @@ class DataImporter @Inject constructor(
                     dueDate = if (obj.isNull("dueDate")) null else obj.getLong("dueDate"),
                     note = obj.optString("note", ""),
                     isSettled = obj.optBoolean("isSettled", false),
+                    scopeKey = "LOCAL",
                 ),
             )
         }
@@ -240,148 +324,9 @@ class DataImporter @Inject constructor(
                     paidAt = obj.getLong("paidAt"),
                     note = obj.optString("note", ""),
                     transactionId = if (obj.isNull("transactionId")) null else obj.getLong("transactionId"),
+                    scopeKey = "LOCAL",
                 ),
             )
-        }
-    }
-
-    private fun validateBackupData(data: JSONObject) {
-        val walletIds = validateWallets(data.getJSONArray("wallets"))
-        val transactionIds = validateTransactions(data.getJSONArray("transactions"), walletIds)
-        if (data.has("billSplits")) {
-            validateBillSplits(data.getJSONArray("billSplits"), transactionIds)
-            validateReconciliationLinks(data)
-        }
-        if (data.has("subscriptions")) data.getJSONArray("subscriptions")
-        val debtIds = if (data.has("debts")) validateDebts(data.getJSONArray("debts"), walletIds) else emptySet()
-        if (data.has("debtPayments")) {
-            validateDebtPayments(data.getJSONArray("debtPayments"), debtIds, transactionIds, walletIds)
-        }
-        if (data.has("customCategories")) data.getJSONArray("customCategories")
-        if (data.has("preferences")) data.getJSONObject("preferences")
-    }
-
-    private fun validateWallets(wallets: JSONArray): Set<Long> = buildSet {
-        for (index in 0 until wallets.length()) {
-            val wallet = wallets.getJSONObject(index)
-            val id = wallet.getLong("id")
-            require(id >= 0L) { context.getString(R.string.backup_invalid_wallet) }
-            require(wallet.getString("name").isNotBlank()) { context.getString(R.string.backup_empty_wallet_name) }
-            if (wallet.has("walletType")) WalletType.valueOf(wallet.getString("walletType"))
-            if (wallet.has("accountNature")) AccountNature.valueOf(wallet.getString("accountNature"))
-            wallet.getLong("initialBalanceCents")
-            wallet.getString("iconKey")
-            wallet.getString("colorKey")
-            wallet.getBoolean("isActive")
-            wallet.getLong("createdAt")
-            add(id)
-        }
-    }
-
-    private fun validateTransactions(transactions: JSONArray, walletIds: Set<Long>): Set<Long> = buildSet {
-        for (index in 0 until transactions.length()) {
-            val transaction = transactions.getJSONObject(index)
-            val id = transaction.getLong("id")
-            require(id >= 0L) { context.getString(R.string.backup_invalid_transaction) }
-            require(transaction.getLong("amountCents") >= 0L) { context.getString(R.string.backup_invalid_amount) }
-            val typeStr = transaction.getString("type")
-            require(typeStr.isNotBlank()) { context.getString(R.string.backup_invalid_type) }
-            TransactionType.valueOf(typeStr)
-            require(transaction.getString("category").isNotBlank()) { context.getString(R.string.backup_invalid_category) }
-            transaction.getString("note")
-            transaction.getLong("occurredAt")
-            val walletId = transaction.getLong("walletId")
-            require(walletId in walletIds) { context.getString(R.string.backup_invalid_transaction) }
-            transaction.getLong("createdAt")
-            add(id)
-        }
-    }
-
-    private fun validateBillSplits(billSplits: JSONArray, transactionIds: Set<Long>) {
-        for (index in 0 until billSplits.length()) {
-            val split = billSplits.getJSONObject(index)
-            require(split.getLong("amountCents") > 0L) { context.getString(R.string.backup_invalid_amount) }
-            require(split.getLong("transactionId") in transactionIds) {
-                context.getString(R.string.backup_invalid_transaction)
-            }
-            if (split.has("reconciliationTxId") && !split.isNull("reconciliationTxId")) {
-                require(split.getLong("reconciliationTxId") in transactionIds) {
-                    context.getString(R.string.backup_invalid_transaction)
-                }
-            }
-        }
-    }
-
-    // Legacy backups without reconciliation links remain valid. Validate linked records before
-    // replacing local data; imported wallets/transactions are deliberately detached from cloud.
-    private fun validateReconciliationLinks(data: JSONObject) {
-        val splits = data.getJSONArray("billSplits")
-        val linked = (0 until splits.length()).map(splits::getJSONObject)
-            .filter { !it.isNull("reconciliationTxId") }
-        if (linked.isEmpty()) return
-        val splitIds = (0 until splits.length()).map { splits.getJSONObject(it).getLong("id") }
-        require(splitIds.distinct().size == splitIds.size) { context.getString(R.string.backup_invalid_transaction) }
-        val transactions = data.getJSONArray("transactions")
-        val txById = (0 until transactions.length()).map(transactions::getJSONObject).associateBy { it.getLong("id") }
-        val wallets = data.getJSONArray("wallets")
-        val currencyById = (0 until wallets.length()).map(wallets::getJSONObject)
-            .associate { it.getLong("id") to it.optString("currencyCode", "VND") }
-        require(txById.size == transactions.length() && currencyById.size == wallets.length()) {
-            context.getString(R.string.backup_invalid_transaction)
-        }
-
-        for ((incomeId, group) in linked.groupBy { it.getLong("reconciliationTxId") }) {
-            val income = requireNotNull(txById[incomeId])
-            val incomeCurrency = currencyById[income.getLong("walletId")]
-            require(isNonTransferType(income, TransactionType.INCOME)) { context.getString(R.string.backup_invalid_transaction) }
-            var total = 0L
-            for (split in group) {
-                val parent = requireNotNull(txById[split.getLong("transactionId")])
-                require(split.getBoolean("isPaid") && !split.isNull("paidAt")) {
-                    context.getString(R.string.backup_invalid_transaction)
-                }
-                require(isNonTransferType(parent, TransactionType.EXPENSE) &&
-                    incomeCurrency == currencyById[parent.getLong("walletId")]
-                ) { context.getString(R.string.backup_invalid_transaction) }
-                total = Math.addExact(total, split.getLong("amountCents"))
-            }
-            require(total == income.getLong("amountCents")) { context.getString(R.string.backup_invalid_amount) }
-        }
-    }
-
-    private fun isNonTransferType(transaction: JSONObject, type: TransactionType): Boolean {
-        val hasGroup = !transaction.isNull("transferGroupId") &&
-            transaction.optString("transferGroupId").isNotBlank()
-        return transaction.getString("type") == type.name && !transaction.optBoolean("isInternalTransfer", false) && !hasGroup
-    }
-
-    private fun validateDebts(debts: JSONArray, walletIds: Set<Long>): Set<Long> = buildSet {
-        for (index in 0 until debts.length()) {
-            val debt = debts.getJSONObject(index)
-            val id = debt.getLong("id")
-            DebtType.valueOf(debt.getString("type"))
-            require(debt.getString("personName").isNotBlank()) { context.getString(R.string.backup_invalid_transaction) }
-            require(debt.getLong("originalAmountCents") > 0L) { context.getString(R.string.backup_invalid_amount) }
-            val walletId = if (debt.isNull("walletId")) null else debt.getLong("walletId")
-            require(walletId == null || walletId in walletIds) { context.getString(R.string.backup_invalid_wallet) }
-            add(id)
-        }
-    }
-
-    private fun validateDebtPayments(
-        payments: JSONArray,
-        debtIds: Set<Long>,
-        transactionIds: Set<Long>,
-        walletIds: Set<Long>,
-    ) {
-        for (index in 0 until payments.length()) {
-            val payment = payments.getJSONObject(index)
-            require(payment.getLong("debtId") in debtIds) { context.getString(R.string.backup_invalid_transaction) }
-            require(payment.getLong("amountCents") > 0L) { context.getString(R.string.backup_invalid_amount) }
-            val txId = if (payment.isNull("transactionId")) null else payment.getLong("transactionId")
-            require(txId == null || txId in transactionIds) { context.getString(R.string.backup_invalid_transaction) }
-            val walletId = if (payment.isNull("walletId")) null else payment.getLong("walletId")
-            require(walletId == null || walletId in walletIds) { context.getString(R.string.backup_invalid_wallet) }
         }
     }
 
@@ -414,7 +359,6 @@ class DataImporter @Inject constructor(
     }
 
     private companion object {
-        const val MAX_BACKUP_BYTES = 20 * 1024 * 1024
         const val LOCAL_ONLY_STATUS = "LOCAL_ONLY"
     }
 }

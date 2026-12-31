@@ -6,12 +6,13 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.notepay.R
 import com.notepay.ai.LegacyAiModelCleaner
-import com.notepay.core.common.suspendRunCatching
 import com.notepay.core.designsystem.feedback.FeedbackDuration
 import com.notepay.core.designsystem.feedback.FeedbackType
 import com.notepay.core.designsystem.feedback.UiFeedback
 import com.notepay.core.platform.widget.WidgetUpdateHelper
 import com.notepay.data.datastore.AppSettingsDataStore
+import com.notepay.data.local.LedgerAuthority
+import com.notepay.domain.model.StaleLedgerDraftException
 import com.notepay.domain.analytics.HomeSmartTipGenerator
 import com.notepay.domain.analytics.SmartTipInput
 import com.notepay.domain.analytics.SmartTipItem
@@ -39,6 +40,9 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.datetime.DateTimeUnit
@@ -57,7 +61,7 @@ private const val MaxRecentTransactions = 30
 
 @HiltViewModel
 @Suppress("LongParameterList")
-class HomeViewModel @Inject constructor(
+class HomeViewModel internal constructor(
     private val walletRepo: WalletRepository,
     private val transactionRepo: TransactionRepository,
     private val deleteTransactionUseCase: DeleteTransactionUseCase,
@@ -65,95 +69,128 @@ class HomeViewModel @Inject constructor(
     private val appSettingsDataStore: AppSettingsDataStore,
     private val subscriptionRepository: SubscriptionRepository,
     private val legacyModelCleaner: LegacyAiModelCleaner,
-    @param:ApplicationContext private val context: Context,
+    private val context: Context,
     private val sharedWalletRepository: SharedWalletRepository? = null,
     private val addTransactionUseCase: AddTransactionUseCase? = null,
+    private val ledgerAuthority: LedgerAuthority? = null,
 ) : ViewModel() {
+
+    @Inject
+    constructor(
+        @ApplicationContext context: Context,
+        walletRepo: WalletRepository,
+        transactionRepo: TransactionRepository,
+        deleteTransactionUseCase: DeleteTransactionUseCase,
+        getMonthlySummary: GetMonthlySummaryUseCase,
+        appSettingsDataStore: AppSettingsDataStore,
+        subscriptionRepository: SubscriptionRepository,
+        legacyModelCleaner: LegacyAiModelCleaner,
+        sharedWalletRepository: SharedWalletRepository,
+        addTransactionUseCase: AddTransactionUseCase,
+        ledgerAuthority: LedgerAuthority,
+    ) : this(walletRepo, transactionRepo, deleteTransactionUseCase, getMonthlySummary, appSettingsDataStore,
+        subscriptionRepository, legacyModelCleaner, context, sharedWalletRepository, addTransactionUseCase, ledgerAuthority)
+
 
     private val _feedback = MutableSharedFlow<UiFeedback>(extraBufferCapacity = 1)
     val feedback = _feedback.asSharedFlow()
 
-    fun deleteTransaction(transactionId: Long) {
+    /** Capture the displayed snapshot's permit at dialog creation, not confirmation. */
+    internal fun prepareDeleteTransaction(transaction: Transaction, permit: LedgerAuthority.Permit?): HomeDeleteRequest? {
+        if (!isCurrent(permit)) {
+            emitStale()
+            return null
+        }
+        return HomeDeleteRequest(transaction.id, transaction, permit)
+    }
+
+    internal fun deleteTransaction(transactionId: Long) {
+        val current = state.value
+        // Existing non-Android view-model tests can use the isolated constructor.
+        // Production UI always passes the stamped dialog request below.
+        val snapshot = current.recentTransactions.firstOrNull { it.id == transactionId }
+        deleteTransaction(HomeDeleteRequest(transactionId, snapshot, current.ledgerPermit))
+    }
+
+    internal fun deleteTransaction(request: HomeDeleteRequest) {
+        if (!isCurrent(request.permit)) { emitStale(); return }
         viewModelScope.launch {
-            val snapshot = state.value.recentTransactions.firstOrNull { it.id == transactionId }
-                ?: suspendRunCatching { transactionRepo.getById(transactionId) }.getOrNull()
             try {
-                val result = deleteTransactionUseCase(transactionId)
-                if (result.isSuccess) {
-                    val undoable = snapshot?.takeUnless { it.isInternalTransfer }
-                    val canUndo = undoable != null && addTransactionUseCase != null
-                    _feedback.emit(
-                        UiFeedback(
-                            message = context.getString(R.string.transaction_deleted),
-                            actionLabel = if (canUndo) context.getString(R.string.feedback_undo) else null,
-                            type = FeedbackType.Success,
-                            duration = if (canUndo) FeedbackDuration.Long else FeedbackDuration.Short,
-                            onAction = if (canUndo) {
-                                { undoDeleteTransaction(undoable) }
-                            } else {
-                                null
-                            },
-                        ),
-                    )
-                } else if (result.exceptionOrNull() is ReconciledTransactionException) {
-                    _feedback.emit(UiFeedback(context.getString(R.string.feedback_reconciliation_locked), type = FeedbackType.Error))
-                } else {
-                    emitDeleteTransactionFailed(transactionId)
+                val snapshot = withOrigin(request.permit) {
+                    val actual = transactionRepo.getById(request.transactionId)
+                    if (request.transaction != null && actual != request.transaction) throw StaleLedgerDraftException()
+                    deleteTransactionUseCase(request.transactionId).getOrThrow()
+                    request.transaction ?: actual
                 }
+                if (!isCurrent(request.permit)) return@launch
+                val undoable = snapshot?.takeUnless { it.isInternalTransfer }
+                val canUndo = undoable != null && addTransactionUseCase != null
+                _feedback.emit(
+                    UiFeedback(
+                        message = context.getString(R.string.transaction_deleted),
+                        actionLabel = if (canUndo) context.getString(R.string.feedback_undo) else null,
+                        type = FeedbackType.Success,
+                        duration = if (canUndo) FeedbackDuration.Long else FeedbackDuration.Short,
+                        onAction = if (canUndo) { { undoDeleteTransaction(undoable, request.permit) } } else null,
+                    ),
+                )
             } catch (cancelled: CancellationException) {
                 throw cancelled
+            } catch (_: StaleLedgerDraftException) {
+                emitStale()
+            } catch (_: ReconciledTransactionException) {
+                _feedback.emit(UiFeedback(context.getString(R.string.feedback_reconciliation_locked), type = FeedbackType.Error))
             } catch (_: Exception) {
-                emitDeleteTransactionFailed(transactionId)
+                if (isCurrent(request.permit)) emitDeleteTransactionFailed(request) else emitStale()
             }
         }
     }
 
-    private fun undoDeleteTransaction(transaction: Transaction) {
+    private fun undoDeleteTransaction(transaction: Transaction, permit: LedgerAuthority.Permit?) {
         val addUseCase = addTransactionUseCase ?: return
         if (transaction.isInternalTransfer) return
+        if (!isCurrent(permit)) { emitStale(); return }
         viewModelScope.launch {
             try {
-                val result = addUseCase(transaction.copy(id = 0L))
-                if (result.isSuccess) {
-                    _feedback.emit(
-                        UiFeedback(
-                            message = context.getString(R.string.feedback_transaction_restored),
-                            type = FeedbackType.Success,
-                        ),
-                    )
-                } else {
-                    emitRestoreTransactionFailed(transaction)
-                }
+                withOrigin(permit) { addUseCase(transaction.copy(id = 0L)).getOrThrow() }
+                if (isCurrent(permit)) _feedback.emit(
+                    UiFeedback(context.getString(R.string.feedback_transaction_restored), type = FeedbackType.Success),
+                )
             } catch (cancelled: CancellationException) {
                 throw cancelled
+            } catch (_: StaleLedgerDraftException) {
+                emitStale()
             } catch (_: Exception) {
-                emitRestoreTransactionFailed(transaction)
+                if (isCurrent(permit)) emitRestoreTransactionFailed(transaction, permit) else emitStale()
             }
         }
     }
 
-    private fun emitDeleteTransactionFailed(transactionId: Long) {
-        _feedback.tryEmit(
-            UiFeedback(
-                message = context.getString(R.string.feedback_transaction_delete_failed),
-                actionLabel = context.getString(R.string.action_retry),
-                type = FeedbackType.Error,
-                duration = FeedbackDuration.Long,
-                onAction = { deleteTransaction(transactionId) },
-            ),
-        )
+    private fun isCurrent(permit: LedgerAuthority.Permit?): Boolean =
+        ledgerAuthority == null || permit != null && ledgerAuthority.permit.value === permit
+
+    private suspend fun <T> withOrigin(permit: LedgerAuthority.Permit?, action: suspend () -> T): T =
+        if (ledgerAuthority == null) action()
+        else ledgerAuthority.withOrigin(permit ?: throw StaleLedgerDraftException(), action)
+
+    private fun emitStale() {
+        _feedback.tryEmit(UiFeedback(context.getString(R.string.ledger_action_stale), type = FeedbackType.Error))
     }
 
-    private fun emitRestoreTransactionFailed(transaction: Transaction) {
-        _feedback.tryEmit(
-            UiFeedback(
-                message = context.getString(R.string.feedback_transaction_restore_failed),
-                actionLabel = context.getString(R.string.action_retry),
-                type = FeedbackType.Error,
-                duration = FeedbackDuration.Long,
-                onAction = { undoDeleteTransaction(transaction) },
-            ),
-        )
+    private fun emitDeleteTransactionFailed(request: HomeDeleteRequest) {
+        _feedback.tryEmit(UiFeedback(
+            message = context.getString(R.string.feedback_transaction_delete_failed),
+            actionLabel = context.getString(R.string.action_retry), type = FeedbackType.Error,
+            duration = FeedbackDuration.Long, onAction = { deleteTransaction(request) },
+        ))
+    }
+
+    private fun emitRestoreTransactionFailed(transaction: Transaction, permit: LedgerAuthority.Permit?) {
+        _feedback.tryEmit(UiFeedback(
+            message = context.getString(R.string.feedback_transaction_restore_failed),
+            actionLabel = context.getString(R.string.action_retry), type = FeedbackType.Error,
+            duration = FeedbackDuration.Long, onAction = { undoDeleteTransaction(transaction, permit) },
+        ))
     }
 
     init {
@@ -242,7 +279,7 @@ class HomeViewModel @Inject constructor(
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    private val homeDataFlow = combine(
+    private val rawHomeDataFlow = combine(
         _selectedMonth,
         walletRepo.observeAll(),
         walletRepo.observeActive(),
@@ -293,7 +330,19 @@ class HomeViewModel @Inject constructor(
         }
     }
 
+    private fun closedSnapshot() = HomeDataSnapshot(HomeUiState(), emptyList(), 0L)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val homeDataFlow = ledgerAuthority?.permit?.flatMapLatest { permit ->
+        if (permit == null) flowOf(closedSnapshot())
+        else rawHomeDataFlow.map { snapshot ->
+            if (isCurrent(permit)) snapshot.copy(baseState = snapshot.baseState.copy(ledgerPermit = permit))
+            else closedSnapshot()
+        }.onStart { emit(closedSnapshot()) }
+    } ?: rawHomeDataFlow
+
     val state = combine(homeDataFlow, homePrefsFlow) { snapshot, prefs ->
+        if (ledgerAuthority != null && !isCurrent(snapshot.baseState.ledgerPermit)) return@combine HomeUiState()
         val (_, selectedTipIndex) = HomeSmartTipGenerator.selectTip(
             pool = snapshot.smartTipPool,
             epochDay = snapshot.epochDay,
@@ -448,3 +497,5 @@ class HomeViewModel @Inject constructor(
         initialValue = true,
     )
 }
+
+internal data class HomeDeleteRequest(val transactionId: Long, val transaction: Transaction?, val permit: LedgerAuthority.Permit?)

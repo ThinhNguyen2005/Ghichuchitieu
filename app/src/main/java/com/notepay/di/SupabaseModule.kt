@@ -1,7 +1,5 @@
 package com.notepay.di
 
-import com.notepay.data.remote.supabase.SharedTransactionRemoteGateway
-import com.notepay.data.remote.supabase.SupabaseSharedTransactionGateway
 import com.notepay.data.repository.SharedWalletRepositoryImpl
 import com.notepay.data.sync.SharedWalletSyncCoordinator
 import com.notepay.domain.repository.SharedWalletRepository
@@ -17,12 +15,6 @@ import javax.inject.Singleton
 @Module
 @InstallIn(SingletonComponent::class)
 abstract class SupabaseModule {
-
-    @Binds
-    @Singleton
-    abstract fun bindSharedTransactionRemoteGateway(
-        impl: SupabaseSharedTransactionGateway,
-    ): SharedTransactionRemoteGateway
 
     @Binds
     @Singleton

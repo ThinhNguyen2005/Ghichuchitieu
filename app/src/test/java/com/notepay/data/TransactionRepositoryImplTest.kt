@@ -2,9 +2,9 @@ package com.notepay.data
 
 import com.google.common.truth.Truth.assertThat
 import com.notepay.data.local.NotePayDatabase
+import com.notepay.data.local.ScopedTransactionAccess
 import com.notepay.data.local.dao.TransactionDao
 import com.notepay.data.local.entity.TransactionEntity
-import com.notepay.data.local.model.WalletBalanceEntry
 import com.notepay.data.local.model.WalletStatsProjection
 import com.notepay.data.mapper.TransactionMapper
 import com.notepay.data.repository.CategoryRepositoryImpl
@@ -12,6 +12,7 @@ import com.notepay.data.repository.TransactionRepositoryImpl
 import com.notepay.domain.model.Category
 import com.notepay.MainDispatcherRule
 import io.mockk.mockk
+import io.mockk.every
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -53,7 +54,10 @@ class TransactionRepositoryImplTest {
         categoryRepository = CategoryRepositoryImpl(context)
         fakeDao = FakeTransactionDao()
         transactionRepository = TransactionRepositoryImpl(
-            dao = fakeDao,
+            dao = mockk<ScopedTransactionAccess> {
+                every { observeAll() } answers { fakeDao.observeAll() }
+                every { observeById(any()) } answers { fakeDao.observeById(firstArg()) }
+            },
             mapper = TransactionMapper(),
             categoryRepository = categoryRepository,
             database = mockk<NotePayDatabase>(relaxed = true),
@@ -140,6 +144,8 @@ class TransactionRepositoryImplTest {
 
         override fun observeAll(): Flow<List<TransactionEntity>> = flow
         override suspend fun getAll(): List<TransactionEntity> = flow.value
+        override suspend fun hasUnresolvedForRestore(): Boolean =
+            flow.value.any { it.syncStatus !in setOf("LOCAL_ONLY", "SYNCED") }
         override suspend fun deleteAll() {
             flow.value = emptyList()
         }
@@ -147,9 +153,6 @@ class TransactionRepositoryImplTest {
         override fun observeAllOccurredDates(): Flow<List<Long>> = flow.map { list -> list.map { it.occurredAt } }
         override fun observeRecentNonTransfers(sinceMillis: Long): Flow<List<TransactionEntity>> = flow.map { list -> list.filter { it.occurredAt >= sinceMillis } }
         override fun observeByWallet(walletId: Long): Flow<List<TransactionEntity>> = flow
-        override suspend fun getBalanceEntries(walletId: Long): List<WalletBalanceEntry> =
-            flow.value.filter { it.walletId == walletId && it.deletedAtEpochMs == null }
-                .map { WalletBalanceEntry(it.amountCents, it.type) }
         override fun observeByWalletAndRange(walletId: Long, startMillis: Long, endMillis: Long): Flow<List<TransactionEntity>> =
             flow.map { entities -> entities.filter { it.walletId == walletId && it.occurredAt in startMillis..endMillis } }
         override fun observeWalletStats(

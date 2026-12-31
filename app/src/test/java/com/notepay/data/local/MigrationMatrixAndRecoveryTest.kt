@@ -31,7 +31,7 @@ import org.robolectric.annotation.Config
 import kotlin.test.assertFailsWith
 
 /**
- * Verifies the full supported Room migration matrix (v1..v13 -> v14)
+ * Verifies the full supported Room migration matrix (v1..v14 -> v15)
  * using synthetic fixtures only, including integrity checks, balance consistency,
  * relational links, sync outbox preservation, and close/reopen persistence.
  * Legacy bill splits must not acquire fabricated reconciliation links or create receipts.
@@ -49,7 +49,7 @@ class MigrationMatrixAndRecoveryTest {
     )
 
     @Test
-    fun migrationMatrix_everySupportedVersionUpgradesToV14WithIntegrityAndReopenConsistency() = runTest {
+    fun migrationMatrix_everySupportedVersionUpgradesToV15WithIntegrityAndReopenConsistency() = runTest {
         val context = RuntimeEnvironment.getApplication()
         for (fromVersion in 1 until TARGET_SCHEMA_VERSION) {
             val dbName = "migration_matrix_v${fromVersion}_to_${TARGET_SCHEMA_VERSION}.db"
@@ -91,7 +91,7 @@ class MigrationMatrixAndRecoveryTest {
     }
 
     @Test
-    fun migrationFromV10ToV14_deduplicatesSyncKeysAndPreservesOutboxAfterReopen() = runTest {
+    fun migrationFromV10ToV15_deduplicatesSyncKeysAndPreservesOutboxAfterReopen() = runTest {
         val context = RuntimeEnvironment.getApplication()
         val dbName = "migration_v10_dedup_reopen.db"
         try {
@@ -101,7 +101,7 @@ class MigrationMatrixAndRecoveryTest {
 
             val migrations = ALL_MIGRATIONS.copyOfRange(9, ALL_MIGRATIONS.size)
             helper.runMigrationsAndValidate(dbName, TARGET_SCHEMA_VERSION, true, *migrations).use { migratedDb ->
-                assertSqliteIntegrityAndForeignKeys(migratedDb, "v10 dedup -> v14")
+                assertSqliteIntegrityAndForeignKeys(migratedDb, "v10 dedup -> v15")
                 assertUniqueSyncKeyConstraints(migratedDb)
             }
 
@@ -223,7 +223,7 @@ class MigrationMatrixAndRecoveryTest {
             }
             openRoomDatabase(dbName).let { room ->
                 try {
-                    assertSqliteIntegrityAndForeignKeys(room.openHelper.writableDatabase, "verified repair -> v14")
+                    assertSqliteIntegrityAndForeignKeys(room.openHelper.writableDatabase, "verified repair -> v15")
                     assertV10DedupSnapshot(room)
                 } finally {
                     room.close()
@@ -247,7 +247,7 @@ class MigrationMatrixAndRecoveryTest {
             val original = readLegacySnapshot(path)
             val room = openRoomDatabase(dbName)
             try {
-                val readiness = DatabaseReadiness(room, kotlinx.coroutines.Dispatchers.IO)
+                val readiness = DatabaseReadiness(room, kotlinx.coroutines.Dispatchers.IO, LedgerAuthority(room, kotlinx.coroutines.Dispatchers.IO))
                 val one = async { readiness.ensureReady() }
                 val two = async { readiness.ensureReady() }
                 assertThat(one.await()).isFalse()
@@ -307,7 +307,7 @@ class MigrationMatrixAndRecoveryTest {
         }
 
     @Test
-    fun migrationV6ToV14_keepsOlderReleaseLinkedRowsAcrossNullSyncKeys() = runTest {
+    fun migrationV6ToV15_keepsOlderReleaseLinkedRowsAcrossNullSyncKeys() = runTest {
         val context = RuntimeEnvironment.getApplication()
         val dbName = "migration_v6_linked_rows.db"
         try {
@@ -320,7 +320,7 @@ class MigrationMatrixAndRecoveryTest {
                 true,
                 *ALL_MIGRATIONS.copyOfRange(5, ALL_MIGRATIONS.size),
             ).use { db ->
-                assertSqliteIntegrityAndForeignKeys(db, "v6 linked -> v14")
+                assertSqliteIntegrityAndForeignKeys(db, "v6 linked -> v15")
                 db.query("SELECT COUNT(*) FROM transactions WHERE remote_id IS NOT NULL OR operation_id IS NOT NULL").use { cursor ->
                     assertThat(cursor.moveToFirst()).isTrue()
                     assertThat(cursor.getInt(0)).isEqualTo(0)
@@ -339,9 +339,9 @@ class MigrationMatrixAndRecoveryTest {
     }
 
     @Test
-    fun migrationFromV11ToV14_preservesFullDatasetAndHotQueryIndicesAcrossReopen() = runTest {
+    fun migrationFromV11ToV15_preservesFullDatasetAndHotQueryIndicesAcrossReopen() = runTest {
         val context = RuntimeEnvironment.getApplication()
-        val dbName = "migration_v11_to_14_indices_reopen.db"
+        val dbName = "migration_v11_to_15_indices_reopen.db"
         try {
             helper.createDatabase(dbName, 11).use { db ->
                 seedLegacyData(db, 11)
@@ -354,8 +354,9 @@ class MigrationMatrixAndRecoveryTest {
                 NotePayDatabase.MIGRATION_11_12,
                 NotePayDatabase.MIGRATION_12_13,
                 NotePayDatabase.MIGRATION_13_14,
+                NotePayDatabase.MIGRATION_14_15,
             ).use { migratedDb ->
-                assertSqliteIntegrityAndForeignKeys(migratedDb, "v11 -> v14")
+                assertSqliteIntegrityAndForeignKeys(migratedDb, "v11 -> v15")
                 assertHotQueryIndices(migratedDb)
             }
 
@@ -380,14 +381,14 @@ class MigrationMatrixAndRecoveryTest {
     }
 
     @Test
-    fun freshV14Database_foreignKeysAndReopenPersistAllEntities() = runTest {
+    fun freshV15Database_foreignKeysAndReopenPersistAllEntities() = runTest {
         val context = RuntimeEnvironment.getApplication()
-        val dbName = "fresh_v14_reopen.db"
+        val dbName = "fresh_v15_reopen.db"
         try {
             openRoomDatabase(dbName).let { db ->
                 try {
-                    seedFreshV14Entities(db)
-                    assertSqliteIntegrityAndForeignKeys(db.openHelper.writableDatabase, "fresh v14")
+                    seedFreshV15Entities(db)
+                    assertSqliteIntegrityAndForeignKeys(db.openHelper.writableDatabase, "fresh v15")
                 } finally {
                     db.close()
                 }
@@ -395,8 +396,8 @@ class MigrationMatrixAndRecoveryTest {
 
             openRoomDatabase(dbName).let { reopened ->
                 try {
-                    assertFreshV14Entities(reopened)
-                    assertSqliteIntegrityAndForeignKeys(reopened.openHelper.writableDatabase, "reopened v14")
+                    assertFreshV15Entities(reopened)
+                    assertSqliteIntegrityAndForeignKeys(reopened.openHelper.writableDatabase, "reopened v15")
                 } finally {
                     reopened.close()
                 }
@@ -413,6 +414,7 @@ class MigrationMatrixAndRecoveryTest {
             dbName,
         )
             .addMigrations(*ALL_MIGRATIONS)
+            .addCallback(NotePayDatabase.LEDGER_CONTROL_CREATE_CALLBACK)
             .allowMainThreadQueries()
             .build()
 
@@ -786,6 +788,16 @@ class MigrationMatrixAndRecoveryTest {
         assertWalletsAfterMigration(db, fromVersion, label)
         assertTransactionsAndBalancesAfterMigration(db, fromVersion, label)
         assertOptionalTablesAfterMigration(db, fromVersion, label)
+        val control = checkNotNull(db.ledgerControlDao().read())
+        assertThat(control.epoch).isNotEmpty()
+        assertThat(control.phase).isEqualTo("IDLE")
+        val expectedScope = if (fromVersion >= 10) "QUARANTINE" else "LOCAL"
+        for (table in listOf("wallets", "transactions", "bill_splits", "debts", "debt_payments")) {
+            db.openHelper.writableDatabase.query("SELECT DISTINCT scope_key FROM $table").use { cursor ->
+                while (cursor.moveToNext()) assertThat(cursor.getString(0)).isEqualTo(expectedScope)
+            }
+        }
+        assertThat(db.syncOutboxDao().getAll().all { it.scopeKey == "QUARANTINE" }).isTrue()
         db.openHelper.writableDatabase.query("SELECT COUNT(*) FROM bill_split_create_receipts").use { cursor ->
             assertThat(cursor.moveToFirst()).isTrue()
             assertThat(cursor.getInt(0)).isEqualTo(0)
@@ -982,6 +994,7 @@ class MigrationMatrixAndRecoveryTest {
         assertThat(outbox.status).isEqualTo(SyncOutboxEntity.STATUS_PENDING)
         assertThat(outbox.retryCount).isEqualTo(1)
         assertThat(outbox.lastError).isEqualTo("retrying")
+        assertThat(outbox.scopeKey).isEqualTo("QUARANTINE")
     }
 
     private fun assertUniqueSyncKeyConstraints(db: SupportSQLiteDatabase) {
@@ -1003,12 +1016,12 @@ class MigrationMatrixAndRecoveryTest {
         }
     }
 
-    private suspend fun seedFreshV14Entities(db: NotePayDatabase) {
-        seedFreshV14Core(db)
-        seedFreshV14Dependents(db)
+    private suspend fun seedFreshV15Entities(db: NotePayDatabase) {
+        seedFreshV15Core(db)
+        seedFreshV15Dependents(db)
     }
 
-    private suspend fun seedFreshV14Core(db: NotePayDatabase) {
+    private suspend fun seedFreshV15Core(db: NotePayDatabase) {
         db.walletDao().upsert(
             WalletEntity(
                 id = WALLET_PRIMARY_ID,
@@ -1067,7 +1080,7 @@ class MigrationMatrixAndRecoveryTest {
         )
     }
 
-    private suspend fun seedFreshV14Dependents(db: NotePayDatabase) {
+    private suspend fun seedFreshV15Dependents(db: NotePayDatabase) {
         db.billSplitDao().upsert(
             BillSplitEntity(
                 id = 10L,
@@ -1144,7 +1157,7 @@ class MigrationMatrixAndRecoveryTest {
         val deletedAt: Long? = null,
     )
 
-    private suspend fun assertFreshV14Entities(db: NotePayDatabase) {
+    private suspend fun assertFreshV15Entities(db: NotePayDatabase) {
         assertThat(db.walletDao().getAll()).hasSize(2)
         assertThat(db.transactionDao().getByTransferGroupId(TRANSFER_GROUP_ID)).hasSize(2)
         assertThat(db.billSplitDao().getByMemoCode("SYNTH-V12")?.transactionId).isEqualTo(100L)
@@ -1189,7 +1202,7 @@ class MigrationMatrixAndRecoveryTest {
     }
 
     private companion object {
-        const val TARGET_SCHEMA_VERSION = 14
+        const val TARGET_SCHEMA_VERSION = 15
         const val WALLET_PRIMARY_ID = 1L
         const val WALLET_SECONDARY_ID = 2L
         const val TX_SALARY_ID = 10L
@@ -1214,6 +1227,7 @@ class MigrationMatrixAndRecoveryTest {
             NotePayDatabase.MIGRATION_11_12,
             NotePayDatabase.MIGRATION_12_13,
             NotePayDatabase.MIGRATION_13_14,
+            NotePayDatabase.MIGRATION_14_15,
         )
     }
 

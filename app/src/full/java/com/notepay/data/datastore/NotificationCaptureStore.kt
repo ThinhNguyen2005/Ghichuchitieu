@@ -40,6 +40,9 @@ data class PendingBankNotification(
     val walletId: Long,
     val primaryPackageName: String,
     val createdAtMillis: Long,
+    // Null epoch marks a preserved legacy record, never an implicitly current capture.
+    val ledgerEpoch: String? = null,
+    val originAccountScope: String? = null,
 )
 
 private val Context.notificationCaptureDataStore: DataStore<Preferences> by preferencesDataStore(
@@ -99,8 +102,16 @@ class NotificationCaptureStore internal constructor(
         return inserted
     }
 
+    suspend fun pendingForOrigin(epoch: String, accountScope: String?): List<PendingBankNotification> =
+        pendingDecisionMutex.withLock {
+            val now=nowMillis()
+            val active=prunePending(dataStore.data.first()[PENDING_KEY].orEmpty().mapNotNull(::decodeStoredPending),now)
+            active.map { it.pending }.filter { it.ledgerEpoch==epoch && it.originAccountScope==accountScope }
+        }
+
     suspend fun processPendingDecision(
         id: String,
+        stillCurrent: () -> Boolean = { true },
         process: suspend (PendingBankNotification) -> Boolean?,
     ): PendingDecisionResult? = pendingDecisionMutex.withLock {
         val now = nowMillis()
@@ -114,9 +125,14 @@ class NotificationCaptureStore internal constructor(
         }
         val pending = active.firstOrNull { it.pending.id == id }?.pending
             ?: return@withLock null
+        if (pending.ledgerEpoch.isNullOrBlank() || !stillCurrent()) return@withLock PendingDecisionResult(pending, null)
         val approved = process(pending) ?: return@withLock PendingDecisionResult(pending, null)
+        if (!stillCurrent()) return@withLock PendingDecisionResult(pending, null)
         val updatedAt = nowMillis()
+        var finalized = false
         dataStore.edit { preferences ->
+            if (!stillCurrent()) return@edit
+            finalized = true
             val current = preferences[PENDING_KEY].orEmpty().mapNotNull(::decodeStoredPending)
             val remaining = prunePending(current.filterNot { it.pending.id == id }, updatedAt)
             preferences[PENDING_KEY] = remaining.map(::encodeStoredPending).toSet()
@@ -135,7 +151,7 @@ class NotificationCaptureStore internal constructor(
                 .take(MAX_LEARNING_ENTRIES)
             preferences[LEARNING_KEY] = cappedLearning.map(::encodeLearning).toSet()
         }
-        PendingDecisionResult(pending, approved)
+        PendingDecisionResult(pending, approved.takeIf { finalized })
     }
 
     suspend fun learnedDecision(fingerprint: String): LearnedCaptureDecision {
@@ -209,13 +225,15 @@ class NotificationCaptureStore internal constructor(
             value.pending.primaryPackageName,
             value.pending.createdAtMillis.toString(),
             value.storedAtMillis.toString(),
+            encodeText(value.pending.ledgerEpoch.orEmpty()),
+            encodeText(value.pending.originAccountScope.orEmpty()),
         ).joinToString(SEPARATOR)
 
         private fun decodeStoredPending(value: String): StoredPending? = runCatching {
             val fields = value.split(SEPARATOR)
-            if (fields.size != 9 && fields.size != 10) return null
+            if (fields.size !in setOf(9, 10, 12)) return null
             val createdAtMillis = fields[8].toLong()
-            val storedAtMillis = if (fields.size == 10) fields[9].toLong() else createdAtMillis
+            val storedAtMillis = if (fields.size >= 10) fields[9].toLong() else createdAtMillis
             val pending = PendingBankNotification(
                 id = fields[0],
                 fingerprint = fields[1],
@@ -226,6 +244,8 @@ class NotificationCaptureStore internal constructor(
                 walletId = fields[6].toLong(),
                 primaryPackageName = fields[7],
                 createdAtMillis = createdAtMillis,
+                ledgerEpoch = if (fields.size == 12) decodeText(fields[10]).ifBlank { null } else null,
+                originAccountScope = if (fields.size == 12) decodeText(fields[11]).ifBlank { null } else null,
             )
             StoredPending(pending = pending, storedAtMillis = storedAtMillis)
         }.getOrNull()

@@ -19,7 +19,7 @@ class DatabaseReadinessTest {
         val opened = mockk<SupportSQLiteDatabase>()
         every { db.openHelper } returns helper
         every { helper.writableDatabase } throws IllegalStateException("migration conflict")
-        val readiness = DatabaseReadiness(db, StandardTestDispatcher(testScheduler))
+        val readiness = DatabaseReadiness(db, StandardTestDispatcher(testScheduler), LedgerAuthority(db, StandardTestDispatcher(testScheduler)))
         val worker = async { readiness.ensureReady() }
         val widget = async { readiness.ensureReady() }
         assertThat(worker.await()).isFalse()

@@ -37,6 +37,8 @@ import org.robolectric.RobolectricTestRunner
 import org.junit.Rule
 import org.junit.rules.TemporaryFolder
 import com.notepay.MainDispatcherRule
+import com.notepay.data.local.LedgerAuthority
+import kotlinx.coroutines.flow.MutableStateFlow
 
 import com.notepay.data.datastore.BudgetSettingsStore
 import com.notepay.data.datastore.KnownBankApps
@@ -83,6 +85,19 @@ class NotePayNotificationListenerServiceTest {
 
         val controller = org.robolectric.Robolectric.buildService(NotePayNotificationListenerService::class.java)
         service = controller.get()
+        val origin = mockk<LedgerAuthority.Permit> {
+            every { epoch } returns "synthetic-current-epoch"
+            every { accountScope } returns null
+        }
+        val permits = MutableStateFlow<LedgerAuthority.Permit?>(origin)
+        service.ledgerAuthority = mockk<LedgerAuthority> {
+            every { permit } returns permits
+            every { requireCurrent(any()) } answers { check(firstArg<LedgerAuthority.Permit>() === permits.value) }
+            coEvery { withOrigin<Unit>(any(), any()) } coAnswers {
+                check(firstArg<LedgerAuthority.Permit>() === permits.value)
+                secondArg<suspend () -> Unit>().invoke()
+            }
+        }
 
         service.databaseReadiness = mockk<com.notepay.data.local.DatabaseReadiness> {
             coEvery { ensureReady(any()) } returns true

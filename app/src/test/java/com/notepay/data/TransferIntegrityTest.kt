@@ -3,6 +3,10 @@ package com.notepay.data
 import androidx.room.Room
 import com.google.common.truth.Truth.assertThat
 import com.notepay.data.local.NotePayDatabase
+import com.notepay.data.local.LedgerAuthority
+import com.notepay.data.local.ScopedTransactionAccess
+import com.notepay.data.local.ScopedWalletAccess
+import kotlinx.coroutines.runBlocking
 import com.notepay.data.local.entity.TransactionEntity
 import com.notepay.data.local.entity.WalletEntity
 import com.notepay.data.mapper.TransactionMapper
@@ -38,9 +42,13 @@ class TransferIntegrityTest {
         val context = RuntimeEnvironment.getApplication()
         database = Room.inMemoryDatabaseBuilder(context, NotePayDatabase::class.java)
             .allowMainThreadQueries()
+            .addCallback(NotePayDatabase.LEDGER_CONTROL_CREATE_CALLBACK)
             .build()
+
+        val authority = LedgerAuthority(database, Dispatchers.IO)
+        runBlocking { authority.open(authority.beginBoundary()) }
         transactions = TransactionRepositoryImpl(
-            dao = database.transactionDao(),
+            dao = ScopedTransactionAccess(database, authority, com.notepay.data.sync.OwnedOutboxQueue(database, authority, kotlinx.serialization.json.Json)),
             mapper = TransactionMapper(),
             database = database,
             categoryRepository = CategoryRepositoryImpl(context),
@@ -48,9 +56,7 @@ class TransferIntegrityTest {
             dispatcher = Dispatchers.IO,
         )
         wallets = WalletRepositoryImpl(
-            dao = database.walletDao(),
-            transactionDao = database.transactionDao(),
-            database = database,
+            access = ScopedWalletAccess(database, authority),
             mapper = WalletMapper(),
             dispatcher = Dispatchers.IO,
         )
@@ -65,7 +71,9 @@ class TransferIntegrityTest {
     ) {
         val currencies = mapOf(1L to wallet1Currency, 2L to wallet2Currency)
         for (id in 1L..2L) {
+            // These fixtures are explicitly device-owned personal wallets.
             database.walletDao().upsert(WalletEntity(
+                scopeKey = "LOCAL",
                 id = id,
                 name = "Wallet $id",
                 initialBalanceCents = 0,
@@ -284,6 +292,8 @@ class TransferIntegrityTest {
     fun unlinkedLegacyTransferCannotBeDeletedOrOrphanedByWalletDeletion() = runTest {
         seedWallets()
         val id = database.transactionDao().upsert(TransactionEntity(
+            // Unlinked synthetic personal legacy transfer: known local owner, invalid pair.
+            scopeKey = "LOCAL",
             amountCents = 12_345,
             type = "EXPENSE",
             category = "OTHER",

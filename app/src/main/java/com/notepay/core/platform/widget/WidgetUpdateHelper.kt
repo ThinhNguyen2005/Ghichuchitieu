@@ -9,6 +9,9 @@ import android.widget.RemoteViews
 import com.notepay.MainActivity
 import com.notepay.R
 import com.notepay.domain.money.Money
+import com.notepay.data.local.LedgerAuthority
+import com.notepay.data.repository.TransactionRepositoryImpl
+import com.notepay.domain.usecase.GetMonthlySummaryUseCase
 import com.notepay.core.designsystem.formatter.MoneyFormatter
 import dagger.hilt.android.EntryPointAccessors
 import kotlinx.coroutines.CancellationException
@@ -97,30 +100,41 @@ object WidgetUpdateHelper {
             widgetIds = appWidgetIds,
             timeoutMs = timeoutMs,
             readHidden = { entryPoint.appSettingsDataStore().homeBalanceHidden.firstOrNull() ?: true },
-            maskedData = { maskFactory(appContext) },
+            maskedData = { FinancialWidgetViews(maskFactory(appContext)) },
             fetch = { hidden ->
-                StorageUnavailableWidget.loadViews(appContext, { entryPoint.databaseReadiness().ensureReady() }) {
-                    val data = loadSpentGlanceViewData(entryPoint, hidden)
-                    viewFactory(appContext, data)
+                var stamp: LedgerAuthority.Permit? = null
+                val views=StorageUnavailableWidget.loadViews(appContext, { entryPoint.databaseReadiness().ensureReady() }) {
+                    val lease = entryPoint.localWidgetLedger().currentPermit()
+                    if (lease == null) maskFactory(appContext)
+                    else {
+                        stamp=lease
+                        viewFactory(appContext, loadSpentGlanceViewData(entryPoint, hidden, lease))
+                    }
                 }
+                FinancialWidgetViews(views,stamp)
             },
-            commit = { widgetId, views ->
-                appWidgetManager.updateAppWidget(widgetId, views)
+            commit = { widgetId, stamped ->
+                val safe = if (stamped.permit==null || entryPoint.localWidgetLedger().currentPermit()===stamped.permit)
+                    stamped.views else maskFactory(appContext)
+                appWidgetManager.updateAppWidget(widgetId,safe)
             },
         )
     }
 
-    private suspend fun loadSpentGlanceViewData(entryPoint: WidgetEntryPoint, hidden: Boolean): SpentGlanceViewData {
+    private suspend fun loadSpentGlanceViewData(
+        entryPoint: WidgetEntryPoint, hidden: Boolean, permit: LedgerAuthority.Permit,
+    ): SpentGlanceViewData {
         val today = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault())
-        val activeWallet = entryPoint.walletRepository().observeActive().firstOrNull()
-            ?: entryPoint.walletRepository().observeAll().firstOrNull()?.firstOrNull()
-
-        val summary = entryPoint.getMonthlySummaryUseCase()(today.year, today.month.number, activeWallet?.id)
-            .firstOrNull()
-        val totalExpense = summary?.totalExpense ?: Money.ZERO
-        val totalIncome = summary?.totalIncome ?: Money.ZERO
-        val transactionCount = summary?.transactionCount ?: 0
-        val topCategoryName = summary?.byCategory
+        val (start,end)=TransactionRepositoryImpl.monthRange(today.year,today.month.number)
+        val snapshot=entryPoint.localWidgetLedger().read(permit,start,end)
+        val activeWallet = snapshot.wallets.firstOrNull { it.isActive && !it.isArchived }
+            ?: snapshot.wallets.firstOrNull { !it.isArchived }
+        val rows=if (activeWallet==null) snapshot.transactions else snapshot.transactions.filter { it.walletId==activeWallet.id }
+        val summary = GetMonthlySummaryUseCase.summarize(today.year,today.month.number,rows)
+        val totalExpense = summary.totalExpense
+        val totalIncome = summary.totalIncome
+        val transactionCount = summary.transactionCount
+        val topCategoryName = summary.byCategory
             ?.maxByOrNull { it.value.amountInCents }
             ?.key
             ?.displayName

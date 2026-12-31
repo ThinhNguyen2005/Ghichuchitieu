@@ -10,6 +10,8 @@ import com.notepay.core.designsystem.formatter.MoneyFormatter
 import com.notepay.data.datastore.AppSettingsDataStore
 import com.notepay.data.datastore.BudgetSettingsStore
 import com.notepay.data.remote.CurrencyRateRepository
+import com.notepay.data.local.LocalWidgetLedger
+import com.notepay.data.repository.TransactionRepositoryImpl
 import com.notepay.domain.model.CurrencyConverter
 import com.notepay.domain.model.Transaction
 import com.notepay.domain.model.TransactionType
@@ -22,6 +24,7 @@ import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.number
 import kotlinx.datetime.toLocalDateTime
+import java.math.BigInteger
 import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -38,6 +41,7 @@ class BudgetAlertNotifier internal constructor(
     private val currencyRateRepository: CurrencyRateRepository? = null,
     private val clock: Clock = Clock.System,
     private val timeZone: TimeZone = TimeZone.currentSystemDefault(),
+    private val localLedger: LocalWidgetLedger? = null,
 ) {
     @Inject
     constructor(
@@ -48,6 +52,7 @@ class BudgetAlertNotifier internal constructor(
         @ApplicationContext context: Context,
         transactionRepository: TransactionRepository,
         currencyRateRepository: CurrencyRateRepository,
+        localLedger: LocalWidgetLedger,
     ) : this(
         appSettingsDataStore,
         budgetSettingsStore,
@@ -58,6 +63,7 @@ class BudgetAlertNotifier internal constructor(
         currencyRateRepository,
         Clock.System,
         TimeZone.currentSystemDefault(),
+        localLedger,
     )
 
     suspend fun checkAndNotify(walletId: Long? = null) {
@@ -69,7 +75,14 @@ class BudgetAlertNotifier internal constructor(
         val month = now.month.number
         val monthKey = "%d-%02d".format(Locale.US, year, month)
 
-        val activeWallet = if (walletId != null) {
+        val permit=localLedger?.currentPermit()
+        if (localLedger!=null && permit==null) return
+        val (start,end)=TransactionRepositoryImpl.monthRange(year,month)
+        val local=if (permit!=null) localLedger?.read(permit,start,end) else null
+        val activeWallet = if (local!=null) {
+            if (walletId!=null) local.wallets.firstOrNull { it.id==walletId } ?: return
+            else local.wallets.firstOrNull { it.isActive } ?: local.wallets.firstOrNull()
+        } else if (walletId != null) {
             walletRepository.getById(walletId)
         } else {
             walletRepository.observeActive().firstOrNull()
@@ -83,43 +96,89 @@ class BudgetAlertNotifier internal constructor(
         val scopedWalletId = if (walletBudget != null) activeWallet?.id else null
         val effectiveBudget = walletBudget ?: globalBudget ?: return
 
-        val scopeKey = if (scopedWalletId != null) "$SCOPE_WALLET_PREFIX$scopedWalletId" else SCOPE_GLOBAL
+        val scopeKey = receiptScope(permit?.epoch, scopedWalletId)
         val lastNotifiedThreshold = appSettingsDataStore.getBudgetAlertThreshold(scopeKey, monthKey)
 
-        val totalExpense = resolveMonthlyExpense(
-            year = year,
-            month = month,
-            walletIdForScopedBudget = scopedWalletId,
-        )
+        val totalExpense = if (local != null) {
+            resolveLocalMonthlyExpense(local, year, month, scopedWalletId)
+        } else {
+            resolveMonthlyExpense(year, month, scopedWalletId)
+        }
 
         val spentCents = totalExpense.amountInCents
         val limitCents = effectiveBudget.amountInCents
-        val percent = ((spentCents.toDouble() / limitCents.toDouble()) * 100).toInt()
+        if (spentCents <= 0L) return
+        // The overspent title does not display percent; cap only its unused
+        // presentation integer, after exact threshold comparison arithmetic.
+        val percent = BigInteger.valueOf(spentCents).multiply(BigInteger.valueOf(100L))
+            .divide(BigInteger.valueOf(limitCents))
+            .min(BigInteger.valueOf(Int.MAX_VALUE.toLong())).toInt()
 
         val canNotify = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
             PackageManager.PERMISSION_GRANTED
-        if (!canNotify) return
+        if (!canNotify || localLedger!=null && localLedger.currentPermit()!==permit) return
 
-        if (percent >= THRESHOLD_EXCEEDED && lastNotifiedThreshold < THRESHOLD_EXCEEDED) {
-            NotificationHelper.sendBudgetAlert(
-                context = context,
-                isOverspent = true,
-                spentFormatted = MoneyFormatter.format(totalExpense),
-                limitFormatted = MoneyFormatter.format(effectiveBudget),
-                percentage = percent,
-            )
-            appSettingsDataStore.recordBudgetAlertNotification(scopeKey, monthKey, THRESHOLD_EXCEEDED)
-        } else if (percent >= THRESHOLD_WARNING && lastNotifiedThreshold < THRESHOLD_WARNING) {
-            NotificationHelper.sendBudgetAlert(
-                context = context,
-                isOverspent = false,
-                spentFormatted = MoneyFormatter.format(totalExpense),
-                limitFormatted = MoneyFormatter.format(effectiveBudget),
-                percentage = percent,
-            )
-            appSettingsDataStore.recordBudgetAlertNotification(scopeKey, monthKey, THRESHOLD_WARNING)
+        notifyThreshold(scopeKey, monthKey, lastNotifiedThreshold, totalExpense, effectiveBudget, percent) {
+            localLedger == null || localLedger.currentPermit() === permit
         }
+    }
+
+    // Numeric wallet IDs may be reused by restore. The durable epoch is stable
+    // across restart/re-auth, but changes when restore commits. Unstamped
+    // historical thresholds have no proven ledger origin.
+    private fun receiptScope(epoch: String?, walletId: Long?): String {
+        val budgetScope = if (walletId != null) "$SCOPE_WALLET_PREFIX$walletId" else SCOPE_GLOBAL
+        return epoch?.let { "ledger:$it:$budgetScope" } ?: budgetScope
+    }
+
+    private suspend fun notifyThreshold(
+        scopeKey: String,
+        monthKey: String,
+        lastNotifiedThreshold: Int,
+        totalExpense: Money,
+        effectiveBudget: Money,
+        percent: Int,
+        isCurrent: () -> Boolean,
+    ) {
+        val threshold = when {
+            percent >= THRESHOLD_EXCEEDED && lastNotifiedThreshold < THRESHOLD_EXCEEDED -> THRESHOLD_EXCEEDED
+            percent >= THRESHOLD_WARNING && lastNotifiedThreshold < THRESHOLD_WARNING -> THRESHOLD_WARNING
+            else -> return
+        }
+        if (!isCurrent()) return
+        val delivered = NotificationHelper.sendBudgetAlert(
+            context = context,
+            isOverspent = threshold == THRESHOLD_EXCEEDED,
+            spentFormatted = MoneyFormatter.format(totalExpense),
+            limitFormatted = MoneyFormatter.format(effectiveBudget),
+            percentage = percent,
+        )
+        // A denied or revoked permission must not consume the threshold.
+        if (delivered && isCurrent()) appSettingsDataStore.recordBudgetAlertNotification(scopeKey, monthKey, threshold)
+    }
+
+    private suspend fun resolveLocalMonthlyExpense(
+        snapshot: LocalWidgetLedger.Snapshot,
+        year: Int,
+        month: Int,
+        walletIdForScopedBudget: Long?,
+    ): Money {
+        if (walletIdForScopedBudget != null) {
+            return GetMonthlySummaryUseCase.summarize(
+                year, month, snapshot.transactions.filter { it.walletId == walletIdForScopedBudget },
+            ).totalExpense
+        }
+        val activeWallets = snapshot.wallets.filterNot { it.isArchived }
+        val currencies = activeWallets.associate { it.id to it.currencyCode }
+        val rates = currencyRateRepository?.let { repo ->
+            suspendRunCatching { repo.getVndRatesOrFallback().rates }.getOrNull()
+        }
+        return Money(snapshot.transactions
+            .filter { tx -> isIncludedGlobalExpense(tx, true, currencies.keys) }
+            .sumOf { tx ->
+                CurrencyConverter.convertToVndCents(tx.amount.amountInCents, currencies.getValue(tx.walletId), rates)
+            })
     }
 
     private suspend fun resolveMonthlyExpense(

@@ -1,0 +1,220 @@
+package com.notepay.data.sync
+
+import android.content.Context
+import androidx.room.withTransaction
+import com.notepay.data.local.NotePayDatabase
+import com.notepay.data.local.dao.TransactionDao
+import com.notepay.data.mapper.TransactionMapper
+import com.notepay.data.remote.supabase.SupabaseClientProvider
+import com.notepay.domain.model.SyncStatus
+import com.notepay.domain.model.Transaction
+import com.notepay.domain.model.ReconciledTransactionException
+import com.notepay.domain.model.Wallet
+import com.notepay.domain.repository.AuthRepository
+import com.notepay.domain.shared.SharedWalletPermissionDeniedException
+import com.notepay.domain.shared.SharedWalletPermissionGuard
+import com.notepay.domain.shared.SharedTransactionSyncPort
+import com.notepay.worker.SharedWalletSyncWorker
+import dagger.hilt.android.qualifiers.ApplicationContext
+import io.github.jan.supabase.auth.auth
+import java.util.UUID
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/**
+ * Coordinates permission checks, author metadata enrichment, outbox queueing,
+ * and background WorkManager scheduling for transactions written into shared wallets.
+ */
+@Singleton
+class LegacyV14SharedWalletCoordinator @Inject constructor(
+    @param:ApplicationContext private val context: Context,
+    private val outboxProcessor: SyncOutboxProcessor,
+    private val transactionDao: TransactionDao,
+    private val transactionMapper: TransactionMapper,
+    private val authRepository: AuthRepository,
+    private val supabaseClientProvider: SupabaseClientProvider,
+    private val database: NotePayDatabase,
+) : SharedTransactionSyncPort {
+    fun currentEffectiveUserId(): String? =
+        supabaseClientProvider.client?.auth?.currentUserOrNull()?.id
+            ?: authRepository.currentUser?.uid
+
+    override fun prepareTransactionForUpsert(
+        wallet: Wallet,
+        incoming: Transaction,
+        existing: Transaction?,
+        nowEpochMs: Long,
+    ): Transaction {
+        if (!wallet.isShared) return incoming
+
+        val userId = currentEffectiveUserId()
+        val allowed = if (incoming.id == 0L) {
+            SharedWalletPermissionGuard.canAddTransaction(wallet)
+        } else {
+            SharedWalletPermissionGuard.canEditTransaction(
+                wallet = wallet,
+                transaction = existing ?: incoming,
+                currentUserId = userId,
+            )
+        }
+        if (!allowed) {
+            throw SharedWalletPermissionDeniedException(
+                "Permission denied: role=${wallet.sharedRole} cannot modify shared wallet ${wallet.id}",
+            )
+        }
+
+        val displayName = incoming.createdByName
+            ?: existing?.createdByName
+            ?: authRepository.currentUser?.displayName?.takeIf { it.isNotBlank() }
+            ?: authRepository.currentUser?.email?.substringBefore('@')
+        val operationId = existing?.operationId
+            ?: incoming.operationId
+            ?: UUID.randomUUID().toString()
+
+        return incoming.copy(
+            remoteId = existing?.remoteId ?: incoming.remoteId,
+            operationId = operationId,
+            syncStatus = SyncStatus.PENDING,
+            createdByUserId = existing?.createdByUserId ?: incoming.createdByUserId ?: userId,
+            createdByName = displayName,
+            updatedAtEpochMs = maxOf(nowEpochMs, incoming.updatedAtEpochMs, (existing?.updatedAtEpochMs ?: 0L) + 1L),
+            deletedAtEpochMs = null,
+        )
+    }
+
+    override suspend fun saveSharedTransaction(wallet: Wallet, write: suspend () -> Long): Long {
+        val remoteWalletId = requireNotNull(wallet.remoteId?.takeIf { it.isNotBlank() })
+        val id = database.withTransaction {
+            val savedId = write()
+            val entity = checkNotNull(transactionDao.getById(savedId))
+            outboxProcessor.enqueueTransactionUpsert(remoteWalletId, entity)
+            savedId
+        }
+        scheduleSync()
+        return id
+    }
+
+    override suspend fun saveSharedTransferPair(
+        fromWallet: Wallet,
+        toWallet: Wallet,
+        writePair: suspend () -> Pair<Long, Long>,
+    ): Pair<Long, Long> {
+        if (!fromWallet.isShared && !toWallet.isShared) {
+            return writePair()
+        }
+        if (fromWallet.isShared) {
+            requireNotNull(fromWallet.remoteId?.takeIf { it.isNotBlank() }) {
+                "Shared source wallet ${fromWallet.id} requires a non-blank remoteId"
+            }
+        }
+        if (toWallet.isShared) {
+            requireNotNull(toWallet.remoteId?.takeIf { it.isNotBlank() }) {
+                "Shared target wallet ${toWallet.id} requires a non-blank remoteId"
+            }
+        }
+        val ids = database.withTransaction {
+            val (outgoingId, incomingId) = writePair()
+            if (fromWallet.isShared) {
+                enqueueSharedTransactionInTransaction(fromWallet, outgoingId)
+            }
+            if (toWallet.isShared) {
+                enqueueSharedTransactionInTransaction(toWallet, incomingId)
+            }
+            outgoingId to incomingId
+        }
+        scheduleSync()
+        return ids
+    }
+
+    override suspend fun enqueueSharedTransactionInTransaction(
+        wallet: Wallet,
+        transactionId: Long,
+    ) {
+        if (!wallet.isShared) return
+        val remoteWalletId = requireNotNull(wallet.remoteId?.takeIf { it.isNotBlank() }) {
+            "Shared wallet ${wallet.id} requires a non-blank remoteId"
+        }
+        val entity = checkNotNull(transactionDao.getById(transactionId)) {
+            "Transaction $transactionId not found for shared sync enqueue"
+        }
+        outboxProcessor.enqueueTransactionUpsert(remoteWalletId, entity)
+    }
+
+    override fun scheduleSync() {
+        SharedWalletSyncWorker.enqueueOneTime(context)
+    }
+
+    override suspend fun retryTransactionSync(wallet: Wallet, transactionId: Long): Boolean {
+        val remoteWalletId = requireNotNull(wallet.remoteId?.takeIf { wallet.isShared && it.isNotBlank() })
+        val scheduled = database.withTransaction {
+            val entity = transactionDao.getById(transactionId) ?: return@withTransaction false
+            if (
+                entity.walletId != wallet.id || entity.deletedAtEpochMs != null ||
+                entity.syncStatus != SyncStatus.FAILED.name
+            ) {
+                return@withTransaction false
+            }
+            val effectiveOpId = entity.operationId?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
+            val effectiveUpdatedAt = entity.updatedAtEpochMs.takeIf { it > 0L } ?: outboxProcessor.currentEpochMs()
+            val updatedEntity = entity.copy(
+                operationId = effectiveOpId,
+                updatedAtEpochMs = effectiveUpdatedAt,
+                syncStatus = SyncStatus.PENDING.name,
+            )
+            outboxProcessor.enqueueTransactionUpsert(remoteWalletId, updatedEntity)
+            transactionDao.upsert(updatedEntity)
+            true
+        }
+        if (scheduled) SharedWalletSyncWorker.enqueueOneTime(context)
+        return scheduled
+    }
+
+    override suspend fun deleteSharedTransactionInTransaction(
+        wallet: Wallet,
+        txId: Long,
+        nowEpochMs: Long,
+    ): Boolean {
+        if (!wallet.isShared) return false
+        val entity = transactionDao.getById(txId) ?: return true
+        val domainTx = transactionMapper.toDomain(entity)
+        val userId = currentEffectiveUserId()
+        if (!SharedWalletPermissionGuard.canDeleteTransaction(wallet, domainTx, userId)) {
+            throw SharedWalletPermissionDeniedException(
+                "Permission denied: role=${wallet.sharedRole} cannot delete transaction $txId",
+            )
+        }
+        if (database.billSplitDao().hasReconciliationForTransaction(txId)) {
+            throw ReconciledTransactionException()
+        }
+        val nextUpdatedAt = maxOf(nowEpochMs, entity.updatedAtEpochMs + 1L)
+        val effectiveOpId = entity.operationId?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
+        val updatedEntity = entity.copy(
+            operationId = effectiveOpId,
+            deletedAtEpochMs = nowEpochMs,
+            updatedAtEpochMs = nextUpdatedAt,
+            syncStatus = SyncStatus.PENDING.name,
+        )
+        transactionDao.upsert(updatedEntity)
+        val remoteWalletId = wallet.remoteId?.takeIf { it.isNotBlank() }
+        if (remoteWalletId != null) {
+            outboxProcessor.enqueueTransactionSoftDelete(remoteWalletId, updatedEntity, nowEpochMs)
+        }
+        return true
+    }
+
+    override suspend fun deleteSharedTransaction(
+        wallet: Wallet,
+        txId: Long,
+        nowEpochMs: Long,
+    ): Boolean {
+        if (!wallet.isShared) return false
+        val shouldSync = database.withTransaction {
+            deleteSharedTransactionInTransaction(wallet, txId, nowEpochMs) &&
+                !wallet.remoteId.isNullOrBlank()
+        }
+        if (shouldSync) {
+            scheduleSync()
+        }
+        return true
+    }
+}

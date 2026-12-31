@@ -10,14 +10,28 @@ import com.notepay.data.datastore.AppSettingsDataStore
 import com.notepay.data.datastore.BudgetSettings
 import com.notepay.data.datastore.BudgetSettingsStore
 import com.notepay.data.local.DatabaseReadiness
+import com.notepay.data.local.LedgerAuthority
+import com.notepay.data.local.LocalWidgetLedger
+import com.notepay.data.local.NotePayDatabase
+import com.notepay.data.local.entity.TransactionEntity
+import com.notepay.data.local.entity.WalletEntity
+import com.notepay.data.mapper.TransactionMapper
+import com.notepay.data.mapper.WalletMapper
+import androidx.room.Room
+import com.notepay.domain.model.Transaction
+import com.notepay.domain.model.TransactionType
+import com.notepay.domain.model.Category
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlin.time.Instant
+import java.util.UUID
+import kotlin.test.assertFailsWith
 import com.notepay.R
 import com.notepay.data.remote.CurrencyRateRepository
 import com.notepay.data.remote.CurrencyRateSnapshot
 import com.notepay.domain.analytics.DailyPulse
 import com.notepay.domain.model.Wallet
 import com.notepay.domain.money.Money
-import com.notepay.domain.repository.TransactionRepository
-import com.notepay.domain.repository.WalletRepository
 import com.notepay.domain.usecase.GetMonthlySummaryUseCase
 import io.mockk.coEvery
 import io.mockk.verify
@@ -1240,7 +1254,7 @@ class WidgetUpdateCoordinatorTest {
         assertThat(recovered).isEqualTo(UpdateResult.COMMITTED)
         assertThat(old.await()).isEqualTo(UpdateResult.STALE_DROPPED)
         assertThat(commits).containsExactly(recoveredViews)
-        verify(exactly = 0) { oldEntry.walletRepository() }
+        verify(exactly = 0) { oldEntry.localWidgetLedger() }
     }
 
     @Test
@@ -1270,7 +1284,79 @@ class WidgetUpdateCoordinatorTest {
         assertThat(result).isEqualTo(UpdateResult.COMMITTED)
         assertThat(commits).hasSize(2)
         assertThat(commits.last().layoutId).isEqualTo(R.layout.widget_storage_unavailable)
-        verify(exactly = 0) { entry.transactionRepository() }
+        verify(exactly = 0) { entry.localWidgetLedger() }
+    }
+
+    @Test
+    fun `real Room widget snapshot excludes foreign and own shared rows in both A and B sessions`() = runTest {
+        val context = RuntimeEnvironment.getApplication()
+        val db = Room.inMemoryDatabaseBuilder(context, NotePayDatabase::class.java)
+            .addCallback(NotePayDatabase.LEDGER_CONTROL_CREATE_CALLBACK)
+            .build()
+        try {
+            val authority = LedgerAuthority(db, Dispatchers.IO)
+            val actorA = UUID.randomUUID()
+            val actorB = UUID.randomUUID()
+            val fixture = listOf(
+                Triple(1L, "LOCAL", "Personal"),
+                Triple(2L, "ACCOUNT:$actorA", "Synthetic A"),
+                Triple(3L, "ACCOUNT:$actorB", "Synthetic B"),
+                Triple(4L, "QUARANTINE", "Unknown"),
+            )
+            for ((id, scope, name) in fixture) {
+                db.walletDao().upsert(WalletEntity(
+                    id = id, scopeKey = scope, name = name, initialBalanceCents = id * 100L,
+                    iconKey = "cash", colorKey = "primary", createdAt = 1L,
+                    isShared = scope.startsWith("ACCOUNT:"), remoteId = "synthetic-$id".takeIf { scope.startsWith("ACCOUNT:") },
+                    syncStatus = if (scope.startsWith("ACCOUNT:")) "SYNCED" else "LOCAL_ONLY",
+                    sharedRole = "OWNER".takeIf { scope.startsWith("ACCOUNT:") },
+                ))
+                db.transactionDao().upsert(TransactionEntity(
+                    id = id, scopeKey = scope, amountCents = id * 100L, type = "EXPENSE", category = "OTHER",
+                    note = name, occurredAt = 500L, walletId = id, createdAt = 500L,
+                ))
+            }
+            val ledger = LocalWidgetLedger(db, authority, TransactionMapper(), WalletMapper())
+            val permitA = authority.open(authority.beginBoundary(), LedgerAuthority.VerifiedActor(actorA, "synthetic-token-a"))
+            val a = ledger.read(permitA, 0L, 1000L)
+            assertThat(a.wallets.map { it.id }).containsExactly(1L)
+            assertThat(a.transactions.map { it.amount.amountInCents }).containsExactly(100L)
+            assertThat(a.dates).hasSize(1)
+            val permitB = authority.open(authority.beginBoundary(), LedgerAuthority.VerifiedActor(actorB, "synthetic-token-b"))
+            assertFailsWith<IllegalStateException> { ledger.read(permitA, 0L, 1000L) }
+            val b = ledger.read(permitB, 0L, 1000L)
+            assertThat(b.wallets.map { it.id }).containsExactly(1L)
+            assertThat(b.transactions.map { it.amount.amountInCents }).containsExactly(100L)
+            authority.beginBoundary()
+            assertThat(ledger.currentPermit()).isNull()
+            assertFailsWith<IllegalStateException> { ledger.read(permitB, 0L, 1000L) }
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `spent glance stale permit after building financial views publishes mask not stale content`() = runTest {
+        val context = RuntimeEnvironment.getApplication()
+        val manager = mockk<AppWidgetManager>(relaxed = true)
+        val commits = mutableListOf<RemoteViews>()
+        every { manager.updateAppWidget(any<Int>(), any<RemoteViews>()) } answers { commits.add(secondArg()) }
+        val entry = createSpentGlanceEntryPoint(createWallet(1L, "Synthetic"), flowOf(createSummary(12, 123L)), flowOf(false))
+        val ledger = entry.localWidgetLedger()
+        val original = checkNotNull(ledger.currentPermit())
+        val next = mockk<LedgerAuthority.Permit>()
+        var current = original
+        every { ledger.currentPermit() } answers { current }
+        val financial = mockk<RemoteViews>()
+        val mask = mockk<RemoteViews>()
+        WidgetUpdateHelper.updateSpentGlanceWidgetsNow(
+            context, manager, intArrayOf(93), coordinator = WidgetUpdateCoordinator(),
+            entryPointProvider = { entry },
+            viewFactory = { _, _ -> current = next; financial },
+            maskFactory = { mask },
+        )
+        assertThat(commits).containsExactly(mask)
+        assertThat(commits).doesNotContain(financial)
     }
 
     private fun createSpentGlanceEntryPoint(
@@ -1278,12 +1364,24 @@ class WidgetUpdateCoordinatorTest {
         summaryFlow: Flow<GetMonthlySummaryUseCase.Summary>,
         hiddenFlow: Flow<Boolean>,
     ): WidgetEntryPoint {
-        val walletRepo = mockk<WalletRepository>(relaxed = true) {
-            every { observeActive() } returns flowOf(wallet)
-            every { observeAll() } returns flowOf(listOf(wallet))
+        val lease = mockk<LedgerAuthority.Permit>()
+        val ledger = mockk<LocalWidgetLedger> {
+            every { currentPermit() } returns lease
+            coEvery { read(eq(lease), any(), any()) } coAnswers {
+                val summary = summaryFlow.first()
+                val txs = buildList {
+                    if (summary.totalExpense.amountInCents > 0L) add(Transaction(
+                        amount = summary.totalExpense, type = TransactionType.EXPENSE, category = Category.OTHER,
+                        note = "Synthetic widget expense", occurredAt = Instant.fromEpochMilliseconds(1L), walletId = wallet.id,
+                    ))
+                    if (summary.totalIncome.amountInCents > 0L) add(Transaction(
+                        amount = summary.totalIncome, type = TransactionType.INCOME, category = Category.DEFAULT_INCOME,
+                        note = "Synthetic widget income", occurredAt = Instant.fromEpochMilliseconds(1L), walletId = wallet.id,
+                    ))
+                }
+                LocalWidgetLedger.Snapshot(listOf(wallet), txs, txs.map { it.occurredAt })
+            }
         }
-        val summaryUseCase = mockk<GetMonthlySummaryUseCase>(relaxed = true)
-        every { summaryUseCase(any(), any(), eq(wallet.id)) } returns summaryFlow
         val budgetStore = mockk<BudgetSettingsStore>(relaxed = true) {
             every { settings } returns flowOf(BudgetSettings(monthlyBudgetCents = 0L))
         }
@@ -1294,8 +1392,7 @@ class WidgetUpdateCoordinatorTest {
             every { databaseReadiness() } returns mockk<DatabaseReadiness> {
                 coEvery { ensureReady() } returns true
             }
-            every { walletRepository() } returns walletRepo
-            every { getMonthlySummaryUseCase() } returns summaryUseCase
+            every { localWidgetLedger() } returns ledger
             every { budgetSettingsStore() } returns budgetStore
             every { appSettingsDataStore() } returns settingsStore
         }
@@ -1304,12 +1401,10 @@ class WidgetUpdateCoordinatorTest {
     private fun createDailyPulseEntryPoint(
         hiddenFlow: Flow<Boolean>,
     ): WidgetEntryPoint {
-        val txRepo = mockk<TransactionRepository>(relaxed = true) {
-            every { observeAllCreatedDates() } returns flowOf(emptyList())
-            every { observeByRange(any(), any()) } returns flowOf(emptyList())
-        }
-        val walletRepo = mockk<WalletRepository>(relaxed = true) {
-            every { observeAll() } returns flowOf(emptyList())
+        val lease = mockk<LedgerAuthority.Permit>()
+        val ledger = mockk<LocalWidgetLedger> {
+            every { currentPermit() } returns lease
+            coEvery { read(eq(lease), any(), any()) } returns LocalWidgetLedger.Snapshot(emptyList(), emptyList(), emptyList())
         }
         val rateRepo = mockk<CurrencyRateRepository>(relaxed = true) {
             every { readCachedSnapshot() } returns CurrencyRateSnapshot(
@@ -1327,8 +1422,7 @@ class WidgetUpdateCoordinatorTest {
             every { databaseReadiness() } returns mockk<DatabaseReadiness> {
                 coEvery { ensureReady() } returns true
             }
-            every { transactionRepository() } returns txRepo
-            every { walletRepository() } returns walletRepo
+            every { localWidgetLedger() } returns ledger
             every { currencyRateRepository() } returns rateRepo
             every { appSettingsDataStore() } returns settingsStore
         }

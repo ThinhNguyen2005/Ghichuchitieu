@@ -9,6 +9,7 @@ import androidx.room.PrimaryKey
     tableName = "sync_outbox",
     indices = [
         Index(value = ["status", "created_at_epoch_ms"]),
+        Index(value = ["scope_key", "status", "created_at_epoch_ms"]),
     ],
 )
 data class SyncOutboxEntity(
@@ -23,6 +24,7 @@ data class SyncOutboxEntity(
     @ColumnInfo(name = "last_error") val lastError: String? = null,
     @ColumnInfo(name = "created_at_epoch_ms") val createdAtEpochMs: Long,
     @ColumnInfo(name = "updated_at_epoch_ms") val updatedAtEpochMs: Long,
+    @ColumnInfo(name = "scope_key", defaultValue = "QUARANTINE") val scopeKey: String = "QUARANTINE",
 ) {
     companion object {
         const val ENTITY_TYPE_TRANSACTION = "TRANSACTION"

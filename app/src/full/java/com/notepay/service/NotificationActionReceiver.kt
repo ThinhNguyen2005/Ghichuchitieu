@@ -9,6 +9,8 @@ import com.notepay.R
 import com.notepay.core.common.suspendRunCatching
 import com.notepay.core.platform.notification.NotificationHelper
 import com.notepay.data.local.DatabaseReadiness
+import com.notepay.data.local.LedgerAuthority
+import kotlinx.coroutines.CancellationException
 import com.notepay.data.datastore.NotificationCaptureStore
 import com.notepay.data.datastore.PendingBankNotification
 import com.notepay.domain.money.Money
@@ -34,6 +36,8 @@ class NotificationActionReceiver : BroadcastReceiver() {
 
     @Inject
     lateinit var databaseReadiness: DatabaseReadiness
+
+    @Inject lateinit var ledgerAuthority: LedgerAuthority
 
     @Inject
     lateinit var addTransaction: AddTransactionUseCase
@@ -78,28 +82,35 @@ class NotificationActionReceiver : BroadcastReceiver() {
     internal suspend fun resolvePendingDecision(
         pending: PendingBankNotification,
         approved: Boolean,
+        ingress: LedgerAuthority.Permit? = pending.ledgerEpoch?.let {
+            ledgerAuthority.permitForOrigin(it, pending.originAccountScope)
+        },
     ): Boolean? {
         if (!databaseReadiness.ensureReady()) return null
-        val operationId = pending.id
-        if (addTransaction.isAutoCaptureSaved(operationId)) return true
-        if (!approved) return false
-
-        val category = suggestCategoryUseCase.suggest(
-            pending.note,
-            pending.type == TransactionType.INCOME,
-        )
-        val transaction = Transaction(
-            id = 0L,
-            amount = Money(pending.amountCents),
-            type = pending.type,
-            category = category,
-            note = pending.note,
-            occurredAt = Instant.fromEpochMilliseconds(pending.createdAtMillis),
-            walletId = pending.walletId,
-            isAutoCapture = true,
-            operationId = operationId,
-        )
-        return addTransaction.addPendingAutoCapture(transaction).isSuccess.takeIf { it }
+        if (ingress == null) return null
+        if (pending.ledgerEpoch != ingress.epoch ||
+            pending.originAccountScope != ingress.accountScope ||
+            ledgerAuthority.permit.value !== ingress
+        ) return null
+        return ledgerAuthority.withOrigin(ingress) {
+            // Validate the origin before checking an operation receipt or numeric wallet ID.
+            val operationId = pending.id
+            if (addTransaction.isAutoCaptureSaved(operationId)) return@withOrigin true
+            if (!approved) return@withOrigin false
+            val category = suggestCategoryUseCase.suggest(pending.note, pending.type == TransactionType.INCOME)
+            val transaction = Transaction(
+                id = 0L,
+                amount = Money(pending.amountCents),
+                type = pending.type,
+                category = category,
+                note = pending.note,
+                occurredAt = Instant.fromEpochMilliseconds(pending.createdAtMillis),
+                walletId = pending.walletId,
+                isAutoCapture = true,
+                operationId = operationId,
+            )
+            addTransaction.addPendingAutoCapture(transaction).isSuccess.takeIf { it }
+        }
     }
 
     override fun onReceive(context: Context, intent: Intent?) {
@@ -107,17 +118,24 @@ class NotificationActionReceiver : BroadcastReceiver() {
         val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val notificationId = intent.getIntExtra("notification_id", -1)
 
+        val origin = intent.getStringExtra("ledger_epoch")?.let {
+            ledgerAuthority.permitForOrigin(it, intent.getStringExtra("origin_account_scope"))
+        }
+        if (intent.action != "com.notepay.ACTION_IGNORE_SUBSCRIPTION" && origin == null) {
+            showStatus(context, notificationManager, notificationId, context.getString(R.string.autocapture_stale_origin))
+            return
+        }
         when (intent.action) {
-            "com.notepay.ACTION_SAVE_TRANSACTION" -> handleSaveTransaction(context, notificationManager, notificationId, intent)
+            "com.notepay.ACTION_SAVE_TRANSACTION" -> handleSaveTransaction(context, notificationManager, notificationId, intent, checkNotNull(origin))
             "com.notepay.ACTION_IGNORE_TRANSACTION" -> {
                 val pendingId = intent.getStringExtra("pending_id")
                 if (!pendingId.isNullOrBlank()) {
-                    handlePendingDecision(context, notificationManager, notificationId, pendingId, approved = false)
+                    handlePendingDecision(context, notificationManager, notificationId, pendingId, approved = false, origin = checkNotNull(origin))
                 } else if (notificationId != -1) {
                     notificationManager.cancel(notificationId)
                 }
             }
-            "com.notepay.ACTION_ADD_SUBSCRIPTION" -> handleAddSubscription(context, notificationManager, notificationId, intent)
+            "com.notepay.ACTION_ADD_SUBSCRIPTION" -> handleAddSubscription(context, notificationManager, notificationId, intent, checkNotNull(origin))
             "com.notepay.ACTION_IGNORE_SUBSCRIPTION" -> {
                 if (notificationId != -1) notificationManager.cancel(notificationId)
             }
@@ -129,40 +147,14 @@ class NotificationActionReceiver : BroadcastReceiver() {
         notificationManager: NotificationManager,
         notificationId: Int,
         intent: Intent,
+        origin: LedgerAuthority.Permit,
     ) {
-        val pendingId = intent.getStringExtra("pending_id")
-        if (!pendingId.isNullOrBlank()) {
-            handlePendingDecision(context, notificationManager, notificationId, pendingId, approved = true)
-            return
-        }
-        val amountCents = intent.getLongExtra("amount_cents", 0L)
-        val typeStr = intent.getStringExtra("type") ?: return
-        val note = intent.getStringExtra("note") ?: ""
-        val walletId = intent.getLongExtra("wallet_id", -1L)
-        if (walletId == -1L || amountCents == 0L) return
-        val type = runCatching { TransactionType.valueOf(typeStr) }.getOrNull() ?: return
-        val category = suggestCategoryUseCase.suggest(note, type == TransactionType.INCOME)
-        val transaction = Transaction(
-            id = 0L,
-            amount = Money(amountCents),
-            type = type,
-            category = category,
-            note = note,
-            occurredAt = Clock.System.now(),
-            walletId = walletId,
-            isAutoCapture = true,
-        )
-        launchStorageAction(context, notificationManager, notificationId) {
-            val result = try {
-                withTimeout(GO_ASYNC_TIMEOUT_MILLIS) {
-                    suspendRunCatching { addTransaction(transaction) }.getOrNull()
-                }
-            } catch (_: TimeoutCancellationException) {
-                null
-            }
-            val message = if (result?.isSuccess == true) R.string.autocapture_save_success else R.string.autocapture_save_error
-            showStatus(context, notificationManager, notificationId, context.getString(message))
-            if (notificationId != -1) notificationManager.cancel(notificationId)
+        val id = intent.getStringExtra("pending_id")
+        if (!id.isNullOrBlank()) {
+            handlePendingDecision(context, notificationManager, notificationId, id, approved = true, origin = origin)
+        } else {
+            // Old raw amount/ID broadcasts have no durable capture identity.
+            showStatus(context, notificationManager, notificationId, context.getString(R.string.autocapture_stale_origin))
         }
     }
 
@@ -171,6 +163,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
         notificationManager: NotificationManager,
         notificationId: Int,
         intent: Intent,
+        origin: LedgerAuthority.Permit,
     ) {
         val name = intent.getStringExtra("name") ?: return
         val amountCents = intent.getLongExtra("amount_cents", 0L)
@@ -186,7 +179,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
             note = context.getString(R.string.autocapture_subscription_default_note),
             isActive = true,
         )
-        launchStorageAction(context, notificationManager, notificationId) {
+        launchStorageAction(context, notificationManager, notificationId, origin) {
             val result = try {
                 withTimeout(GO_ASYNC_TIMEOUT_MILLIS) {
                     suspendRunCatching { subscriptionRepository.upsert(subscription) }
@@ -194,6 +187,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
             } catch (_: TimeoutCancellationException) {
                 Result.failure(IllegalStateException("Subscription save timed out"))
             }
+            if (ledgerAuthority.permit.value !== origin) return@launchStorageAction
             val message = if (result.isSuccess) R.string.autocapture_subscription_success else R.string.autocapture_subscription_error
             showStatus(context, notificationManager, notificationId, context.getString(message))
             if (notificationId != -1) notificationManager.cancel(notificationId)
@@ -208,6 +202,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
         context: Context,
         notificationManager: NotificationManager,
         notificationId: Int,
+        origin: LedgerAuthority.Permit,
         action: suspend () -> Unit,
     ) {
         val pendingResult = goAsync()
@@ -217,7 +212,12 @@ class NotificationActionReceiver : BroadcastReceiver() {
                     showStatus(context, notificationManager, notificationId, context.getString(R.string.storage_capture_paused))
                     return@launch
                 }
-                action()
+                if (ledgerAuthority.permit.value !== origin) return@launch
+                ledgerAuthority.withOrigin(origin) { action() }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                showStatus(context, notificationManager, notificationId, context.getString(R.string.autocapture_stale_origin))
             } finally {
                 pendingResult.finish()
             }
@@ -230,13 +230,14 @@ class NotificationActionReceiver : BroadcastReceiver() {
         notificationId: Int,
         pendingId: String,
         approved: Boolean,
+        origin: LedgerAuthority.Permit,
     ) {
-        launchStorageAction(context, notificationManager, notificationId) {
+        launchStorageAction(context, notificationManager, notificationId, origin) {
             val decisionResult = try {
                 withTimeout(GO_ASYNC_TIMEOUT_MILLIS) {
                     suspendRunCatching {
-                        notificationCaptureStore.processPendingDecision(pendingId) { pending ->
-                            resolvePendingDecision(pending, approved)
+                        notificationCaptureStore.processPendingDecision(pendingId, stillCurrent = { ledgerAuthority.permit.value === origin }) { pending ->
+                            resolvePendingDecision(pending, approved, origin)
                         }
                     }
                 }
@@ -244,6 +245,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
                 showStatus(context, notificationManager, notificationId, context.getString(R.string.autocapture_save_error))
                 return@launchStorageAction
             }
+            if (ledgerAuthority.permit.value !== origin) return@launchStorageAction
             val decision = decisionResult.getOrNull()
             if (decisionResult.isFailure) {
                 showStatus(context, notificationManager, notificationId, context.getString(R.string.autocapture_save_error))
@@ -263,7 +265,10 @@ class NotificationActionReceiver : BroadcastReceiver() {
                     if (notificationId != -1) notificationManager.cancel(notificationId)
                 }
                 null -> {
-                    showStatus(context, notificationManager, notificationId, context.getString(R.string.autocapture_save_error))
+                    val message = if (decision.pending.ledgerEpoch != origin.epoch ||
+                        decision.pending.originAccountScope != origin.accountScope) R.string.autocapture_stale_origin
+                    else R.string.autocapture_save_error
+                    showStatus(context, notificationManager, notificationId, context.getString(message))
                 }
             }
         }

@@ -2,6 +2,8 @@ package com.notepay.feature.debt.management
 
 import android.content.res.Configuration
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -43,6 +45,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -79,10 +83,14 @@ import com.notepay.feature.debt.management.sheet.CreateDebtBottomSheet
 import com.notepay.feature.debt.detail.DebtDetailScreen
 import com.notepay.feature.debt.management.component.DebtItemCard
 import com.notepay.feature.debt.management.component.DebtSummaryCard
+import com.notepay.feature.debt.DebtRecoveryHeader
+import com.notepay.feature.debt.DebtRecoveryRow
 import com.notepay.core.designsystem.theme.AppTheme
 import com.notepay.core.designsystem.theme.NotePayTheme
 import com.notepay.core.navigation.NotePayAnimatedContent
 import kotlin.time.Instant
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
 @Composable
@@ -95,16 +103,53 @@ fun DebtManagementScreen(
     onClearShowCreate: () -> Unit = {},
     viewModel: DebtViewModel = hiltViewModel(),
 ) {
-    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val collectedState by viewModel.uiState.collectAsStateWithLifecycle()
+    val admitted by viewModel.routeAdmitted.collectAsStateWithLifecycle(initialValue = viewModel.isRouteCurrent())
+    val routeCurrent = admitted && viewModel.isRouteCurrent()
+    val uiState = if (routeCurrent) collectedState else DebtUiState(isLoading = true)
     val coroutineScope = rememberCoroutineScope()
+    var reviewRequestId by rememberSaveable { mutableStateOf<String?>(null) }
+    DisposableEffect(viewModel) {
+        onDispose { reviewRequestId?.let(viewModel::cancelLocalReviewPicker) }
+    }
+    // Separate registry key per request. A result from a disposed/recreated
+    // picker cannot be interpreted as a newer same-route export.
+    reviewRequestId?.takeIf { routeCurrent }?.let { requestId ->
+        key(requestId) {
+            val launcher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+                viewModel.finishLocalReviewExport(requestId, uri)
+                if (reviewRequestId == requestId) reviewRequestId = null
+            }
+            DisposableEffect(requestId) {
+                onDispose { viewModel.cancelLocalReviewPicker(requestId) }
+            }
+            LaunchedEffect(requestId) {
+                if (viewModel.claimLocalReviewPicker(requestId)) {
+                    try {
+                        launcher.launch("notepay-local-debt-review.txt")
+                    } catch (_: Exception) {
+                        viewModel.localReviewPickerUnavailable(requestId)
+                        if (reviewRequestId == requestId) reviewRequestId = null
+                    }
+                } else if (reviewRequestId == requestId) reviewRequestId = null
+            }
+        }
+    }
+    LaunchedEffect(routeCurrent) {
+        if (!routeCurrent) {
+            reviewRequestId?.let(viewModel::cancelLocalReviewPicker)
+            reviewRequestId = null
+        }
+    }
+
     val debtCreatedMsg = stringResource(R.string.debt_create_success)
     val viewDebtLabel = stringResource(R.string.action_view_debt)
 
     var showCreateSheet by rememberSaveable { mutableStateOf(false) }
     var isSearchActive by remember { mutableStateOf(false) }
 
-    LaunchedEffect(initialShowCreate) {
-        if (initialShowCreate) {
+    LaunchedEffect(initialShowCreate, routeCurrent) {
+        if (initialShowCreate && routeCurrent) {
             showCreateSheet = true
             onClearShowCreate()
         }
@@ -117,7 +162,14 @@ fun DebtManagementScreen(
 
     // Khoản nợ đang chọn có thể bị xóa hoặc rơi ra khỏi bộ lọc hiện tại — khi đó pane phải
     // quay về trạng thái chờ thay vì cố hiển thị một bản ghi không còn tồn tại.
-    val resolvedDebtId = selectedDebtId?.let { id ->
+    LaunchedEffect(routeCurrent) {
+        if (!routeCurrent) {
+            showCreateSheet = false
+            selectedDebtId = null
+        }
+    }
+
+    val resolvedDebtId = selectedDebtId?.takeIf { routeCurrent }?.let { id ->
         if (uiState.isLoading) {
             id
         } else {
@@ -132,6 +184,7 @@ fun DebtManagementScreen(
 
     LaunchedEffect(viewModel) {
         viewModel.events.collect { event ->
+            if (!viewModel.isRouteCurrent()) return@collect
             when (event) {
                 is DebtUiEvent.DebtCreated -> {
                     showCreateSheet = false
@@ -143,10 +196,8 @@ fun DebtManagementScreen(
                                 type = FeedbackType.Success,
                                 duration = FeedbackDuration.Long,
                                 onAction = {
-                                    if (isTwoPane) {
-                                        selectedDebtId = event.debtId
-                                    } else {
-                                        onDebtClick(event.debtId)
+                                    if (viewModel.isRouteCurrent()) {
+                                        if (isTwoPane) selectedDebtId = event.debtId else onDebtClick(event.debtId)
                                     }
                                 },
                             ),
@@ -174,15 +225,34 @@ fun DebtManagementScreen(
         onTabSelected = viewModel::setTab,
         onToggleUnsettled = { viewModel.setOnlyUnsettled(!uiState.onlyUnsettled) },
         onDebtClick = { debtId ->
-            if (isTwoPane) selectedDebtId = debtId else onDebtClick(debtId)
+            if (viewModel.isRouteCurrent()) {
+                if (isTwoPane) selectedDebtId = debtId else onDebtClick(debtId)
+            }
         },
-        onAddClick = { showCreateSheet = true },
+        onAddClick = { if (viewModel.isRouteCurrent()) showCreateSheet = true },
         onClosePane = { selectedDebtId = null },
+        onLocalReviewExport = if (routeCurrent && reviewRequestId == null) {
+            {
+                coroutineScope.launch {
+                    val requestId = viewModel.beginLocalReviewExport()
+                    if (requestId != null) {
+                        try {
+                            ensureActive()
+                            if (viewModel.isRouteCurrent()) reviewRequestId = requestId
+                            else viewModel.cancelLocalReviewPicker(requestId)
+                        } catch (cancelled: CancellationException) {
+                            viewModel.cancelLocalReviewPicker(requestId)
+                            throw cancelled
+                        }
+                    }
+                }
+            }
+        } else null,
         onFeedback = onFeedback,
         modifier = modifier,
     )
 
-    if (showCreateSheet) {
+    if (showCreateSheet && routeCurrent) {
         CreateDebtBottomSheet(
             wallets = uiState.wallets,
             onDismiss = { showCreateSheet = false },
@@ -224,6 +294,7 @@ fun DebtManagementContent(
     onClosePane: () -> Unit,
     modifier: Modifier = Modifier,
     onFeedback: suspend (UiFeedback) -> Boolean = { false },
+    onLocalReviewExport: (() -> Unit)? = null,
 ) {
     // Không còn Scaffold: màn này tự dựng top bar + FAB, nhờ vậy ở Expanded có thể chia
     // danh sách và chi tiết thành hai pane mà không sinh thêm một lớp inset lồng nhau.
@@ -287,6 +358,7 @@ fun DebtManagementContent(
                         onToggleUnsettled = onToggleUnsettled,
                         onDebtClick = onDebtClick,
                         onAddClick = onAddClick,
+                        onLocalReviewExport = onLocalReviewExport,
                         modifier = Modifier.fillMaxSize(),
                     )
 
@@ -332,6 +404,7 @@ private fun DebtListPane(
     onToggleUnsettled: () -> Unit,
     onDebtClick: (Long) -> Unit,
     onAddClick: () -> Unit,
+    onLocalReviewExport: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     Column(modifier = modifier) {
@@ -407,7 +480,7 @@ private fun DebtListPane(
 
         // Danh sách nội dung
         NotePayAnimatedContent(
-            targetState = Triple(uiState.isLoading, uiState.debts.isEmpty(), uiState.selectedTab to uiState.onlyUnsettled),
+            targetState = Triple(uiState.isLoading, uiState.debts.isEmpty() && !uiState.hasReviewHistory, uiState.selectedTab to uiState.onlyUnsettled),
             modifier = Modifier.fillMaxSize(),
             label = "debt-list-content",
         ) { (isLoading, isEmpty, _) ->
@@ -494,6 +567,37 @@ private fun DebtListPane(
                         DebtSummaryCard(
                             summary = uiState.summary
                         )
+                    }
+                }
+
+                if (uiState.hasReviewHistory) {
+                    // Recovery-only content does not use the overlay FAB: keep the
+                    // normal local creation action visible and scroll-accessible,
+                    // separate from all non-actionable historical rows.
+                    if (uiState.debts.isEmpty()) {
+                        item(key = "debt-recovery-add") {
+                            Button(
+                                onClick = onAddClick,
+                                modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 56.dp),
+                                shape = AppTheme.shapes.capsule,
+                            ) {
+                                Icon(Icons.Rounded.Add, contentDescription = null)
+                                Text(
+                                    text = stringResource(R.string.debt_action_add),
+                                    modifier = Modifier.padding(start = 8.dp),
+                                )
+                            }
+                        }
+                    }
+                    item(key = "debt-recovery-header") {
+                        DebtRecoveryHeader(
+                            onExportLocal = onLocalReviewExport?.takeIf { uiState.reviewMetadata?.hasExportableCounts == true },
+                            hasSharedHistory = uiState.recoveryRecords.any { it.isSharedHistory },
+                            metadata = uiState.reviewMetadata,
+                        )
+                    }
+                    items(uiState.recoveryRecords, key = { "debt-recovery-${it.debtId}" }) {
+                        DebtRecoveryRow(it)
                     }
                 }
 

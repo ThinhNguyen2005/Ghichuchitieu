@@ -18,8 +18,7 @@ import com.notepay.domain.model.CurrencyConverter
 import com.notepay.domain.model.Transaction
 import com.notepay.domain.money.Money
 import com.notepay.domain.model.TransactionType
-import com.notepay.domain.repository.TransactionRepository
-import com.notepay.domain.repository.WalletRepository
+import com.notepay.data.local.LocalWidgetLedger
 import com.notepay.core.platform.notification.NotificationHelper
 import com.notepay.core.designsystem.formatter.MoneyFormatter
 import com.notepay.core.designsystem.util.localizedName
@@ -36,8 +35,7 @@ class WeeklyDigestWorker @AssistedInject constructor(
     @Assisted private val context: Context,
     @Assisted workerParams: WorkerParameters,
     private val appSettingsDataStore: AppSettingsDataStore,
-    private val transactionRepository: TransactionRepository,
-    private val walletRepository: WalletRepository,
+    private val localLedger: LocalWidgetLedger,
     private val currencyRateRepository: CurrencyRateRepository,
     private val databaseReadiness: DatabaseReadiness,
 ) : CoroutineWorker(context, workerParams) {
@@ -55,10 +53,10 @@ class WeeklyDigestWorker @AssistedInject constructor(
         val sevenDaysAgo = now - 7.days
         val fourteenDaysAgo = now - 14.days
 
-        val allTransactions = transactionRepository
-            .observeByRange(fourteenDaysAgo.toEpochMilliseconds(), now.toEpochMilliseconds())
-            .firstOrNull() ?: emptyList()
-        val wallets = walletRepository.observeAll().firstOrNull().orEmpty()
+        val permit=localLedger.currentPermit() ?: return Result.success()
+        val snapshot=localLedger.read(permit,fourteenDaysAgo.toEpochMilliseconds(),now.toEpochMilliseconds())
+        val allTransactions=snapshot.transactions
+        val wallets=snapshot.wallets
         val walletCurrencyById = wallets.associate { it.id to it.currencyCode }
         val vndRates = suspendRunCatching { currencyRateRepository.getVndRatesOrFallback().rates }.getOrNull()
 
@@ -110,7 +108,7 @@ class WeeklyDigestWorker @AssistedInject constructor(
         val canNotify = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
             PackageManager.PERMISSION_GRANTED
-        if (canNotify) {
+        if (canNotify && localLedger.currentPermit()===permit) {
             NotificationHelper.sendWeeklyDigest(
                 context = context,
                 totalSpentFormatted = MoneyFormatter.format(totalExpenseThisWeek),

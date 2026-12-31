@@ -2,6 +2,8 @@ package com.notepay.feature.assets.main
 
 import android.content.Context
 import androidx.lifecycle.SavedStateHandle
+import com.notepay.data.local.LedgerAuthority
+import com.notepay.data.local.LedgerUiOrigin
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.notepay.core.common.suspendRunCatching
@@ -41,6 +43,7 @@ class QuickTransferViewModel @Inject constructor(
     private val transferBetweenWalletsUseCase: TransferBetweenWalletsUseCase,
     private val currencyRateRepository: CurrencyRateRepository,
     savedStateHandle: SavedStateHandle,
+    private val ledgerAuthority: LedgerAuthority? = null,
 ) : ViewModel() {
 
     internal data class WalletSnapshot(
@@ -69,7 +72,9 @@ class QuickTransferViewModel @Inject constructor(
     private val _feedback = MutableSharedFlow<UiFeedback>(extraBufferCapacity = 1)
     val feedback = _feedback.asSharedFlow()
 
+    private val ledgerOrigin=LedgerUiOrigin(ledgerAuthority,savedStateHandle)
     private val transferController = TransferFormController(
+        ledgerOrigin = ledgerOrigin,
         scope = viewModelScope,
         context = context,
         transferBetweenWalletsUseCase = transferBetweenWalletsUseCase,

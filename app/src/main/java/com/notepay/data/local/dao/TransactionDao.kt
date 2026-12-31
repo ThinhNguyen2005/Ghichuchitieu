@@ -4,7 +4,6 @@ import androidx.room.Dao
 import androidx.room.Query
 import androidx.room.Upsert
 import com.notepay.data.local.entity.TransactionEntity
-import com.notepay.data.local.model.WalletBalanceEntry
 import com.notepay.data.local.model.WalletStatsProjection
 import kotlinx.coroutines.flow.Flow
 
@@ -13,6 +12,10 @@ import kotlinx.coroutines.flow.Flow
 interface TransactionDao {
     @Query("SELECT * FROM transactions WHERE deleted_at_epoch_ms IS NULL")
     suspend fun getAll(): List<TransactionEntity>
+
+    // Include tombstones and a pending/failed row even if its outbox item is lost.
+    @Query("SELECT EXISTS(SELECT 1 FROM transactions WHERE sync_status NOT IN ('LOCAL_ONLY', 'SYNCED'))")
+    suspend fun hasUnresolvedForRestore(): Boolean
 
     @Query("DELETE FROM transactions")
     suspend fun deleteAll()
@@ -31,10 +34,6 @@ interface TransactionDao {
 
     @Query("SELECT * FROM transactions WHERE wallet_id = :walletId AND deleted_at_epoch_ms IS NULL ORDER BY occurred_at DESC")
     fun observeByWallet(walletId: Long): Flow<List<TransactionEntity>>
-
-    /** Includes transfer legs, excludes tombstones, and reads only balance-relevant fields. */
-    @Query("SELECT amount_cents AS amountCents, type FROM transactions WHERE wallet_id = :walletId AND deleted_at_epoch_ms IS NULL")
-    suspend fun getBalanceEntries(walletId: Long): List<WalletBalanceEntry>
 
     @Query("""
         SELECT * FROM transactions

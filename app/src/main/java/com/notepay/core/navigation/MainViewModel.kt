@@ -181,6 +181,8 @@ class MainViewModel @Inject constructor(
         }
     }
 
+    fun openBackupRecovery() { _pendingRoute.value = Route.BackupRestore.path }
+
     fun onRouteHandled() {
         _pendingRoute.value = null
     }

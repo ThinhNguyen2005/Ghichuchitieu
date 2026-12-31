@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ledger_action_stale">The ledger or account changed. Reopen this screen and review the current data before trying again.</string>
+    <string name="natural_entry_atomic_error">The batch save could not be confirmed. Review existing transactions; your drafts are retained.</string>
+</resources>

@@ -3,7 +3,7 @@ package com.notepay.domain.usecase
 import com.google.common.truth.Truth.assertThat
 import com.notepay.domain.model.Category
 import com.notepay.domain.model.SharedWalletRole
-import com.notepay.domain.model.SyncStatus
+import com.notepay.domain.model.SharedTransferUnsupportedException
 import com.notepay.domain.model.Transaction
 import com.notepay.domain.model.TransactionType
 import com.notepay.domain.model.Wallet
@@ -219,32 +219,12 @@ class TransferBetweenWalletsUseCaseTest {
     }
 
     @Test
-    fun `prepares and saves shared transfer pair via SharedTransactionSyncPort`() = runTest(dispatcher) {
-        val sharedFrom = sampleWallet(
-            id = 1L,
-            isShared = true,
-            remoteId = "remote-shared-1",
-            sharedRole = SharedWalletRole.EDITOR,
-        )
+    fun `rejects mixed shared transfer before prepare or any write`() = runTest(dispatcher) {
+        val sharedFrom = sampleWallet(id = 1L, isShared = true, remoteId = "remote-shared-1",
+            sharedRole = SharedWalletRole.EDITOR)
         val personalTo = sampleWallet(id = 2L)
-        val outgoingSlot = slot<Transaction>()
-        val incomingSlot = slot<Transaction>()
         coEvery { walletRepository.getById(1L) } returns sharedFrom
         coEvery { walletRepository.getById(2L) } returns personalTo
-        every { sharedSyncPort.prepareTransactionForUpsert(sharedFrom, any(), isNull(), any()) } answers {
-            secondArg<Transaction>().copy(operationId = "op-shared-out", syncStatus = SyncStatus.PENDING)
-        }
-        every { sharedSyncPort.prepareTransactionForUpsert(personalTo, any(), isNull(), any()) } answers {
-            secondArg()
-        }
-        coEvery {
-            sharedSyncPort.saveSharedTransferPair(sharedFrom, personalTo, any())
-        } coAnswers {
-            thirdArg<suspend () -> Pair<Long, Long>>().invoke()
-        }
-        coEvery {
-            transactionRepository.upsertTransferPair(capture(outgoingSlot), capture(incomingSlot))
-        } returns (51L to 52L)
 
         val result = fullUseCase(
             fromWalletId = 1L,
@@ -254,13 +234,10 @@ class TransferBetweenWalletsUseCaseTest {
             incomingNote = "in",
             occurredAt = occurredAt,
         )
-
-        assertThat(result.isSuccess).isTrue()
-        verify(exactly = 1) { sharedSyncPort.prepareTransactionForUpsert(sharedFrom, any(), isNull(), any()) }
-        verify(exactly = 1) { sharedSyncPort.prepareTransactionForUpsert(personalTo, any(), isNull(), any()) }
-        coVerify(exactly = 1) { sharedSyncPort.saveSharedTransferPair(sharedFrom, personalTo, any()) }
-        assertThat(outgoingSlot.captured.operationId).isEqualTo("op-shared-out")
-        assertThat(outgoingSlot.captured.syncStatus).isEqualTo(SyncStatus.PENDING)
+        assertThat(result.exceptionOrNull()).isInstanceOf(SharedTransferUnsupportedException::class.java)
+        verify(exactly = 0) { sharedSyncPort.prepareTransactionForUpsert(any(), any(), any(), any()) }
+        coVerify(exactly = 0) { sharedSyncPort.saveSharedTransferPair(any(), any(), any()) }
+        coVerify(exactly = 0) { transactionRepository.upsertTransferPair(any(), any()) }
     }
 
     private fun sampleWallet(

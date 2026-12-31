@@ -4,24 +4,17 @@ import android.content.Context
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.notepay.R
 import com.notepay.ai.OnDeviceBudgetAdvisor
+import com.notepay.data.local.LedgerAuthority
 import com.notepay.core.common.suspendRunCatching
-import com.notepay.core.designsystem.feedback.FeedbackDuration
-import com.notepay.core.designsystem.feedback.FeedbackType
 import com.notepay.core.designsystem.feedback.UiFeedback
 import com.notepay.core.designsystem.util.localizedName
 import com.notepay.data.datastore.AdvisorFeedbackStore
 import com.notepay.data.remote.CurrencyRateRepository
 import com.notepay.domain.analytics.AdvisorAvailability
-import com.notepay.domain.analytics.AdvisorCategorySummary
-import com.notepay.domain.analytics.AdvisorProvider
-import com.notepay.domain.analytics.BudgetAdvisorInput
-import com.notepay.domain.analytics.BudgetAdvisorResult
 import com.notepay.domain.analytics.CategoryExpenseShare
 import com.notepay.domain.analytics.LongTermTrendAnalyzer
 import com.notepay.domain.analytics.SpendingForecastEngine
-import com.notepay.domain.analytics.SpendingPrediction
 import com.notepay.domain.analytics.StatsAdviceInput
 import com.notepay.domain.analytics.StatsInsightsCalculator
 import com.notepay.domain.analytics.StatsPeriod
@@ -43,7 +36,6 @@ import com.notepay.domain.usecase.DetectSubscriptionUseCase
 import com.notepay.feature.stats.main.component.StatsInsightsUiMapper
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -90,9 +82,10 @@ class StatsViewModel internal constructor(
     private val subscriptionRepo: SubscriptionRepository,
     private val advisorFeedbackStore: AdvisorFeedbackStore,
     @param:ApplicationContext private val context: Context,
-    private val budgetAdvisor: OnDeviceBudgetAdvisor,
+    budgetAdvisor: OnDeviceBudgetAdvisor,
     savedStateHandle: SavedStateHandle = SavedStateHandle(),
     private val clock: Clock = Clock.System,
+    private val ledgerAuthority: LedgerAuthority? = null,
 ) : ViewModel() {
 
     @Inject
@@ -105,8 +98,10 @@ class StatsViewModel internal constructor(
         budgetAdvisor: OnDeviceBudgetAdvisor,
         savedStateHandle: SavedStateHandle,
         currencyRateRepository: CurrencyRateRepository,
-    ) : this(currencyRateRepository, transactionRepo, walletRepo, subscriptionRepo, advisorFeedbackStore, context, budgetAdvisor, savedStateHandle, Clock.System)
+        ledgerAuthority: LedgerAuthority,
+    ) : this(currencyRateRepository, transactionRepo, walletRepo, subscriptionRepo, advisorFeedbackStore, context, budgetAdvisor, savedStateHandle, Clock.System, ledgerAuthority)
 
+    private val advisorOrigin = StatsAdvisorOrigin(ledgerAuthority)
     private val zone = TimeZone.currentSystemDefault()
     private val today: LocalDate
         get() = clock.now().toLocalDateTime(zone).date
@@ -152,10 +147,18 @@ class StatsViewModel internal constructor(
                 .onStart { emit(StatsQuerySnapshot(range, transactions = null)) }
         }
 
-    private val _localAdvisor = MutableStateFlow(LocalAdvisorUiState())
     private val longTermTrendAnalyzer = LongTermTrendAnalyzer()
     private val advisorLock = Any()
-    private var latestAdvisorRequest: AdvisorRequest? = null
+    private val advisorController = StatsAdvisorController(
+        scope = viewModelScope,
+        context = context,
+        budgetAdvisor = budgetAdvisor,
+        origin = advisorOrigin,
+        currentPeriod = { _periodSelection.value.period },
+        currentToday = { today },
+        emitFeedback = { _feedback.tryEmit(it) },
+        lock = advisorLock,
+    )
 
     init {
         viewModelScope.launch { refreshAdvisorAvailability() }
@@ -170,7 +173,7 @@ class StatsViewModel internal constructor(
         val previousToday = lastKnownToday
         val updatedToday = today
         if (updatedToday != previousToday) {
-            updateAdvisorRequest(null)
+            advisorController.updateRequest(null)
             lastKnownToday = updatedToday
             val current = _periodSelection.value.period
             val wasViewingPreviousMonth = current.range == StatsRange.MONTH && current.contains(previousToday)
@@ -201,7 +204,7 @@ class StatsViewModel internal constructor(
         if (querySnapshot.range != computeStatsQueryRange(period, currentToday, zone) ||
             querySnapshot.transactions == null
         ) {
-            updateAdvisorRequest(null)
+            advisorController.updateRequest(null)
             return@combine StatsUiState(currentPeriod = period, trendWindow = filters.trendWindow)
         }
         val allTransactions = querySnapshot.transactions
@@ -285,8 +288,9 @@ class StatsViewModel internal constructor(
 
         // 5. Phát hiện khoản chi định kỳ chưa được đăng ký.
         val detectedSubscriptions = if (snapshot.isViewingCurrentMonth) {
+            val localWalletIds=wallets.filter { !it.isShared && it.remoteId==null }.map { it.id }.toSet()
             DetectSubscriptionUseCase(
-                transactions = allTransactions,
+                transactions = allTransactions.filter { it.walletId in localWalletIds },
                 activeSubscriptionNames = subscriptions.filter { it.isActive }.map { it.name },
                 displayNameOf = { category -> category.localizedName(context) },
                 zone = zone,
@@ -335,7 +339,7 @@ class StatsViewModel internal constructor(
         }
 
         // 7. Ghi lại đầu vào trợ lý AI; đổi dữ liệu thì kết quả cũ không còn giá trị.
-        updateAdvisorRequest(
+        advisorController.updateRequest(
             prediction?.let { value ->
                 AdvisorRequest(
                     period = period,
@@ -371,6 +375,7 @@ class StatsViewModel internal constructor(
             period = period,
             selectedCategory = null,
             currentToday = currentToday,
+            zone = zone,
         )
         val periodIncomeBars = buildPeriodBarPoints(
             transactions = snapshot.filteredTransactions,
@@ -378,6 +383,7 @@ class StatsViewModel internal constructor(
             period = period,
             selectedCategory = null,
             currentToday = currentToday,
+            zone = zone,
         )
 
         val periodStart = period.start
@@ -433,121 +439,22 @@ class StatsViewModel internal constructor(
 
     val state: StateFlow<StatsUiState> = combine(
         baseState,
-        _localAdvisor,
+        advisorController.state,
         _periodSelection,
     ) { base, advisor, selection ->
-        // Selection is also observed on Main; don't expose a completed snapshot
-        // for the previous period while the background calculation catches up.
-        if (base.currentPeriod != selection.period) {
-            return@combine loadingStatsState(selection.period, base.trendWindow, advisor.availability)
-        }
-        if (base.isLoading) {
-            return@combine base.copy(localAdvisor = LocalAdvisorUiState(availability = advisor.availability))
-        }
-        val effectiveCategory = selection.selectedCategory
-        if (effectiveCategory == null) {
-            base.copy(
-                localAdvisor = advisor,
-                selectedCategory = null,
-            )
-        } else {
-            val currentToday = today
-            base.copy(
-                localAdvisor = advisor,
-                selectedCategory = effectiveCategory,
-                periodExpenseBars = buildPeriodBarPoints(
-                    transactions = base.transactions,
-                    type = TransactionType.EXPENSE,
-                    period = base.currentPeriod,
-                    selectedCategory = effectiveCategory,
-                    currentToday = currentToday,
-                ),
-                periodIncomeBars = buildPeriodBarPoints(
-                    transactions = base.transactions,
-                    type = TransactionType.INCOME,
-                    period = base.currentPeriod,
-                    selectedCategory = effectiveCategory,
-                    currentToday = currentToday,
-                ),
-            )
-        }
+        mergeStatsSelection(base, advisor, selection, { today }, zone)
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = baseState.value.copy(
-            localAdvisor = _localAdvisor.value,
+            localAdvisor = advisorController.state.value,
             selectedCategory = _periodSelection.value.selectedCategory,
         ),
     )
 
-    fun generateLocalAdvice() {
-        val request = synchronized(advisorLock) {
-            val current = latestAdvisorRequest ?: return
-            if (!isCurrentAdvisorRequest(current) || _localAdvisor.value.status == LocalAdvisorStatus.RUNNING) return
-            _localAdvisor.update { it.copy(status = LocalAdvisorStatus.RUNNING, result = null) }
-            current
-        }
-        viewModelScope.launch {
-            try {
-                if (!synchronized(advisorLock) { isCurrentAdvisorRequest(request) }) return@launch
-                val result = budgetAdvisor.generate(request.toAdvisorInput(context))
-                synchronized(advisorLock) {
-                    if (!isCurrentAdvisorRequest(request)) return@synchronized
-                    _localAdvisor.update { current -> result.toUiState(current.availability) }
-                }
-            } catch (cancelled: CancellationException) {
-                resetLocalAdviceAfterFailure(request)
-                throw cancelled
-            } catch (_: Throwable) {
-                if (resetLocalAdviceAfterFailure(request)) {
-                    _feedback.tryEmit(
-                        UiFeedback(
-                            message = context.getString(R.string.feedback_advisor_failed),
-                            actionLabel = context.getString(R.string.action_retry),
-                            type = FeedbackType.Error,
-                            duration = FeedbackDuration.Long,
-                            onAction = ::generateLocalAdvice,
-                        ),
-                    )
-                }
-            }
-        }
-    }
+    fun generateLocalAdvice() = advisorController.generateLocalAdvice()
 
-    private fun isCurrentAdvisorRequest(request: AdvisorRequest): Boolean =
-        latestAdvisorRequest === request &&
-            request.period == _periodSelection.value.period &&
-            request.anchorToday == today
-
-    private fun resetLocalAdviceAfterFailure(request: AdvisorRequest): Boolean = synchronized(advisorLock) {
-        if (!isCurrentAdvisorRequest(request)) return@synchronized false
-        _localAdvisor.update { current ->
-            current.copy(
-                status = LocalAdvisorStatus.NOT_REQUESTED,
-                result = null,
-            )
-        }
-        true
-    }
-
-    suspend fun refreshAdvisorAvailability() {
-        val availability = budgetAdvisor.availability()
-        _localAdvisor.update { current ->
-            current.copy(
-                availability = availability,
-            )
-        }
-    }
-
-    private fun updateAdvisorRequest(request: AdvisorRequest?) = synchronized(advisorLock) {
-        if (request != null &&
-            (request.period != _periodSelection.value.period || request.anchorToday != today)
-        ) return@synchronized
-        if (latestAdvisorRequest == request) return@synchronized
-        latestAdvisorRequest = request
-        // Dữ liệu đã đổi: bỏ kết quả AI cũ nhưng giữ trạng thái khả dụng của model trên máy.
-        _localAdvisor.update { current -> LocalAdvisorUiState(availability = current.availability) }
-    }
+    suspend fun refreshAdvisorAvailability() = advisorController.refreshAdvisorAvailability()
 
     fun selectCategory(category: Category?) {
         _periodSelection.update { it.copy(selectedCategory = category) }
@@ -556,7 +463,7 @@ class StatsViewModel internal constructor(
     private fun setPeriodSelection(period: StatsPeriod): Unit = synchronized(advisorLock) {
         val changed = period != _periodSelection.value.period
         _periodSelection.value = PeriodSelection(period = period, selectedCategory = null)
-        if (changed) updateAdvisorRequest(null)
+        if (changed) advisorController.updateRequest(null)
     }
 
     fun previousPeriod() {
@@ -599,6 +506,7 @@ class StatsViewModel internal constructor(
     }
 
     private val subscriptionFormDelegate = StatsSubscriptionFormDelegate(
+        ledgerOrigin = com.notepay.data.local.LedgerUiOrigin(ledgerAuthority,savedStateHandle),
         scope = viewModelScope,
         context = context,
         subscriptionRepo = subscriptionRepo,
@@ -629,22 +537,69 @@ class StatsViewModel internal constructor(
     fun dismissSubForm() = subscriptionFormDelegate.dismiss()
 
     fun saveSubscription() = subscriptionFormDelegate.save()
-
-    private fun buildPeriodBarPoints(
-        transactions: List<Transaction>,
-        type: TransactionType,
-        period: StatsPeriod?,
-        selectedCategory: Category?,
-        currentToday: LocalDate,
-    ): List<PeriodBarPoint> = StatsChartMetricsBuilder.buildPeriodBarPoints(
-        transactions = transactions,
-        type = type,
-        period = period,
-        selectedCategory = selectedCategory,
-        today = currentToday,
-        zone = zone,
-    )
 }
+
+private fun mergeStatsSelection(
+    base: StatsUiState,
+    advisor: LocalAdvisorUiState,
+    selection: PeriodSelection,
+    today: () -> LocalDate,
+    zone: TimeZone,
+): StatsUiState {
+    // Selection is also observed on Main; don't expose a completed snapshot
+    // for the previous period while the background calculation catches up.
+    if (base.currentPeriod != selection.period) {
+        return loadingStatsState(selection.period, base.trendWindow, advisor.availability)
+    }
+    if (base.isLoading) {
+        return base.copy(localAdvisor = LocalAdvisorUiState(availability = advisor.availability))
+    }
+    val effectiveCategory = selection.selectedCategory
+    return if (effectiveCategory == null) {
+        base.copy(
+            localAdvisor = advisor,
+            selectedCategory = null,
+        )
+    } else {
+        val currentToday = today()
+        base.copy(
+            localAdvisor = advisor,
+            selectedCategory = effectiveCategory,
+            periodExpenseBars = buildPeriodBarPoints(
+                transactions = base.transactions,
+                type = TransactionType.EXPENSE,
+                period = base.currentPeriod,
+                selectedCategory = effectiveCategory,
+                currentToday = currentToday,
+                zone = zone,
+            ),
+            periodIncomeBars = buildPeriodBarPoints(
+                transactions = base.transactions,
+                type = TransactionType.INCOME,
+                period = base.currentPeriod,
+                selectedCategory = effectiveCategory,
+                currentToday = currentToday,
+                zone = zone,
+            ),
+        )
+    }
+}
+
+private fun buildPeriodBarPoints(
+    transactions: List<Transaction>,
+    type: TransactionType,
+    period: StatsPeriod?,
+    selectedCategory: Category?,
+    currentToday: LocalDate,
+    zone: TimeZone,
+): List<PeriodBarPoint> = StatsChartMetricsBuilder.buildPeriodBarPoints(
+    transactions = transactions,
+    type = type,
+    period = period,
+    selectedCategory = selectedCategory,
+    today = currentToday,
+    zone = zone,
+)
 
 private const val STATS_LOOKBACK_MONTHS = 25
 
@@ -665,21 +620,6 @@ private data class StatsQuerySnapshot(
     val transactions: List<Transaction>?,
 )
 
-private data class AdvisorRequest(
-    val period: StatsPeriod,
-    val anchorToday: LocalDate,
-    val prediction: SpendingPrediction,
-    val budgetLimitInCents: Long?,
-    val incomeInCents: Long,
-    val categoryShares: List<CategoryShare>,
-) {
-    data class CategoryShare(
-        val category: Category,
-        val amountInCents: Long,
-        val share: Float,
-    )
-}
-
 private fun loadingStatsState(
     period: StatsPeriod,
     trendWindow: TrendWindow,
@@ -688,30 +628,6 @@ private fun loadingStatsState(
     currentPeriod = period,
     trendWindow = trendWindow,
     localAdvisor = LocalAdvisorUiState(availability = availability),
-)
-
-private fun BudgetAdvisorResult.toUiState(availability: AdvisorAvailability): LocalAdvisorUiState =
-    LocalAdvisorUiState(
-        status = LocalAdvisorStatus.READY,
-        result = this,
-        availability = when (provider) {
-            AdvisorProvider.GEMINI_NANO -> AdvisorAvailability.GEMINI_NANO
-            AdvisorProvider.CLOUD_GEMINI -> AdvisorAvailability.CLOUD_GEMINI
-            AdvisorProvider.STATISTICAL_FALLBACK -> availability
-        },
-    )
-
-private fun AdvisorRequest.toAdvisorInput(context: Context): BudgetAdvisorInput = BudgetAdvisorInput(
-    prediction = prediction,
-    budgetLimitInCents = budgetLimitInCents,
-    incomeThisMonthInCents = incomeInCents,
-    categories = categoryShares.map { share ->
-        AdvisorCategorySummary(
-            name = share.category.localizedName(context),
-            amountInCents = share.amountInCents,
-            share = share.share.toDouble(),
-        )
-    },
 )
 
 private fun computeStatsQueryRange(

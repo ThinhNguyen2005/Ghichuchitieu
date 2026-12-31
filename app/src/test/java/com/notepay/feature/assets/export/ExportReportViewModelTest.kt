@@ -10,8 +10,8 @@ import com.notepay.domain.model.Transaction
 import com.notepay.domain.model.TransactionType
 import com.notepay.domain.model.Wallet
 import com.notepay.domain.money.Money
-import com.notepay.domain.repository.TransactionRepository
-import com.notepay.domain.repository.WalletRepository
+import com.notepay.data.local.LedgerAuthority
+import com.notepay.data.local.ScopedReportLedger
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -63,16 +63,17 @@ class ExportReportViewModelTest {
         val currentTx = txOn(2L, currentMonthMid)
         val ignoredOldTransfer = txOn(3L, LocalDate(2020, 1, 1), isTransfer = true)
 
-        val txRepo = mockk<TransactionRepository> {
-            every { observeAll() } returns flowOf(listOf(ignoredOldTransfer, oldTx, currentTx))
-        }
-        val walletRepo = mockk<WalletRepository> {
-            every { observeAll() } returns flowOf(listOf(wallet))
+        val permit = mockk<LedgerAuthority.Permit>()
+        val ledger = mockk<ScopedReportLedger> {
+            every { currentPermit() } returns permit
+            every { isCurrent(permit) } returns true
+            every { observe(permit) } returns flowOf(
+                ScopedReportLedger.Snapshot(listOf(ignoredOldTransfer, oldTx, currentTx), listOf(wallet)),
+            )
         }
 
         val viewModel = ExportReportViewModel(
-            transactionRepository = txRepo,
-            walletRepository = walletRepo,
+            ledger = ledger,
             ioDispatcher = UnconfinedTestDispatcher(testScheduler),
             context = mockk<Context>(relaxed = true),
         )

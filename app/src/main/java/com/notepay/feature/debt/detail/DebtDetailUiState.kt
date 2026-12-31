@@ -4,6 +4,7 @@ import androidx.compose.runtime.Immutable
 import com.notepay.domain.model.VietQrBank
 import com.notepay.domain.model.Wallet
 import com.notepay.domain.model.DebtWithHistory
+import com.notepay.domain.model.DebtRecoveryRecord
 
 @Immutable
 data class DebtDetailUiState(
@@ -13,4 +14,5 @@ data class DebtDetailUiState(
     val isLoading: Boolean = true,
     val isDeleted: Boolean = false,
     val isSubmitting: Boolean = false,
+    val recoveryRecord: DebtRecoveryRecord? = null,
 )

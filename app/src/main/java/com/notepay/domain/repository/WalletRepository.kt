@@ -10,7 +10,12 @@ interface WalletRepository {
     fun observeActive(): Flow<Wallet?>
     suspend fun getById(id: Long): Wallet?
     suspend fun upsert(wallet: Wallet): Long
-    /** Updates a personal investment/savings wallet to the target balance without changing ledger rows. */
+    suspend fun upsertAndSetActive(wallet: Wallet): Long {
+        val id = upsert(wallet)
+        setActive(if (wallet.id != 0L) wallet.id else id)
+        return id
+    }
+    /** Adjust a personal investment/savings wallet to the target without changing ledger rows. */
     suspend fun adjustPersonalBalance(walletId: Long, expectedCurrencyCode: String, targetBalance: Money)
     suspend fun delete(id: Long)
     suspend fun setArchived(id: Long, isArchived: Boolean)

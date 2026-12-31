@@ -13,6 +13,7 @@ enum class TransferError {
     InvalidAmount,
     MissingExchangeRate,
     PermissionDenied,
+    SharedTransferUnsupported,
     Failed,
 }
 
@@ -68,10 +69,11 @@ fun validateTransfer(
         null
     }
     val hasValidPair = from != null && to != null && walletError == null
-    val permissionError = if (hasValidPair && !canTransferBetween(from, to)) {
-        TransferError.PermissionDenied
-    } else {
-        null
+    val permissionError = when {
+        hasValidPair && !canTransferBetween(from, to) -> TransferError.PermissionDenied
+        hasValidPair && (from.wallet.isShared || to.wallet.isShared ||
+            from.wallet.remoteId != null || to.wallet.remoteId != null) -> TransferError.SharedTransferUnsupported
+        else -> null
     }
 
     val sourceCurrency = from?.wallet?.currencyCode ?: "VND"

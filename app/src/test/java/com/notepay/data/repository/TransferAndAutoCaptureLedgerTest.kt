@@ -3,17 +3,16 @@ package com.notepay.data.repository
 import androidx.room.Room
 import com.google.common.truth.Truth.assertThat
 import com.notepay.data.local.NotePayDatabase
+import com.notepay.data.local.LedgerAuthority
+import com.notepay.data.local.ScopedTransactionAccess
+import com.notepay.data.local.ScopedWalletAccess
+import kotlinx.coroutines.runBlocking
 import com.notepay.data.local.entity.SyncOutboxEntity
 import com.notepay.data.local.entity.TransactionEntity
 import com.notepay.data.local.entity.WalletEntity
 import com.notepay.data.mapper.TransactionMapper
 import com.notepay.data.mapper.WalletMapper
-import com.notepay.data.remote.supabase.SharedTransactionRemoteGateway
-import com.notepay.data.remote.supabase.SupabaseClientProvider
-import com.notepay.data.remote.supabase.dto.RemoteSharedTransactionDto
 import com.notepay.data.sync.SharedWalletSyncCoordinator
-import com.notepay.data.sync.SyncOutboxProcessor
-import com.notepay.domain.model.AuthUser
 import com.notepay.domain.model.Category
 import com.notepay.domain.model.SharedWalletRole
 import com.notepay.domain.model.SyncStatus
@@ -21,15 +20,11 @@ import com.notepay.domain.model.Transaction
 import com.notepay.domain.model.TransactionType
 import com.notepay.domain.model.Wallet
 import com.notepay.domain.money.Money
-import com.notepay.domain.repository.AuthRepository
-import com.notepay.domain.shared.SharedWalletPermissionDeniedException
+import com.notepay.domain.model.SharedTransferUnsupportedException
 import com.notepay.domain.usecase.AddTransactionUseCase
 import com.notepay.domain.usecase.TransferBetweenWalletsUseCase
-import io.github.jan.supabase.SupabaseClient
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import org.junit.After
@@ -48,6 +43,7 @@ import kotlin.time.Instant
 class TransferAndAutoCaptureLedgerTest {
 
     private lateinit var database: NotePayDatabase
+    private lateinit var authority: LedgerAuthority
     private lateinit var transactionRepository: TransactionRepositoryImpl
     private lateinit var walletRepository: WalletRepositoryImpl
     private lateinit var syncCoordinator: SharedWalletSyncCoordinator
@@ -61,16 +57,20 @@ class TransferAndAutoCaptureLedgerTest {
         encodeDefaults = false
     }
     private var fixedTimeMs = 1_760_000_000_000L
-    private var currentUser: AuthUser? = AuthUser(uid = "uid-owner", displayName = "Owner")
+    private val actorId = java.util.UUID.fromString("11111111-1111-4111-8111-111111111111")
 
     @Before
     fun setUp() {
         val context = RuntimeEnvironment.getApplication()
         database = Room.inMemoryDatabaseBuilder(context, NotePayDatabase::class.java)
             .allowMainThreadQueries()
+            .addCallback(NotePayDatabase.LEDGER_CONTROL_CREATE_CALLBACK)
             .build()
+
+        authority = LedgerAuthority(database, Dispatchers.IO)
+        runBlocking { authority.open(authority.beginBoundary(),LedgerAuthority.VerifiedActor(actorId,"synthetic")) }
         transactionRepository = TransactionRepositoryImpl(
-            dao = database.transactionDao(),
+            dao = ScopedTransactionAccess(database, authority, com.notepay.data.sync.OwnedOutboxQueue(database, authority, kotlinx.serialization.json.Json)),
             mapper = transactionMapper,
             database = database,
             categoryRepository = CategoryRepositoryImpl(context),
@@ -78,38 +78,15 @@ class TransferAndAutoCaptureLedgerTest {
             dispatcher = Dispatchers.IO,
         )
         walletRepository = WalletRepositoryImpl(
-            dao = database.walletDao(),
-            transactionDao = database.transactionDao(),
-            database = database,
+            access = ScopedWalletAccess(database, authority),
             mapper = walletMapper,
             dispatcher = Dispatchers.IO,
         )
-        val outboxProcessor = SyncOutboxProcessor(
-            outboxDao = database.syncOutboxDao(),
-            transactionDao = database.transactionDao(),
-            remoteGateway = OfflineRemoteGateway,
-            json = json,
-            nowEpochMs = { fixedTimeMs },
-            database = database,
-        )
-        val authRepo = object : AuthRepository {
-            override fun observeAuthState(): Flow<AuthUser?> = flowOf(currentUser)
-            override val currentUser: AuthUser? get() = this@TransferAndAutoCaptureLedgerTest.currentUser
-            override suspend fun signInWithGoogle(idToken: String, rawNonce: String?): Result<AuthUser> =
-                Result.failure(UnsupportedOperationException())
-            override suspend fun signOut(): Result<Unit> = Result.success(Unit)
-        }
-        val supabaseProvider = object : SupabaseClientProvider(json) {
-            override val isConfigured: Boolean = false
-            override val client: SupabaseClient? = null
-        }
         syncCoordinator = SharedWalletSyncCoordinator(
             context = context,
-            outboxProcessor = outboxProcessor,
-            transactionDao = database.transactionDao(),
+            authority = authority,
+            queue = com.notepay.data.sync.OwnedOutboxQueue(database,authority,json),
             transactionMapper = transactionMapper,
-            authRepository = authRepo,
-            supabaseClientProvider = supabaseProvider,
             database = database,
         )
         addTransactionUseCase = AddTransactionUseCase(
@@ -239,7 +216,7 @@ class TransferAndAutoCaptureLedgerTest {
     }
 
     @Test
-    fun sharedTransferPair_rollsBackFirstLegAndOutboxWhenSecondLegFails() = runTest {
+    fun sharedTransferPair_refusesBeforeFirstLegAndOutbox() = runTest {
         val sharedFrom = seedWallet(
             id = 1L,
             name = "Shared Source",
@@ -259,29 +236,14 @@ class TransferAndAutoCaptureLedgerTest {
             role = SharedWalletRole.EDITOR,
         )
 
-        assertFailsWith<IllegalStateException> {
+        var invoked = false
+        assertFailsWith<SharedTransferUnsupportedException> {
             syncCoordinator.saveSharedTransferPair(sharedFrom, sharedTo) {
-                val outgoingId = database.transactionDao().upsert(
-                    TransactionEntity(
-                        amountCents = 150_000_00L,
-                        type = TransactionType.EXPENSE.name,
-                        category = Category.OTHER.id,
-                        note = "Transfer out",
-                        occurredAt = fixedTimeMs,
-                        walletId = sharedFrom.id,
-                        createdAt = fixedTimeMs,
-                        isInternalTransfer = true,
-                        transferGroupId = "grp-rollback",
-                        operationId = "op-out-rollback",
-                        syncStatus = SyncStatus.PENDING.name,
-                        updatedAtEpochMs = fixedTimeMs,
-                    ),
-                )
-                syncCoordinator.enqueueSharedTransactionInTransaction(sharedFrom, outgoingId)
-                error("Simulated failure before second transfer leg")
+                invoked = true
+                error("Shared transfer must reject before callback")
             }
         }
-
+        assertThat(invoked).isFalse()
         assertThat(database.transactionDao().getAll()).isEmpty()
         assertThat(database.syncOutboxDao().getAll()).isEmpty()
     }
@@ -354,14 +316,18 @@ class TransferAndAutoCaptureLedgerTest {
         val directRetryId = transactionRepository.upsertPendingAutoCapture(sharedCapture)
         assertThat(directRetryId).isEqualTo(firstSharedId)
 
-        // Same operationId targeting a different wallet skips dedup (walletId differs) and hits
-        // TransactionDao.upsert (@Upsert). On Room 2.8.5, @Upsert swallows the UNIQUE conflict on
-        // operation_id, runs UPDATE WHERE id = 0 (0 rows), leaves the existing row untouched, and
-        // returns -1L. Documented as follow-up after PR #103 (Room 3.1+ native ON CONFLICT throws).
-        val collisionId = transactionRepository.upsertPendingAutoCapture(
-            sharedCapture.copy(walletId = personal.id, note = "Cross-wallet collision"),
-        )
-        assertThat(collisionId).isEqualTo(-1L)
+        // Scoped uniqueness must not allow a visible shared receipt to be replayed into LOCAL.
+        val rowsBefore = database.transactionDao().getAll()
+        val outboxBefore = database.syncOutboxDao().getAll()
+        val collision = sharedCapture.copy(walletId = personal.id, note = "Cross-wallet collision")
+        assertFailsWith<IllegalArgumentException> {
+            transactionRepository.upsertPendingAutoCapture(collision)
+        }
+        assertThat(addTransactionUseCase.addPendingAutoCapture(collision).isFailure).isTrue()
+        val reverseCollision = personalCapture.copy(walletId = shared.id, note = "Reverse collision")
+        assertThat(addTransactionUseCase.addPendingAutoCapture(reverseCollision).isFailure).isTrue()
+        assertThat(database.transactionDao().getAll()).containsExactlyElementsIn(rowsBefore)
+        assertThat(database.syncOutboxDao().getAll()).containsExactlyElementsIn(outboxBefore)
         assertThat(database.transactionDao().getById(firstSharedId)?.walletId).isEqualTo(shared.id)
         assertThat(database.transactionDao().getById(firstSharedId)?.note).isEqualTo("Shared card alert")
         assertThat(database.transactionDao().getAll()).hasSize(2)
@@ -375,7 +341,69 @@ class TransferAndAutoCaptureLedgerTest {
     }
 
     @Test
-    fun walletRepository_deleteSharedWallet_enforcesOwnerRoleAndTransferProtection() = runTest {
+    fun pendingCaptureProviderIdentityRejectsHiddenCollisionAndFreshActorOperationSucceeds() = runTest {
+        val a = requireNotNull(authority.permit.value)
+        val operationA = "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa"
+        val operationB = "bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb"
+        val walletA = seedWallet(10L, "Actor A", 0L, "VND", true, "remote-a", SharedWalletRole.OWNER)
+        val capture = sampleTx(10L, 42_000L, TransactionType.EXPENSE, "Synthetic A", Instant.fromEpochMilliseconds(fixedTimeMs))
+            .copy(isAutoCapture = true, operationId = operationA)
+        val preparedA = syncCoordinator.prepareTransactionForUpsert(walletA, capture, existing = null)
+        val idA = authority.withOrigin(a) { transactionRepository.upsertPendingAutoCapture(preparedA) }
+        val rowA = requireNotNull(database.transactionDao().getById(idA))
+        val outboxA = database.syncOutboxDao().getAll().single()
+
+        val actorB = LedgerAuthority.VerifiedActor(
+            java.util.UUID.fromString("22222222-2222-4222-8222-222222222222"), "synthetic-b",
+        )
+        val b = authority.open(authority.beginBoundary(), actorB)
+        val walletB = seedWallet(20L, "Actor B", 0L, "VND", true, "remote-b", SharedWalletRole.OWNER)
+        val local = seedWallet(30L, "Local", 0L, "VND")
+        assertThat(transactionRepository.getByOperationId(operationA)).isNull()
+        assertThat(transactionRepository.getById(idA)).isNull()
+        assertFailsWith<com.notepay.domain.model.StaleLedgerDraftException> {
+            authority.withOrigin(a) { transactionRepository.upsertPendingAutoCapture(preparedA) }
+        }
+
+        val collision = syncCoordinator.prepareTransactionForUpsert(
+            walletB, capture.copy(walletId = walletB.id, note = "Synthetic B collision"), existing = null,
+        )
+        val unavailable = assertFailsWith<com.notepay.domain.model.OperationIdentifierUnavailableException> {
+            authority.withOrigin(b) { transactionRepository.upsertPendingAutoCapture(collision) }
+        }
+        assertThat(unavailable.message).isEqualTo("Operation identifier unavailable")
+        assertFailsWith<com.notepay.domain.model.OperationIdentifierUnavailableException> {
+            authority.withOrigin(b) { transactionRepository.upsertPendingAutoCapture(capture.copy(walletId = local.id)) }
+        }
+        assertThat(transactionRepository.getByOperationId(operationA)).isNull()
+        assertThat(database.transactionDao().getAll()).containsExactly(rowA)
+        assertThat(database.syncOutboxDao().getAll()).containsExactly(outboxA)
+
+        // Provider identity is globally unique; a genuinely new B capture has its own UUID.
+        val preparedB = syncCoordinator.prepareTransactionForUpsert(
+            walletB, capture.copy(walletId = walletB.id, operationId = operationB, note = "Synthetic B"), existing = null,
+        )
+        val idB = authority.withOrigin(b) { transactionRepository.upsertPendingAutoCapture(preparedB) }
+        val retryB = authority.withOrigin(b) { transactionRepository.upsertPendingAutoCapture(preparedB) }
+        assertThat(retryB).isEqualTo(idB)
+        assertThat(idB).isNotEqualTo(idA)
+        assertThat(transactionRepository.getByOperationId(operationB)?.id).isEqualTo(idB)
+        assertThat(transactionRepository.getByOperationId(operationA)).isNull()
+        val rowB = requireNotNull(database.transactionDao().getById(idB))
+        assertThat(rowB.scopeKey).isEqualTo(actorB.scopeKey)
+        assertThat(database.transactionDao().getById(idA)).isEqualTo(rowA)
+        assertThat(database.syncOutboxDao().getAll()).hasSize(2)
+        assertThat(database.syncOutboxDao().getAll().first { it.operationId == operationA }).isEqualTo(outboxA)
+
+        authority.open(authority.beginBoundary(), requireNotNull(a.actor))
+        assertThat(transactionRepository.getByOperationId(operationA)?.id).isEqualTo(idA)
+        assertThat(transactionRepository.getByOperationId(operationB)).isNull()
+        assertThat(transactionRepository.getById(idB)).isNull()
+        assertThat(database.transactionDao().getAll()).containsExactly(rowA, rowB)
+    }
+
+    @Test
+    fun walletRepository_refusesLocalDeletionAndMixedTransferOfAllSharedRoles() = runTest {
         val viewerWallet = seedWallet(
             id = 10L,
             name = "Viewer Shared",
@@ -405,27 +433,22 @@ class TransferAndAutoCaptureLedgerTest {
         )
         val personalWallet = seedWallet(id = 13L, name = "Personal", initialBalanceCents = 0L, currencyCode = "VND")
 
-        assertFailsWith<SharedWalletPermissionDeniedException> { walletRepository.delete(viewerWallet.id) }
-        assertFailsWith<SharedWalletPermissionDeniedException> { walletRepository.delete(editorWallet.id) }
+        assertFailsWith<IllegalStateException> { walletRepository.delete(viewerWallet.id) }
+        assertFailsWith<IllegalStateException> { walletRepository.delete(editorWallet.id) }
+        assertFailsWith<IllegalStateException> { walletRepository.delete(ownerWallet.id) }
         assertThat(walletRepository.getById(viewerWallet.id)).isNotNull()
         assertThat(walletRepository.getById(editorWallet.id)).isNotNull()
+        assertThat(walletRepository.getById(ownerWallet.id)).isNotNull()
 
-        transferUseCase(
-            fromWalletId = ownerWallet.id,
-            toWalletId = personalWallet.id,
-            amount = Money(50_000_00L),
-            outgoingNote = "Out",
-            incomingNote = "In",
-            occurredAt = Instant.fromEpochMilliseconds(fixedTimeMs),
-        ).getOrThrow()
-
-        assertFailsWith<IllegalArgumentException> { walletRepository.delete(ownerWallet.id) }
-        val legId = database.transactionDao().observeByWallet(ownerWallet.id).first().single().id
-        transactionRepository.delete(legId)
-
-        walletRepository.delete(ownerWallet.id)
-        assertThat(walletRepository.getById(ownerWallet.id)).isNull()
-        assertThat(database.syncOutboxDao().getAll().map { it.action }).containsExactly(SyncOutboxEntity.ACTION_UPSERT)
+        assertFailsWith<SharedTransferUnsupportedException> {
+            transferUseCase(
+                fromWalletId = ownerWallet.id, toWalletId = personalWallet.id,
+                amount = Money(50_000_00L), outgoingNote = "Out", incomingNote = "In",
+                occurredAt = Instant.fromEpochMilliseconds(fixedTimeMs),
+            ).getOrThrow()
+        }
+        assertThat(database.transactionDao().getAll()).isEmpty()
+        assertThat(database.syncOutboxDao().getAll()).isEmpty()
     }
 
     private suspend fun seedWallet(
@@ -438,6 +461,7 @@ class TransferAndAutoCaptureLedgerTest {
         role: SharedWalletRole? = null,
     ): Wallet {
         val entity = WalletEntity(
+            scopeKey = if (isShared) requireNotNull(authority.permit.value?.accountScope) else "LOCAL",
             id = id,
             name = name,
             initialBalanceCents = initialBalanceCents,
@@ -472,10 +496,4 @@ class TransferAndAutoCaptureLedgerTest {
         createdAt = occurredAt,
     )
 
-    private object OfflineRemoteGateway : SharedTransactionRemoteGateway {
-        override val isAvailable: Boolean = false
-        override suspend fun upsertTransaction(payload: RemoteSharedTransactionDto): RemoteSharedTransactionDto =
-            throw UnsupportedOperationException()
-        override suspend fun fetchTransactions(walletRemoteId: String): List<RemoteSharedTransactionDto> = emptyList()
-    }
 }

@@ -67,6 +67,8 @@ import com.notepay.core.designsystem.feedback.NotePayStatusBanner
 import com.notepay.core.designsystem.feedback.UiFeedback
 import com.notepay.core.designsystem.feedback.showFeedback
 import com.notepay.core.designsystem.theme.AppTheme
+import com.notepay.core.navigation.rememberLegacyCredentialAction
+import com.notepay.data.backup.LegacyVaultAction
 import com.notepay.feature.assets.export.ExportReportBottomSheet
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -81,6 +83,11 @@ fun BackupRestoreScreen(
     val context = LocalContext.current
     val state by viewModel.state.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+    var credentialUnavailable by remember { mutableStateOf(false) }
+    val legacyCredential = rememberLegacyCredentialAction(
+        { action -> viewModel.requestLegacyCredential(action).also { if (it != null) credentialUnavailable = false } },
+        viewModel::finishLegacyCredential,
+    ) { credentialUnavailable = true }
     val shareBackupLabel = stringResource(R.string.backup_share_action)
     val shareTitle = stringResource(R.string.export_share_chooser_title)
     var showConfirmDialog by remember { mutableStateOf(false) }
@@ -90,12 +97,13 @@ fun BackupRestoreScreen(
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json"),
     ) { uri: Uri? ->
-        uri?.let { viewModel.exportToFile(it) }
+        if (uri == null) viewModel.cancelExportPicker() else viewModel.exportToFile(uri)
     }
 
     val importLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri: Uri? ->
+        if (uri == null) viewModel.cancelImportPicker()
         uri?.let {
             pendingImportUri = it
             showConfirmDialog = true
@@ -106,10 +114,10 @@ fun BackupRestoreScreen(
         viewModel.feedback.collect { feedback: UiFeedback ->
             val resolved = if (feedback.actionLabel == shareBackupLabel && feedback.onAction == null) {
                 val exportedUri = viewModel.state.value.lastExportedUri
-                if (exportedUri != null) {
+                if (exportedUri != null && viewModel.canShareExport()) {
                     feedback.copy(
                         onAction = {
-                            runCatching {
+                            if (viewModel.canShareExport()) runCatching {
                                 val sendIntent = Intent(Intent.ACTION_SEND).apply {
                                     type = "application/json"
                                     putExtra(Intent.EXTRA_STREAM, exportedUri)
@@ -136,7 +144,7 @@ fun BackupRestoreScreen(
 
     if (showConfirmDialog) {
         BackupRestoreConfirmDialog(
-            onDismiss = { showConfirmDialog = false },
+            onDismiss = { showConfirmDialog = false; viewModel.cancelImportPicker() },
             onConfirm = {
                 showConfirmDialog = false
                 pendingImportUri?.let { viewModel.importFromFile(it) }
@@ -205,7 +213,7 @@ fun BackupRestoreScreen(
                     isLoading = state.isExporting,
                     onClick = {
                         val dateFormat = SimpleDateFormat("yyyyMMdd_HHmm", Locale.getDefault())
-                        exportLauncher.launch("NotePay_Backup_${dateFormat.format(Date())}.json")
+                        if (viewModel.beginExportPicker()) exportLauncher.launch("NotePay_Backup_${dateFormat.format(Date())}.json")
                     },
                 )
 
@@ -216,11 +224,27 @@ fun BackupRestoreScreen(
                     color = MaterialTheme.colorScheme.error,
                     isLoading = state.isImporting,
                     onClick = {
-                        importLauncher.launch(
+                        if (viewModel.beginImportPicker()) importLauncher.launch(
                             arrayOf("application/json", "text/plain", "application/octet-stream"),
                         )
                     },
                 )
+
+                BackupCard(
+                    icon = Icons.Rounded.Backup,
+                    title = stringResource(R.string.backup_legacy_library_title),
+                    description = stringResource(R.string.backup_legacy_library_description),
+                    color = MaterialTheme.colorScheme.secondary,
+                    isLoading = state.isExporting,
+                    onClick = { legacyCredential(LegacyVaultAction.OpenLibrary) },
+                )
+                if (credentialUnavailable) {
+                    NotePayStatusBanner(
+                        visible = true,
+                        message = stringResource(R.string.backup_legacy_credential_unavailable),
+                        type = FeedbackType.Warning,
+                    )
+                }
 
                 if (state.lastBackupDate != null) {
                     Text(

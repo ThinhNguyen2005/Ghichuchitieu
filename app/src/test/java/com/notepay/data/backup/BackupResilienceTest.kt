@@ -13,6 +13,8 @@ import com.notepay.data.datastore.BudgetSettings
 import com.notepay.data.datastore.BudgetSettingsStore
 import com.notepay.data.datastore.CategoryLearningStoreImpl
 import com.notepay.data.local.NotePayDatabase
+import com.notepay.data.local.LedgerAuthority
+import com.notepay.di.LedgerRestoreAdmission
 import com.notepay.data.local.entity.BillSplitEntity
 import com.notepay.data.local.entity.DebtEntity
 import com.notepay.data.local.entity.DebtPaymentEntity
@@ -75,6 +77,11 @@ class BackupResilienceTest {
     private lateinit var preferencesStore: BackupPreferencesStore
     private lateinit var exporter: DataExporter
     private lateinit var importer: DataImporter
+    private val journalCipher = JvmAesGcmSecretCipher()
+    private lateinit var authority: LedgerAuthority
+    private val platform = object : RestorePlatformReconciler {
+        override suspend fun reconcile(preferences: JSONObject?) = Unit // Controlled platform boundary.
+    }
 
     private var currentMonthlyBudgetCents: Long = LIVE_BUDGET_CENTS
     private var currentAdvisorFeedbacks: Map<String, Int> = emptyMap()
@@ -175,6 +182,9 @@ class BackupResilienceTest {
             """{"version": ${BACKUP_VERSION + 1}, "data": {"wallets": [], "transactions": []}}""",
             """{"version": 999, "data": {"wallets": [], "transactions": []}}""",
             """{"version": "abc", "data": {"wallets": [], "transactions": []}}""",
+            """{"version": "4", "data": {"wallets": [], "transactions": []}}""",
+            """{"version": 4.5, "data": {"wallets": [], "transactions": []}}""",
+            """{"version": null, "data": {"wallets": [], "transactions": []}}""",
         )
 
         payloads.forEach { payload ->
@@ -197,8 +207,10 @@ class BackupResilienceTest {
     }
 
     @Test
-    fun midImportMalformedLateTable_rollsBackTransactionAndAllowsRetry() = runTest {
-        val live = seedLiveSnapshot()
+    fun malformedLateTableRejectedBeforeWritesAndAllowsVerifiedLocalRetry() = runTest {
+        val pending = seedLiveSnapshot()
+        val validRetryPayload = buildValidTargetPayload(themeColor = "emerald", budgetCents = TARGET_BUDGET_CENTS)
+        val live = assertPendingAndConfirmedBlockedThenSeedVerifiedLocalControl(pending, validRetryPayload)
         val malformedBillSplit = mutateValidPayload { data ->
             data.getJSONArray("billSplits").getJSONObject(0).remove("memoCode")
         }
@@ -211,22 +223,22 @@ class BackupResilienceTest {
 
         listOf(malformedBillSplit, malformedSubscription, malformedDebtPayment).forEach { payload ->
             assertFailsWith<JSONException> { importer.importFromJson(payload) }
-            assertSnapshotMatches(live, expectOutboxPresent = true)
+            assertSnapshotMatches(live, expectOutboxPresent = false)
             assertLivePreferencesAndCategories()
         }
 
         reopenDatabase()
-        assertSnapshotMatches(live, expectOutboxPresent = true)
+        assertSnapshotMatches(live, expectOutboxPresent = false)
 
-        val validRetryPayload = buildValidTargetPayload(themeColor = "emerald", budgetCents = TARGET_BUDGET_CENTS)
         importer.importFromJson(validRetryPayload)
         assertTargetSnapshotRestored()
     }
 
     @Test
     fun simulatedSqliteFailureMidImport_rollsBackSurvivesReopenAndRetriesCleanly() = runTest {
-        val live = seedLiveSnapshot()
+        val pending = seedLiveSnapshot()
         val targetPayload = buildValidTargetPayload(themeColor = "emerald", budgetCents = TARGET_BUDGET_CENTS)
+        val live = assertPendingAndConfirmedBlockedThenSeedVerifiedLocalControl(pending, targetPayload)
 
         // Fire inside the final table insert of DataImporter's transaction, after clearExistingTables() ran.
         database.openHelper.writableDatabase.execSQL(
@@ -239,14 +251,16 @@ class BackupResilienceTest {
             """.trimIndent(),
         )
 
-        assertFailsWith<SQLiteException> {
+        val failure = assertFailsWith<SQLiteException> {
             importer.importFromJson(targetPayload)
         }
-        assertSnapshotMatches(live, expectOutboxPresent = true)
+        val causes = generateSequence<Throwable>(failure) { it.cause }.mapNotNull { it.message }.toList()
+        assertThat(causes.any { it.contains("simulated mid-import failure") }).isTrue()
+        assertSnapshotMatches(live, expectOutboxPresent = false)
         assertLivePreferencesAndCategories()
 
         reopenDatabase()
-        assertSnapshotMatches(live, expectOutboxPresent = true)
+        assertSnapshotMatches(live, expectOutboxPresent = false)
 
         database.openHelper.writableDatabase.execSQL("DROP TRIGGER fail_mid_import")
         importer.importFromJson(targetPayload)
@@ -258,7 +272,12 @@ class BackupResilienceTest {
 
     @Test
     fun fullRoundTripWithTransfersDebtsSplitsAndOutbox_persistsConsistentBalancesAcrossReopen() = runTest {
-        val seeded = seedLiveSnapshot()
+        val pending = seedLiveSnapshot()
+        assertFailsWith<RestoreBlockedException> { exporter.exportToJson() }
+        assertSnapshotMatches(pending, expectOutboxPresent = true)
+        val seeded = assertPendingAndConfirmedBlockedThenSeedVerifiedLocalControl(
+            pending, buildValidTargetPayload(themeColor = "emerald", budgetCents = TARGET_BUDGET_CENTS),
+        )
         val exportedJson = exporter.exportToJson()
         val backup = JSONObject(exportedJson)
         assertThat(backup.getInt("version")).isEqualTo(BACKUP_VERSION)
@@ -288,6 +307,7 @@ class BackupResilienceTest {
         currentMonthlyBudgetCents = 123_000L
         database.walletDao().upsert(
             WalletEntity(
+                scopeKey = "LOCAL",
                 id = 500L,
                 name = "Stale Wallet",
                 initialBalanceCents = 999L,
@@ -305,12 +325,61 @@ class BackupResilienceTest {
         assertRoundTripState(seeded, preExportStats)
     }
 
+    /**
+     * Preserve the old pending/confirmed unknown fixture, prove both are refused,
+     * then construct a separate verified LOCAL synthetic positive control. This
+     * direct test setup is never a supported user discard or ownership promotion.
+     */
+    private suspend fun assertPendingAndConfirmedBlockedThenSeedVerifiedLocalControl(
+        pending: DbSnapshot,
+        validPayload: String,
+    ): DbSnapshot {
+        val failure = assertFailsWith<RestoreBlockedException> { importer.importFromJson(validPayload) }
+        assertThat(failure.reason).isEqualTo(RestoreBlockReason.UNSAFE_LOCAL_SCOPE)
+        assertSnapshotMatches(pending, expectOutboxPresent = true)
+        assertLivePreferencesAndCategories()
+
+        val confirmed = pending.copy(
+            transactions = pending.transactions.map { tx ->
+                if (tx.syncStatus == "PENDING") tx.copy(syncStatus = "SYNCED") else tx
+            },
+            outbox = pending.outbox.map { it.copy(status = SyncOutboxEntity.STATUS_SYNCED) },
+        )
+        confirmed.transactions.forEach { database.transactionDao().upsert(it) }
+        confirmed.outbox.forEach { database.syncOutboxDao().upsert(it) }
+        assertFailsWith<RestoreBlockedException> { importer.importFromJson(validPayload) }
+        assertFailsWith<RestoreBlockedException> { exporter.exportToJson() }
+        assertSnapshotMatches(confirmed, expectOutboxPresent = true)
+
+        // Only synthetic test fixture reset. Build known local equivalents,
+        // without replaying, guessing ownership or deleting user records.
+        database.syncOutboxDao().deleteAll()
+        val local = pending.copy(
+            wallets = pending.wallets.map { it.copy(remoteId = null, isShared = false, syncStatus = "LOCAL_ONLY",
+                sharedRole = null, scopeKey = "LOCAL") },
+            transactions = pending.transactions.map { it.copy(remoteId = null, operationId = null,
+                syncStatus = "LOCAL_ONLY", scopeKey = "LOCAL") },
+            billSplits = pending.billSplits.map { it.copy(scopeKey = "LOCAL") },
+            outbox = emptyList(),
+        )
+        local.wallets.forEach { database.walletDao().upsert(it) }
+        local.transactions.forEach { database.transactionDao().upsert(it) }
+        local.billSplits.forEach { database.billSplitDao().upsert(it) }
+        assertSnapshotMatches(local, expectOutboxPresent = false)
+        return local
+    }
+
     private fun openDatabaseAndBindHandlers() {
         database = Room.databaseBuilder(context, NotePayDatabase::class.java, dbName)
             .allowMainThreadQueries()
+            .addCallback(NotePayDatabase.LEDGER_CONTROL_CREATE_CALLBACK)
             .build()
-        exporter = DataExporter(database, categoryRepository, preferencesStore, context)
-        importer = DataImporter(database, categoryRepository, preferencesStore, context)
+        authority = LedgerAuthority(database, Dispatchers.IO)
+        runBlocking {
+            if (database.ledgerControlDao().read()?.phase == "IDLE") authority.open(authority.beginBoundary())
+        }
+        exporter = DataExporter(database, categoryRepository, preferencesStore, context, LedgerRestoreAdmission(authority))
+        importer = DataImporter(database, categoryRepository, preferencesStore, context, LedgerRestoreAdmission(authority), platform, journalCipher)
     }
 
     private fun reopenDatabase() {
@@ -332,6 +401,7 @@ class BackupResilienceTest {
         transactions = buildLiveTransactions(),
         billSplits = listOf(
             BillSplitEntity(
+                scopeKey = "QUARANTINE",
                 id = 20L,
                 transactionId = 11L,
                 debtorName = "Synthetic User A",
@@ -355,6 +425,7 @@ class BackupResilienceTest {
         ),
         debts = listOf(
             DebtEntity(
+                scopeKey = "LOCAL",
                 id = 40L,
                 personName = "Synthetic User B",
                 phoneNumber = "0900000001",
@@ -366,6 +437,7 @@ class BackupResilienceTest {
         ),
         debtPayments = listOf(
             DebtPaymentEntity(
+                scopeKey = "LOCAL",
                 id = 50L,
                 debtId = 40L,
                 amountCents = 50_000L,
@@ -391,6 +463,7 @@ class BackupResilienceTest {
 
     private fun buildLiveWallets(): List<WalletEntity> = listOf(
         WalletEntity(
+            scopeKey = "LOCAL",
             id = 1L,
             name = "Live Cash",
             initialBalanceCents = 1_000_000L,
@@ -401,6 +474,7 @@ class BackupResilienceTest {
             createdAt = 1_000L,
         ),
         WalletEntity(
+            scopeKey = "QUARANTINE",
             id = 2L,
             name = "Live Shared USD",
             initialBalanceCents = 2_000_000L,
@@ -421,16 +495,18 @@ class BackupResilienceTest {
 
     private fun buildLiveTransactions(): List<TransactionEntity> = listOf(
         TransactionEntity(
+            scopeKey = "LOCAL",
             id = 10L,
-            amountCents = 500_000L,
+            amountCents = 50_000L,
             type = "INCOME",
-            category = "SALARY",
-            note = "Live salary",
+            category = "OTHER",
+            note = "Live debt repayment",
             occurredAt = 2_000L,
             walletId = 1L,
             createdAt = 2_000L,
         ),
         TransactionEntity(
+            scopeKey = "QUARANTINE",
             id = 11L,
             amountCents = 300_000L,
             type = "EXPENSE",
@@ -446,6 +522,7 @@ class BackupResilienceTest {
             syncStatus = "PENDING",
         ),
         TransactionEntity(
+            scopeKey = "QUARANTINE",
             id = 12L,
             amountCents = 300_000L,
             type = "INCOME",
@@ -516,7 +593,10 @@ class BackupResilienceTest {
         assertThat(database.walletDao().getAll().map { it.id }).containsExactly(101L)
         assertThat(database.walletDao().getById(101L)?.name).isEqualTo("Recovered Wallet")
         assertThat(database.walletDao().getById(101L)?.isShared).isFalse()
-        assertThat(database.transactionDao().getAll().map { it.id }).containsExactly(201L)
+        assertThat(database.transactionDao().getAll().map { it.id }).containsExactly(201L, 202L)
+        assertThat(database.transactionDao().getById(202L)?.amountCents).isEqualTo(40_000L)
+        assertThat(database.transactionDao().getById(202L)?.type).isEqualTo("INCOME")
+        assertThat(database.debtDao().getAllPayments().single().transactionId).isEqualTo(202L)
         assertThat(database.billSplitDao().getByMemoCode("REC-201")?.amountCents).isEqualTo(50_000L)
         assertThat(database.subscriptionDao().getAll().single().name).isEqualTo("Recovered Sub")
         assertThat(database.debtDao().getAllDebts().single().personName).isEqualTo("Recovered User")
@@ -551,6 +631,18 @@ class BackupResilienceTest {
         mutateValidPayload { it.getJSONArray("billSplits").getJSONObject(0).put("amountCents", 0L) },
         mutateValidPayload { it.getJSONArray("debts").getJSONObject(0).put("originalAmountCents", 0L) },
         mutateValidPayload { it.getJSONArray("debtPayments").getJSONObject(0).put("amountCents", -10L) },
+        mutateValidPayload { it.getJSONArray("debtPayments").getJSONObject(0).put("amountCents", 39_999L) },
+        mutateValidPayload { it.getJSONArray("transactions").getJSONObject(1).put("type", "EXPENSE") },
+        mutateValidPayload { it.getJSONArray("debtPayments").getJSONObject(0).put("walletId", JSONObject.NULL) },
+        mutateValidPayload { it.getJSONArray("debtPayments").getJSONObject(0).put("transactionId", 201L) },
+        mutateValidPayload { it.getJSONArray("transactions").getJSONObject(1).put("isInternalTransfer", true) },
+        mutateValidPayload { it.getJSONArray("debtPayments").put(targetDebtPaymentJson().put("id", 602L)) },
+        mutateValidPayload {
+            it.getJSONArray("wallets").put(targetWalletJson().put("id", 102L).put("currencyCode", "USD"))
+            it.getJSONArray("transactions").getJSONObject(1).put("walletId", 102L)
+            it.getJSONArray("debtPayments").getJSONObject(0).put("walletId", 102L)
+        },
+        mutateValidPayload { it.getJSONArray("debtPayments").getJSONObject(0).put("scopeKey", "ACCOUNT:synthetic") },
         mutateValidPayload { it.getJSONArray("wallets").getJSONObject(0).put("name", "   ") },
         mutateValidPayload {
             val cats = it.getJSONArray("customCategories")
@@ -567,7 +659,10 @@ class BackupResilienceTest {
     private fun buildValidTargetPayload(themeColor: String, budgetCents: Long): String {
         val data = JSONObject()
             .put("wallets", JSONArray().put(targetWalletJson()))
-            .put("transactions", JSONArray().put(targetTransactionJson()))
+            .put("transactions", JSONArray().put(targetTransactionJson()).put(
+                targetTransactionJson().put("id", 202L).put("amountCents", 40_000L)
+                    .put("type", "INCOME").put("note", "Recovered debt repayment")
+            ))
             .put("billSplits", JSONArray().put(targetBillSplitJson()))
             .put("subscriptions", JSONArray().put(targetSubscriptionJson()))
             .put("debts", JSONArray().put(targetDebtJson()))
@@ -581,6 +676,7 @@ class BackupResilienceTest {
             )
         return JSONObject()
             .put("version", BACKUP_VERSION)
+            .put("scopePolicy", BACKUP_LOCAL_SCOPE_POLICY)
             .put("exportedAt", "2026-12-30T00:00:00Z")
             .put("data", data)
             .toString()
@@ -651,7 +747,7 @@ class BackupResilienceTest {
         .put("walletId", 101L)
         .put("paidAt", 5_500L)
         .put("note", "partial")
-        .put("transactionId", 201L)
+        .put("transactionId", 202L)
 
     private fun targetCategoryJson(): JSONObject = JSONObject()
         .put("id", TARGET_CATEGORY.id)

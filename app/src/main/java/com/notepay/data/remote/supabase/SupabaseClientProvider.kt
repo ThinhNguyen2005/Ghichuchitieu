@@ -62,6 +62,25 @@ open class SupabaseClientProvider internal constructor(
         }
     }
 
+    // Dedicated request client: the pinned bearer belongs to one verified session.
+    // No Auth plugin: the SDK cannot transparently swap this token to a different user.
+    internal fun newActorClient(pinnedAccessToken: String): SupabaseClient {
+        check(isConfigured && pinnedAccessToken.isNotBlank())
+        return createSupabaseClient(BuildConfig.SUPABASE_URL.trim(), BuildConfig.SUPABASE_ANON_KEY.trim()) {
+            accessToken = { pinnedAccessToken }
+            httpEngine = OkHttp.create {
+                config {
+                    connectTimeout(CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    readTimeout(READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    writeTimeout(WRITE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                }
+            }
+            defaultSerializer = KotlinXSerializer(json)
+            install(Postgrest)
+            install(Realtime) { accessToken = { pinnedAccessToken } }
+        }
+    }
+
     private companion object {
         const val CONNECT_TIMEOUT_SECONDS = 15L
         const val READ_TIMEOUT_SECONDS = 30L

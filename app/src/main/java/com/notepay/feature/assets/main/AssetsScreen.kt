@@ -475,7 +475,7 @@ fun AssetsScreen(
             )
         }
 
-        state.adjustBalanceWallet?.let { target ->
+        state.adjustBalanceWallet?.takeIf { viewModel.isAdjustmentOriginCurrent() }?.let { target ->
             key(target.requestId) {
                 AdjustBalanceBottomSheet(
                     item = target.item,

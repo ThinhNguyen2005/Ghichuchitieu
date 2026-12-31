@@ -1,0 +1,549 @@
+{
+  "app/src/full/java/com/notepay/feature/autocapture/AutoCaptureSettingsSection.kt": {
+    "reason": [
+      "user callback/sheet/navigation ownership"
+    ],
+    "sha256": "d1fd72b3b0335765eae92543969878e9895e183fee5c040351e4df5f55fb9fd7"
+  },
+  "app/src/full/java/com/notepay/service/AutoCaptureFinancialActions.kt": {
+    "reason": [
+      "authority/restore/export",
+      "UI/OS ingress"
+    ],
+    "sha256": "16e862023f08b089658e3268bce152a9195ca3797a85b28059a4264c079e9914"
+  },
+  "app/src/full/java/com/notepay/service/AutoCaptureNotificationInput.kt": {
+    "reason": [
+      "UI/OS ingress"
+    ],
+    "sha256": "3b3e6eeb69be4f60bb9159cf10e4e5b2a1fa56ac0559594d8684c6cf4d97dff6"
+  },
+  "app/src/full/java/com/notepay/service/AutoCaptureNotificationPresenter.kt": {
+    "reason": [
+      "authority/restore/export",
+      "UI/OS ingress"
+    ],
+    "sha256": "42c347580f601eee8e5947508edf4b5f3575b0f4ef1fe56fa063838651ff006f"
+  },
+  "app/src/full/java/com/notepay/service/NotePayNotificationListenerService.kt": {
+    "reason": [
+      "financial port",
+      "authority/restore/export",
+      "UI/OS ingress"
+    ],
+    "sha256": "0103c1df099566b060ebefdc6157ad2c7c0da9cc0faa19e7b801524cdb7f7395"
+  },
+  "app/src/full/java/com/notepay/service/NotificationActionReceiver.kt": {
+    "reason": [
+      "financial port",
+      "authority/restore/export",
+      "UI/OS ingress"
+    ],
+    "sha256": "d0f47245245ba5c9240d1ee184323ad5d8dab034e6a6aab44eb17153df7571a8"
+  },
+  "app/src/main/java/com/notepay/MainActivity.kt": {
+    "reason": [
+      "authority/restore/export",
+      "UI/OS ingress"
+    ],
+    "sha256": "01dc12606216d8f4a2d8ac367c638d6aacac58847089792e83002cab10c9d8f1"
+  },
+  "app/src/main/java/com/notepay/core/navigation/MainViewModel.kt": {
+    "reason": [
+      "restore-sensitive device settings"
+    ],
+    "sha256": "d0e81f901eb5b716ccf725a1ee49f9305ed7fdfbd6dc9909c57ef84531e708a8"
+  },
+  "app/src/main/java/com/notepay/core/navigation/NotePayNavHost.kt": {
+    "reason": [
+      "UI/OS ingress"
+    ],
+    "sha256": "8e36f67f5aab19dbd36cc93398e1daf3be52a41dbdb39ce0d2393b6d872034df"
+  },
+  "app/src/main/java/com/notepay/core/platform/notification/BudgetAlertNotifier.kt": {
+    "reason": [
+      "financial port",
+      "restore-sensitive device settings"
+    ],
+    "sha256": "5a088d7ce373aad30b13688c730a9d9bd5dcfb6049cd69ef4a43569a87cdbf43"
+  },
+  "app/src/main/java/com/notepay/core/platform/widget/DailyPulseWidgetUpdater.kt": {
+    "reason": [
+      "authority/restore/export"
+    ],
+    "sha256": "a3eb1358aec04c765ed13ce280af8ad9fc8426864e71304bff1912ee2ba4a68d"
+  },
+  "app/src/main/java/com/notepay/core/platform/widget/FinancialWidgetViews.kt": {
+    "reason": [
+      "authority/restore/export"
+    ],
+    "sha256": "1d5d5b646c9a4dc5b3ac3212e03903acb7a2814516e2bb629c9b2c80f9c86099"
+  },
+  "app/src/main/java/com/notepay/core/platform/widget/WidgetEntryPoint.kt": {
+    "reason": [
+      "financial port",
+      "restore-sensitive device settings"
+    ],
+    "sha256": "6762503e9a8c93b6d99545c9c04ea2a0dd2708e02f80c2d5ef24c4d459b96faa"
+  },
+  "app/src/main/java/com/notepay/core/platform/widget/WidgetUpdateHelper.kt": {
+    "reason": [
+      "authority/restore/export"
+    ],
+    "sha256": "44126bc514cb40ef946616e64081a3f522fae4bf2c95080e9521cf83eee24ad1"
+  },
+  "app/src/main/java/com/notepay/feature/assets/export/ExportReportBottomSheet.kt": {
+    "reason": [
+      "user callback/sheet/navigation ownership"
+    ],
+    "sha256": "139a30cfca5a731edaaaf6113ffc1e31fcd4f7e9afb27330295afa4bd6e84c3a"
+  },
+  "app/src/main/java/com/notepay/feature/assets/export/ExportReportViewModel.kt": {
+    "reason": [
+      "authority/restore/export"
+    ],
+    "sha256": "c0569809da9729612cbc989ec568021b88f8b37861d22d0eab3591fabda97a09"
+  },
+  "app/src/main/java/com/notepay/feature/assets/main/AssetsScreen.kt": {
+    "reason": [
+      "user callback/sheet/navigation ownership"
+    ],
+    "sha256": "d481a89a3c3fc87fa7480677f85922c599bdc4aad8e5db233878d1b6bfb5b386"
+  },
+  "app/src/main/java/com/notepay/feature/assets/main/AssetsViewModel.kt": {
+    "reason": [
+      "financial port",
+      "authority/restore/export"
+    ],
+    "sha256": "a0140f7085d3a1fd11ed563795e4f87f3fa5b4a613209d4073981fcf7ce3c0c9"
+  },
+  "app/src/main/java/com/notepay/feature/assets/main/QuickTransferViewModel.kt": {
+    "reason": [
+      "financial port",
+      "authority/restore/export"
+    ],
+    "sha256": "1bf4bd6d7701e710e3e76e8be55de245a399e4780928895fa067de007266a56c"
+  },
+  "app/src/main/java/com/notepay/feature/assets/main/TransferFormController.kt": {
+    "reason": [
+      "financial port",
+      "authority/restore/export"
+    ],
+    "sha256": "705dfacb9cd85c29bc81a69f70dec4220b8f5c38f33f371810d4f9bd0a69dff7"
+  },
+  "app/src/main/java/com/notepay/feature/assets/main/sheet/AddWalletScreen.kt": {
+    "reason": [
+      "user callback/sheet/navigation ownership"
+    ],
+    "sha256": "d4008e859138340b1f61124f0a2b6dff6f3c176f95c7b9273896016c3cbf6f5c"
+  },
+  "app/src/main/java/com/notepay/feature/assets/main/sheet/AddWalletViewModel.kt": {
+    "reason": [
+      "financial port",
+      "authority/restore/export"
+    ],
+    "sha256": "98a26c5fd4f0bb14319c4a5f6a17f84dbedc7686561f097e4ddce6128a131863"
+  },
+  "app/src/main/java/com/notepay/feature/assets/main/sheet/TransferBottomSheet.kt": {
+    "reason": [
+      "user callback/sheet/navigation ownership"
+    ],
+    "sha256": "eb39b1dc58176c6ed1922377cfa1831073966253cd57cd384a8fdb24c23c7696"
+  },
+  "app/src/main/java/com/notepay/feature/assets/main/sheet/WalletActionButtonsSection.kt": {
+    "reason": [
+      "user callback/sheet/navigation ownership"
+    ],
+    "sha256": "442d425a98f032b98d4034eb00f16bfc1a565f1f07ea6503626521c568961ba2"
+  },
+  "app/src/main/java/com/notepay/feature/assets/shared/SharedWalletDialogs.kt": {
+    "reason": [
+      "user callback/sheet/navigation ownership"
+    ],
+    "sha256": "4967909f5c680960a712f82d73ec621b03b8e14d8d0c82bce2c3e04d2342d8bf"
+  },
+  "app/src/main/java/com/notepay/feature/assets/shared/SharedWalletMembersScreen.kt": {
+    "reason": [
+      "user callback/sheet/navigation ownership"
+    ],
+    "sha256": "6089c8a01f3939bbc0188a119f2b127d95cf3a2044156fe5f1f98fe876baaf69"
+  },
+  "app/src/main/java/com/notepay/feature/assets/shared/SharedWalletMembersViewModel.kt": {
+    "reason": [
+      "financial port",
+      "authority/restore/export"
+    ],
+    "sha256": "2ca5d86fa84027e02b5994d870a0ed777d459b3064fe3e5630ccc6a4be385c32"
+  },
+  "app/src/main/java/com/notepay/feature/auth/AuthWelcomeScreen.kt": {
+    "reason": [
+      "user callback/sheet/navigation ownership"
+    ],
+    "sha256": "1dfd691ab43c5ac6ab99eef9c61a0682a583213df7981069c0cd153d5eeb3b7b"
+  },
+  "app/src/main/java/com/notepay/feature/backup/BackupRestoreScreen.kt": {
+    "reason": [
+      "user callback/sheet/navigation ownership"
+    ],
+    "sha256": "d33f72d19fee0a97ecdf42569d1e904797ce2d0ee6bc452cbbb9716517768aa4"
+  },
+  "app/src/main/java/com/notepay/feature/backup/BackupRestoreViewModel.kt": {
+    "reason": [
+      "authority/restore/export"
+    ],
+    "sha256": "732b0b5eabf75c6466941f7515da1af4b6daeabcba97189652410da5dbc9c96a"
+  },
+  "app/src/main/java/com/notepay/feature/billsplit/main/BillSplitScreen.kt": {
+    "reason": [
+      "user callback/sheet/navigation ownership"
+    ],
+    "sha256": "69675fd0f38c0e969b82b97f821b86c01bcd04cc364402b37929ce6b2e37d149"
+  },
+  "app/src/main/java/com/notepay/feature/billsplit/main/BillSplitSections.kt": {
+    "reason": [
+      "user callback/sheet/navigation ownership"
+    ],
+    "sha256": "52fade0a860fdbf45617c2252487a8b388f49813a4ad722a39bc89efd958e9e4"
+  },
+  "app/src/main/java/com/notepay/feature/billsplit/main/BillSplitViewModel.kt": {
+    "reason": [
+      "financial port",
+      "authority/restore/export"
+    ],
+    "sha256": "c20f29d42bea3e9dec16ab0b57b33440de49f38844a32fee08305a6b31b46ef6"
+  },
+  "app/src/main/java/com/notepay/feature/billsplit/main/detail/DebtorDetailScreen.kt": {
+    "reason": [
+      "user callback/sheet/navigation ownership"
+    ],
+    "sha256": "6403542115b645ec9b346302ec9c2f8ef6301831c0f47fc6f0a094d23ce9e72f"
+  },
+  "app/src/main/java/com/notepay/feature/billsplit/main/sheet/BillSplitCreateSheet.kt": {
+    "reason": [
+      "user callback/sheet/navigation ownership"
+    ],
+    "sha256": "b66785cec4da5d226fd7253d731080e92931a489e69b4c8d44cd606031bc15b8"
+  },
+  "app/src/main/java/com/notepay/feature/billsplit/main/sheet/PaymentReconciliationSheet.kt": {
+    "reason": [
+      "user callback/sheet/navigation ownership"
+    ],
+    "sha256": "5b7a573d9b8c7d3d5a282fe25fc6798781ea11f43eaa445e4faabfa3a206139d"
+  },
+  "app/src/main/java/com/notepay/feature/billsplit/main/sheet/VietQrConfigFullScreenDialog.kt": {
+    "reason": [
+      "user callback/sheet/navigation ownership"
+    ],
+    "sha256": "01871e585fb08a681f8610e3e0ca319d929615eba5e2322331666c6ada6d076a"
+  },
+  "app/src/main/java/com/notepay/feature/category/CategoryManagementScreen.kt": {
+    "reason": [
+      "user callback/sheet/navigation ownership"
+    ],
+    "sha256": "7b2fb453195249c063c3cc1384a21a7d521dece144c67a9e825a5937053abc8d"
+  },
+  "app/src/main/java/com/notepay/feature/category/CategoryManagementViewModel.kt": {
+    "reason": [
+      "financial port",
+      "authority/restore/export"
+    ],
+    "sha256": "71b1dce6d612b32cd943fcf24c08dd26973a28e52ab08b073701e25690bf3102"
+  },
+  "app/src/main/java/com/notepay/feature/debt/detail/DebtDetailScreen.kt": {
+    "reason": [
+      "user callback/sheet/navigation ownership"
+    ],
+    "sha256": "2142886d5d4725510356b41eee4d6fd7c3444a927f7a370ddf5fe31db136bde7"
+  },
+  "app/src/main/java/com/notepay/feature/debt/detail/DebtDetailViewModel.kt": {
+    "reason": [
+      "financial port",
+      "authority/restore/export"
+    ],
+    "sha256": "158bbeb976fcac32b62f790bb8cfa0b7f5bcc480d46c4fa9c1a5b65b1d6cb449"
+  },
+  "app/src/main/java/com/notepay/feature/debt/management/DebtManagementScreen.kt": {
+    "reason": [
+      "user callback/sheet/navigation ownership"
+    ],
+    "sha256": "57fb87e9f8e5b20899a44e92f3c7e86ffa8a734155c2b11584939ad8b2a5b472"
+  },
+  "app/src/main/java/com/notepay/feature/debt/management/DebtViewModel.kt": {
+    "reason": [
+      "financial port",
+      "authority/restore/export"
+    ],
+    "sha256": "81393605ade113a84ea74db5c818abfe77a81067e1a491a063e938997259ab50"
+  },
+  "app/src/main/java/com/notepay/feature/debt/management/sheet/CreateDebtBottomSheet.kt": {
+    "reason": [
+      "user callback/sheet/navigation ownership"
+    ],
+    "sha256": "9fe407fd84600a8f708171b39787faf492f768a31321d15926e039bc2de1c7a7"
+  },
+  "app/src/main/java/com/notepay/feature/debt/management/sheet/RecordPaymentDialog.kt": {
+    "reason": [
+      "user callback/sheet/navigation ownership"
+    ],
+    "sha256": "1f6f673ebaa1cb991f72e97dd84686a6d301a134576cd89289ea0586666d447c"
+  },
+  "app/src/main/java/com/notepay/feature/home/HomeScreen.kt": {
+    "reason": [
+      "user callback/sheet/navigation ownership"
+    ],
+    "sha256": "58d85200471b725ac71f2a58fc8dee2c03dfe2a3a30207893ed14026c00f8d63"
+  },
+  "app/src/main/java/com/notepay/feature/home/HomeUiState.kt": {
+    "reason": [
+      "authority/restore/export"
+    ],
+    "sha256": "7572920570faa43d81bcc6b2c9cb7346a78ba0e9d84ccd17eb822f0e3066f26c"
+  },
+  "app/src/main/java/com/notepay/feature/home/HomeViewModel.kt": {
+    "reason": [
+      "financial port",
+      "authority/restore/export",
+      "restore-sensitive device settings"
+    ],
+    "sha256": "0a2df8b3385f95b308191fdcb220b2ce851e33e1df8009f93193e559c6e80e64"
+  },
+  "app/src/main/java/com/notepay/feature/home/component/HomeTransactionFeed.kt": {
+    "reason": [
+      "user callback/sheet/navigation ownership"
+    ],
+    "sha256": "1652cfc4b8023ef22db0caa348e27bb86b1ae2a2a5ec90e2cda5985c1cdf338e"
+  },
+  "app/src/main/java/com/notepay/feature/onboarding/OnboardingRoute.kt": {
+    "reason": [
+      "user callback/sheet/navigation ownership"
+    ],
+    "sha256": "511f416d1458d6e7f4bec09d896e941fee7e8ef1b23d324024f49f051662b5c5"
+  },
+  "app/src/main/java/com/notepay/feature/onboarding/OnboardingViewModel.kt": {
+    "reason": [
+      "financial port",
+      "authority/restore/export",
+      "restore-sensitive device settings"
+    ],
+    "sha256": "30d77a3ec79fda1daa3f4a28afe278b2ab6ab30a8df0333ea63d9f76a87ae5be"
+  },
+  "app/src/main/java/com/notepay/feature/settings/ai/AiSettingsScreen.kt": {
+    "reason": [
+      "user callback/sheet/navigation ownership"
+    ],
+    "sha256": "bce7c2003c7970822d242a402624eea273ae09b085e5f0f2b3f8cbc6b867764c"
+  },
+  "app/src/main/java/com/notepay/feature/settings/ai/AiSettingsViewModel.kt": {
+    "reason": [
+      "restore-sensitive device settings"
+    ],
+    "sha256": "9677a85b50afef80f27618781b45fa2eed1f8545835fc6121fc9df3e046e64fe"
+  },
+  "app/src/main/java/com/notepay/feature/settings/appearance/AppearanceLanguageScreen.kt": {
+    "reason": [
+      "user callback/sheet/navigation ownership"
+    ],
+    "sha256": "0332072665edbc7d10df797f2e44ee45c91762bc4ad1611d5651caa0eea54555"
+  },
+  "app/src/main/java/com/notepay/feature/settings/appearance/AppearanceLanguageViewModel.kt": {
+    "reason": [
+      "restore-sensitive device settings"
+    ],
+    "sha256": "d8b14442a7453ec0d88ea2c24390af4c297f5d8a3514181916ed015604ef7027"
+  },
+  "app/src/main/java/com/notepay/feature/settings/currency/CurrencyConverterScreen.kt": {
+    "reason": [
+      "user callback/sheet/navigation ownership"
+    ],
+    "sha256": "cf2eef3322e780c0d1834e5ed303bda725759d08fcf91c40e7838aabc1347f7a"
+  },
+  "app/src/main/java/com/notepay/feature/settings/currency/CurrencySettingsScreen.kt": {
+    "reason": [
+      "user callback/sheet/navigation ownership"
+    ],
+    "sha256": "6a940c6ef63ac7a11104d6a4edd89819b41a3bb457fc45bba07182723b8a3d34"
+  },
+  "app/src/main/java/com/notepay/feature/settings/currency/CurrencySettingsViewModel.kt": {
+    "reason": [
+      "restore-sensitive device settings"
+    ],
+    "sha256": "0f2a6884a51cdf6b82134e1f0ef8a2b75aa1de70bc1dd08d3ee1ef1a03b25479"
+  },
+  "app/src/main/java/com/notepay/feature/settings/notification/NotificationSettingsScreen.kt": {
+    "reason": [
+      "user callback/sheet/navigation ownership"
+    ],
+    "sha256": "1ff240bea1655f82ed372063fb6a836573099d125df5835bee728ab16c0d02db"
+  },
+  "app/src/main/java/com/notepay/feature/settings/notification/NotificationSettingsViewModel.kt": {
+    "reason": [
+      "restore-sensitive device settings"
+    ],
+    "sha256": "a8f4c0e6e4e305504cc34465b1db8a7cb86ae2eb477d8f3fb773f99ce7897cba"
+  },
+  "app/src/main/java/com/notepay/feature/stats/main/StatsAdvisorController.kt": {
+    "reason": [
+      "authority/restore/export"
+    ],
+    "sha256": "2d9ea6624592e66ad64f68122253a7d27e8897ae675f470b805d2ecc19b8290e"
+  },
+  "app/src/main/java/com/notepay/feature/stats/main/StatsScreen.kt": {
+    "reason": [
+      "user callback/sheet/navigation ownership"
+    ],
+    "sha256": "57a1c920dc87b92f76b0f90dadfa991ddf2de8e4c34c3daec24579f5193b6b0d"
+  },
+  "app/src/main/java/com/notepay/feature/stats/main/StatsSubscriptionFormDelegate.kt": {
+    "reason": [
+      "financial port",
+      "authority/restore/export"
+    ],
+    "sha256": "6e88c93bb27fb3694fd3654166e407376a1481f79d9367bdd6ed7aa08d175a93"
+  },
+  "app/src/main/java/com/notepay/feature/stats/main/StatsViewModel.kt": {
+    "reason": [
+      "financial port",
+      "authority/restore/export"
+    ],
+    "sha256": "23d0e3409abd08241f36d319ddf1dd1cb479cf6a7215ceb42f1e2d6764f2c2a3"
+  },
+  "app/src/main/java/com/notepay/feature/subscription/main/SubscriptionScreen.kt": {
+    "reason": [
+      "user callback/sheet/navigation ownership"
+    ],
+    "sha256": "8ff349853f0479cd7c11304dd6c260c6f3b433567b62717c50750d6c4ecf6e98"
+  },
+  "app/src/main/java/com/notepay/feature/subscription/main/SubscriptionViewModel.kt": {
+    "reason": [
+      "financial port",
+      "authority/restore/export"
+    ],
+    "sha256": "9ed26fa4f6f9a17c8a95a3521524b109dd8720d43f4f77ea6dfb9b14e52130b8"
+  },
+  "app/src/main/java/com/notepay/feature/subscription/main/sheet/AddSubscriptionBottomSheet.kt": {
+    "reason": [
+      "user callback/sheet/navigation ownership"
+    ],
+    "sha256": "692fee36f96f44298d8f4b7cdb3e35083a8458a44f34d0512e9c16bab4de704c"
+  },
+  "app/src/main/java/com/notepay/feature/transaction/TransactionNavigation.kt": {
+    "reason": [
+      "user callback/sheet/navigation ownership"
+    ],
+    "sha256": "628f382701a7f31d9d89da5ab3d15c635fdc159cc55b0170f9036ab57ca41d88"
+  },
+  "app/src/main/java/com/notepay/feature/transaction/component/CategoryGridPicker.kt": {
+    "reason": [
+      "user callback/sheet/navigation ownership"
+    ],
+    "sha256": "0bf2a754cb21811e075165a54cc23898c9b1bbc31bda16261774ac76dc14a40f"
+  },
+  "app/src/main/java/com/notepay/feature/transaction/component/SwipeableTransactionItem.kt": {
+    "reason": [
+      "user callback/sheet/navigation ownership"
+    ],
+    "sha256": "c5bb690846b4198563a6cb1e86e05e4513234e609fe994da5176140401e55e3f"
+  },
+  "app/src/main/java/com/notepay/feature/transaction/detail/TransactionDetailScreen.kt": {
+    "reason": [
+      "user callback/sheet/navigation ownership"
+    ],
+    "sha256": "f40b23d90e85f0248bb68e5358f7d7d0c1a6d605996113c961131d4040d785e4"
+  },
+  "app/src/main/java/com/notepay/feature/transaction/detail/TransactionDetailViewModel.kt": {
+    "reason": [
+      "financial port",
+      "authority/restore/export"
+    ],
+    "sha256": "63ea278c6dc31689fbf6b3f626c363879a0a10bf00135dd82645e980343a3381"
+  },
+  "app/src/main/java/com/notepay/feature/transaction/form/BudgetThresholdAlertChecker.kt": {
+    "reason": [
+      "financial port"
+    ],
+    "sha256": "6143c1e2ddd791b550023b241aaa2db6d598d84ed62684b5ea291ec841424c06"
+  },
+  "app/src/main/java/com/notepay/feature/transaction/form/TransactionFormPersistenceDelegate.kt": {
+    "reason": [
+      "financial port",
+      "authority/restore/export"
+    ],
+    "sha256": "af1feaf1f16784af152f9d1fe0c6d7d784913cb58d98490347e51f29ab098f50"
+  },
+  "app/src/main/java/com/notepay/feature/transaction/form/TransactionFormScreen.kt": {
+    "reason": [
+      "user callback/sheet/navigation ownership"
+    ],
+    "sha256": "ddf6ebe9efab5b6e332c5cd47c7ee3d2067121c19af29863ed5b8cdbfdf3aeaa"
+  },
+  "app/src/main/java/com/notepay/feature/transaction/form/TransactionFormViewModel.kt": {
+    "reason": [
+      "financial port",
+      "authority/restore/export"
+    ],
+    "sha256": "1ea34cc82cdf34b3239f4cc28074f003c4cdd07f856dd8ac40efa40a6bac2d8f"
+  },
+  "app/src/main/java/com/notepay/feature/transaction/list/TransactionListComponents.kt": {
+    "reason": [
+      "user callback/sheet/navigation ownership"
+    ],
+    "sha256": "11401fae6ae485bb36c026f9e23ca0d8a0040e61c9cb050163b098120bd8c575"
+  },
+  "app/src/main/java/com/notepay/feature/transaction/list/TransactionListScreen.kt": {
+    "reason": [
+      "user callback/sheet/navigation ownership"
+    ],
+    "sha256": "80081d51ea967b46d8c497e6811fce5dce3c70fbeab2cdc5d5c2c6ab3bca0883"
+  },
+  "app/src/main/java/com/notepay/feature/transaction/list/TransactionListViewModel.kt": {
+    "reason": [
+      "financial port",
+      "authority/restore/export",
+      "restore-sensitive device settings"
+    ],
+    "sha256": "b5c5d9afdaf3eea6f64af8aef264a09cda72b35edefaebb5ac060b4b55332b87"
+  },
+  "app/src/main/java/com/notepay/feature/transaction/natural/NaturalEntryBottomSheet.kt": {
+    "reason": [
+      "user callback/sheet/navigation ownership"
+    ],
+    "sha256": "0d5f248e16101d53afa9f0d18253ce9133597180f0b7f501f975184987947fed"
+  },
+  "app/src/main/java/com/notepay/feature/transaction/natural/NaturalEntryViewModel.kt": {
+    "reason": [
+      "financial port",
+      "authority/restore/export"
+    ],
+    "sha256": "83e3de763bf6f72b5429aa26862a8aadc3e540f7ac4d1b7cd7a2ecdc557ec9a6"
+  },
+  "app/src/main/java/com/notepay/feature/utilities/UtilitiesScreen.kt": {
+    "reason": [
+      "user callback/sheet/navigation ownership"
+    ],
+    "sha256": "e95dfec63c865e1176fd9f7cf7ce9583134679a5b45bd5ff7f961fea61a20e3b"
+  },
+  "app/src/main/java/com/notepay/worker/DailyReminderWorker.kt": {
+    "reason": [
+      "restore-sensitive device settings"
+    ],
+    "sha256": "9c156548aa255178c2cba1058040370e6827e0a97dffe3d7f5f59430dea19713"
+  },
+  "app/src/main/java/com/notepay/worker/SharedWalletSyncWorker.kt": {
+    "reason": [
+      "financial port"
+    ],
+    "sha256": "a68ff5c75de3fef62bf3142ca0544eb5277d73bbaaf0c7295a70075dfda794a3"
+  },
+  "app/src/main/java/com/notepay/worker/SubscriptionReminderWorker.kt": {
+    "reason": [
+      "financial port"
+    ],
+    "sha256": "a70cec148431418f6e32121c01a0d9e4566c5ad842012d07d9ba34ffaa973133"
+  },
+  "app/src/main/java/com/notepay/worker/WeeklyDigestWorker.kt": {
+    "reason": [
+      "restore-sensitive device settings"
+    ],
+    "sha256": "e8945019f5d5dbd92e775bdc4129038f896c13bce36ca5f86ba7a7003dde4fe3"
+  }
+}
