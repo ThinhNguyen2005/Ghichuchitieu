@@ -226,6 +226,16 @@ ksp {
     arg("room.schemaLocation", "$projectDir/schemas")
 }
 
+// Full and Play share the same Room database and checked-in schema directory.
+// Serialize production KSP writers without disabling parallel lint or test tasks.
+val roomSchemaWriters = tasks.matching {
+    it.name.startsWith("ksp") && it.name.endsWith("Kotlin") && !it.name.contains("Test")
+}
+roomSchemaWriters.configureEach {
+    val writerName = name
+    mustRunAfter(roomSchemaWriters.matching { it.name < writerName })
+}
+
 // Ensure KSP exports updated Room schema JSONs before debug/test assets are merged for MigrationTestHelper.
 tasks.matching {
     it.name.startsWith("merge") && (it.name.endsWith("DebugAssets") || it.name.endsWith("AndroidTestAssets"))
