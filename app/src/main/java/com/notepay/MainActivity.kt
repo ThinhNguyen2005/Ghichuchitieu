@@ -26,9 +26,11 @@ import com.notepay.core.navigation.NotePayNavHost
 import com.notepay.core.navigation.Route
 import com.notepay.core.navigation.rememberNotePayReducedMotion
 import com.notepay.core.platform.widget.WidgetConstants
+import com.notepay.core.platform.widget.WidgetUpdateHelper
 import com.notepay.data.local.DatabaseReadiness
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
@@ -146,6 +148,13 @@ class MainActivity : ComponentActivity() {
             if (databaseReadiness.ensureReady(retry)) {
                 startup = Startup.READY
                 handlePendingIntent()
+                // Widgets may have been replaced by an unavailable view while
+                // storage was blocked. Refresh them immediately after recovery.
+                if (retry) {
+                    lifecycleScope.launch(Dispatchers.IO) {
+                        runCatching { WidgetUpdateHelper.notifyWidgetsDataChanged(applicationContext) }
+                    }
+                }
             } else {
                 startup = Startup.BLOCKED
             }
