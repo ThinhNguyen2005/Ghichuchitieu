@@ -12,17 +12,24 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.notepay.core.designsystem.adaptive.ProvideWindowLayout
+import com.notepay.core.designsystem.component.button.SeasonalAccent
 import com.notepay.core.designsystem.component.effect.LocalAppAtmosphericBackground
 import com.notepay.core.designsystem.theme.NotePayTheme
+import com.notepay.core.designsystem.theme.SeasonalEvent
+import com.notepay.core.designsystem.theme.resolveAccent
 import com.notepay.core.navigation.MainViewModel
 import com.notepay.core.navigation.NotePayNavHost
 import com.notepay.core.navigation.Route
 import com.notepay.core.navigation.rememberNotePayReducedMotion
+import com.notepay.core.platform.observeSeasonalDates
 import com.notepay.core.platform.widget.WidgetConstants
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
@@ -53,7 +60,6 @@ class MainActivity : ComponentActivity() {
             val startDestination by viewModel.startDestination.collectAsStateWithLifecycle()
             val authUser by viewModel.authUser.collectAsStateWithLifecycle()
             val backgroundConfig by viewModel.appBackgroundConfig.collectAsStateWithLifecycle()
-            val seasonalThemesEnabled by viewModel.seasonalThemesEnabled.collectAsStateWithLifecycle()
 
             if (startDestination != null && appearance != null) {
                 val settings = appearance ?: return@setContent
@@ -64,6 +70,17 @@ class MainActivity : ComponentActivity() {
                     else -> systemDark
                 }
                 val reduceMotion = rememberNotePayReducedMotion()
+                val seasonalEnabled = settings.seasonalThemesEnabled
+                val seasonalFlow = remember(seasonalEnabled) {
+                    if (seasonalEnabled) {
+                        observeSeasonalDates(applicationContext).map { SeasonalEvent.on(it).resolveAccent(true) }
+                    } else {
+                        flowOf(SeasonalAccent.None)
+                    }
+                }
+                val seasonalAccent by seasonalFlow.collectAsStateWithLifecycle(
+                    initialValue = SeasonalAccent.None,
+                )
 
                 DisposableEffect(darkTheme) {
                     val barStyle = if (darkTheme) {
@@ -84,7 +101,7 @@ class MainActivity : ComponentActivity() {
                         themeColor = settings.themeColor,
                         appLanguage = settings.appLanguage,
                         reduceMotion = reduceMotion,
-                        seasonalThemesEnabled = seasonalThemesEnabled,
+                        seasonalAccent = if (seasonalEnabled) seasonalAccent else SeasonalAccent.None,
                     ) {
                         CompositionLocalProvider(LocalAppAtmosphericBackground provides backgroundConfig) {
                             NotePayNavHost(

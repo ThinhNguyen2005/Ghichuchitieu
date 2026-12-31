@@ -3,14 +3,12 @@ package com.notepay.core.designsystem.theme
 import com.notepay.core.designsystem.component.button.SeasonalAccent
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.Month
-import kotlinx.datetime.TimeZone
 import kotlinx.datetime.number
-import kotlinx.datetime.toLocalDateTime
-import kotlin.time.Clock
 
 /**
  * Vietnamese cultural & seasonal calendar powering automatic [SeasonalAccent] overlays.
- * Lunar holidays (Tết Nguyên Đán, Trung Thu) use verified solar windows for 2026–2030.
+ * Lunar holidays use the listed solar windows through 2030. Beyond that range no lunar
+ * seasonal overlay is inferred; update the table from verified Vietnamese calendar dates.
  *
  * Ordering matters: [NEW_YEAR] is checked before [WINTER_HOLIDAYS] because Dec 31 – Jan 1 overlaps.
  */
@@ -66,11 +64,8 @@ enum class SeasonalEvent(
     }
 
     companion object {
-        fun on(date: LocalDate = currentLocalDate()): SeasonalEvent? =
+        fun on(date: LocalDate): SeasonalEvent? =
             entries.firstOrNull { it.matches(date) }
-
-        fun currentLocalDate(): LocalDate =
-            Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault()).date
     }
 }
 

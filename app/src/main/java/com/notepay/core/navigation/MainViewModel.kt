@@ -49,17 +49,20 @@ class MainViewModel @Inject constructor(
         val themeMode: String,
         val themeColor: String,
         val appLanguage: String,
+        val seasonalThemesEnabled: Boolean,
     )
 
     val initialAppearance: StateFlow<InitialAppearance?> = combine(
         appSettingsDataStore.themeMode,
         appSettingsDataStore.themeColor,
         appSettingsDataStore.appLanguage,
-    ) { mode, color, language ->
+        appSettingsDataStore.seasonalThemesEnabled,
+    ) { mode, color, language, seasonalEnabled ->
         InitialAppearance(
             themeMode = mode,
             themeColor = color,
             appLanguage = LocaleHelper.normalizeLanguageCode(language),
+            seasonalThemesEnabled = seasonalEnabled,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -110,12 +113,6 @@ class MainViewModel @Inject constructor(
     )
 
     val hapticFeedbackEnabled: StateFlow<Boolean> = appSettingsDataStore.hapticFeedbackEnabled.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5_000),
-        initialValue = true,
-    )
-
-    val seasonalThemesEnabled: StateFlow<Boolean> = appSettingsDataStore.seasonalThemesEnabled.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = true,

@@ -42,8 +42,6 @@ import androidx.compose.material.icons.rounded.CreditCard
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
@@ -74,6 +72,7 @@ import coil3.compose.AsyncImage
 import com.notepay.R
 import com.notepay.domain.model.VietQrBank
 import com.notepay.domain.model.Wallet
+import com.notepay.core.designsystem.component.button.PrimaryActionButton
 import com.notepay.core.designsystem.component.effect.FirefliesBackground
 import com.notepay.core.designsystem.theme.AppTheme
 import com.notepay.core.designsystem.util.VietQrGenerator
@@ -112,6 +111,7 @@ fun VietQrConfigFullScreenDialog(
     var accountName by rememberSaveable(wallet.id, wallet.accountName) {
         mutableStateOf(wallet.accountName.orEmpty())
     }
+    var submitted by remember(wallet.id) { mutableStateOf(false) }
     val reducedMotion = rememberNotePayReducedMotion()
     val performHaptic = rememberNotePayHaptic()
     val playHaptic = { performHaptic(HapticFeedbackType.TextHandleMove) }
@@ -173,8 +173,13 @@ fun VietQrConfigFullScreenDialog(
                             accountName = accountName,
                             onAccountNameChange = { accountName = VietQrGenerator.formatAccountName(it) },
                             onChangeBank = { playHaptic(); stepName = VietQrStep.SelectBank.name },
+                            submitted = submitted,
                             onSave = {
                                 val bank = selectedBank ?: return@AccountDetailsStep
+                                if (submitted || accountNumber.isBlank() || accountName.isBlank()) {
+                                    return@AccountDetailsStep
+                                }
+                                submitted = true
                                 playHaptic()
                                 onSave(bank.bin, accountNumber, accountName)
                             },
@@ -350,6 +355,7 @@ private fun AccountDetailsStep(
     accountName: String,
     onAccountNameChange: (String) -> Unit,
     onChangeBank: () -> Unit,
+    submitted: Boolean,
     onSave: () -> Unit,
 ) {
     val isLargeFont = LocalDensity.current.fontScale >= 1.45f
@@ -461,25 +467,15 @@ private fun AccountDetailsStep(
             )
         }
         Spacer(Modifier.height(12.dp))
-        Button(
+        PrimaryActionButton(
+            text = stringResource(R.string.action_save),
             onClick = onSave,
-            enabled = bank != null && accountNumber.isNotBlank() && accountName.isNotBlank(),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = 12.dp)
-                .defaultMinSize(minHeight = 52.dp),
-            shape = AppTheme.shapes.corner16,
-            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
-        ) {
-            Icon(Icons.Rounded.QrCode2, contentDescription = null)
-            Spacer(Modifier.width(8.dp))
-            Text(
-                text = stringResource(R.string.action_save),
-                fontWeight = FontWeight.Bold,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
+            enabled = !submitted && bank != null && accountNumber.isNotBlank() && accountName.isNotBlank(),
+            modifier = Modifier.padding(bottom = 12.dp),
+            leadingIcon = Icons.Rounded.QrCode2,
+            containerColor = MaterialTheme.colorScheme.primary,
+            contentColor = MaterialTheme.colorScheme.onPrimary,
+        )
     }
 }
 

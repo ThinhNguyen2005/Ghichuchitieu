@@ -19,11 +19,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.notepay.core.designsystem.theme.AppTheme
 import com.notepay.core.navigation.notePayPressScale
+
+internal const val SEASONAL_OVERLAY_TAG = "seasonal-cta-overlay"
 
 /**
  * Primary pill CTA button following NotePay v5 (`ink` / `onInk` defaults), resilient to
@@ -90,7 +93,7 @@ fun PrimaryActionButton(
         if (enabled && accent != SeasonalAccent.None) {
             SeasonalAccentOverlay(
                 accent = accent,
-                modifier = Modifier.matchParentSize(),
+                modifier = Modifier.matchParentSize().testTag(SEASONAL_OVERLAY_TAG),
             )
         }
     }

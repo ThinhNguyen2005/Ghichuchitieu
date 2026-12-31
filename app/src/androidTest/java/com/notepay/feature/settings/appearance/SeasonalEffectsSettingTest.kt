@@ -34,7 +34,7 @@ class SeasonalEffectsSettingTest {
         val switchRole = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch)
 
         composeRule.setContent {
-            NotePayTheme(darkTheme = false, seasonalThemesEnabled = false) {
+            NotePayTheme(darkTheme = false) {
                 SeasonalEffectsSetting(
                     enabled = enabled.value,
                     onEnabledChange = { enabled.value = it },
