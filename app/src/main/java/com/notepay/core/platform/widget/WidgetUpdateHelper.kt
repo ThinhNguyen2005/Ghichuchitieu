@@ -99,8 +99,10 @@ object WidgetUpdateHelper {
             readHidden = { entryPoint.appSettingsDataStore().homeBalanceHidden.firstOrNull() ?: true },
             maskedData = { maskFactory(appContext) },
             fetch = { hidden ->
-                val data = loadSpentGlanceViewData(entryPoint, hidden)
-                viewFactory(appContext, data)
+                StorageUnavailableWidget.loadViews(appContext, { entryPoint.databaseReadiness().ensureReady() }) {
+                    val data = loadSpentGlanceViewData(entryPoint, hidden)
+                    viewFactory(appContext, data)
+                }
             },
             commit = { widgetId, views ->
                 appWidgetManager.updateAppWidget(widgetId, views)

@@ -81,8 +81,10 @@ object DailyPulseWidgetUpdater {
             readHidden = { entryPoint.appSettingsDataStore().homeBalanceHidden.firstOrNull() ?: true },
             maskedData = { maskFactory(appContext) },
             fetch = { hidden ->
-                val pulse = loadDailyPulseSnapshot(entryPoint)
-                viewFactory(appContext, pulse, hidden)
+                StorageUnavailableWidget.loadViews(appContext, { entryPoint.databaseReadiness().ensureReady() }) {
+                    val pulse = loadDailyPulseSnapshot(entryPoint)
+                    viewFactory(appContext, pulse, hidden)
+                }
             },
             commit = { widgetId, views ->
                 appWidgetManager.updateAppWidget(widgetId, views)

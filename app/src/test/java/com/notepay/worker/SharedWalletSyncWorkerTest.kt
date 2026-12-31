@@ -5,6 +5,7 @@ import androidx.work.ListenableWorker.Result
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.google.common.truth.Truth.assertThat
+import com.notepay.data.local.DatabaseReadiness
 import com.notepay.domain.model.SyncSummary
 import com.notepay.domain.repository.SharedWalletRepository
 import com.notepay.domain.shared.SharedWalletPermissionDeniedException
@@ -29,6 +30,10 @@ class SharedWalletSyncWorkerTest {
 
     private val repository = mockk<SharedWalletRepository> {
         every { isCloudConfigured } returns true
+    }
+
+    private val databaseReadiness = mockk<DatabaseReadiness> {
+        coEvery { ensureReady() } returns true
     }
 
     @Test
@@ -97,6 +102,24 @@ class SharedWalletSyncWorkerTest {
         every { repository.isCloudConfigured } returns false
         assertThat(worker(0).doWork()).isEqualTo(Result.success())
         coVerify(exactly = 0) { repository.syncAllSharedWallets() }
+        coVerify(exactly = 0) { databaseReadiness.ensureReady() }
+    }
+
+    @Test
+    fun blockedStorageCannotStartSyncAndRecoveryAllowsLaterWork() = runTest {
+        coEvery { databaseReadiness.ensureReady() } returns false
+        for (attempt in listOf(0, 3)) {
+            assertThat(worker(attempt).doWork()).isEqualTo(
+                Result.failure(workDataOf("reason" to "storage_unavailable")),
+            )
+        }
+        coVerify(exactly = 0) { repository.syncAllSharedWallets() }
+
+        coEvery { databaseReadiness.ensureReady() } returns true
+        coEvery { repository.syncAllSharedWallets() } returns kotlin.Result.success(SyncSummary())
+        assertThat(worker(0).doWork()).isEqualTo(Result.success())
+        coVerify(exactly = 1) { repository.syncAllSharedWallets() }
+        coVerify(exactly = 3) { databaseReadiness.ensureReady() }
     }
 
     private suspend fun assertRetryBoundary() {
@@ -109,6 +132,6 @@ class SharedWalletSyncWorkerTest {
     private fun worker(attempt: Int): SharedWalletSyncWorker {
         val params = mockk<WorkerParameters>(relaxed = true)
         every { params.runAttemptCount } returns attempt
-        return SharedWalletSyncWorker(RuntimeEnvironment.getApplication(), params, repository)
+        return SharedWalletSyncWorker(RuntimeEnvironment.getApplication(), params, repository, databaseReadiness)
     }
 }

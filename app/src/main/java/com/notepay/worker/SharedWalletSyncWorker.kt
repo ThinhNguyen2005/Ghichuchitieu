@@ -14,6 +14,7 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.notepay.core.common.AppLogger
+import com.notepay.data.local.DatabaseReadiness
 import com.notepay.domain.repository.SharedWalletRepository
 import com.notepay.domain.shared.SharedWalletPermissionDeniedException
 import com.notepay.domain.shared.SharedWalletSessionRequiredException
@@ -31,12 +32,14 @@ class SharedWalletSyncWorker @AssistedInject constructor(
     @Assisted context: Context,
     @Assisted workerParams: WorkerParameters,
     private val sharedWalletRepository: SharedWalletRepository,
+    private val databaseReadiness: DatabaseReadiness,
 ) : CoroutineWorker(context, workerParams) {
 
     override suspend fun doWork(): Result {
         if (!sharedWalletRepository.isCloudConfigured) {
             return Result.success()
         }
+        if (!databaseReadiness.ensureReady()) return Result.failure(workDataOf("reason" to "storage_unavailable"))
         val outcome = try {
             sharedWalletRepository.syncAllSharedWallets()
         } catch (error: Exception) {
