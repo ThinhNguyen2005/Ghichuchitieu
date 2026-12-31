@@ -10,6 +10,8 @@ import com.notepay.domain.analytics.BudgetAdvisorResult
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -89,6 +91,7 @@ class CloudGeminiAdvisor internal constructor(
         var lastException: Exception? = null
 
         for (modelName in modelsToTry) {
+            currentCoroutineContext().ensureActive()
             try {
                 val text = withTimeout(TIMEOUT_MILLIS.milliseconds) {
                     restClient.generateContent(
@@ -100,11 +103,12 @@ class CloudGeminiAdvisor internal constructor(
                         timeoutMillis = TIMEOUT_MILLIS.toInt(),
                     )
                 }
+                currentCoroutineContext().ensureActive()
                 if (text.isNotBlank()) {
                     if (modelName != modelsToTry.first()) {
                         aiSettings.setCloudModelName(modelName)
                     }
-                    return@withContext Result.success(text)
+                    return@withContext Result.success(context.getString(R.string.ai_test_success))
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled

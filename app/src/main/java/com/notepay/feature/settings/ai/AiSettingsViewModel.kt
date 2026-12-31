@@ -15,14 +15,16 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 sealed interface ApiKeyTestState {
     data object Idle : ApiKeyTestState
     data object Testing : ApiKeyTestState
-    data class Success(val message: String) : ApiKeyTestState
-    data class Failure(val error: String) : ApiKeyTestState
+    data object Success : ApiKeyTestState
+    data class Failure(val isEmpty: Boolean = false) : ApiKeyTestState
 }
 
 sealed interface ApiKeySaveState {
@@ -41,7 +43,10 @@ data class AiSettingsUiState(
     val availableModels: List<String> = AiSettingsDataStore.AVAILABLE_MODELS,
     val smartReceiptAiEnabled: Boolean = false,
     val isGeminiNanoAvailable: Boolean = false,
-)
+) {
+    // The raw credential must not appear if this state is accidentally logged.
+    override fun toString(): String = "AiSettingsUiState(configured=${!apiKey.isNullOrBlank()}, cloudAiEnabled=$cloudAiEnabled)"
+}
 
 @HiltViewModel
 class AiSettingsViewModel @Inject constructor(
@@ -55,6 +60,7 @@ class AiSettingsViewModel @Inject constructor(
     private val _apiKeySaveState = MutableStateFlow<ApiKeySaveState>(ApiKeySaveState.Idle)
     val apiKeySaveState: StateFlow<ApiKeySaveState> = _apiKeySaveState.asStateFlow()
     private var apiKeySaveRequest = 0L
+    private var apiKeyTestJob: Job? = null
 
     private val isGeminiNanoAvailableFlow = flow {
         emit(geminiNanoAdvisor.isGeminiNanoAvailable())
@@ -81,13 +87,13 @@ class AiSettingsViewModel @Inject constructor(
     )
 
     fun setApiKey(key: String?) {
+        resetTestState()
         val request = ++apiKeySaveRequest
         _apiKeySaveState.value = ApiKeySaveState.Saving
         viewModelScope.launch {
             try {
                 aiSettingsDataStore.setGeminiApiKey(key)
                 if (request == apiKeySaveRequest) {
-                    _testState.value = ApiKeyTestState.Idle
                     _apiKeySaveState.value = if (key.isNullOrBlank()) ApiKeySaveState.Cleared
                     else ApiKeySaveState.Saved
                 }
@@ -124,25 +130,29 @@ class AiSettingsViewModel @Inject constructor(
     }
 
     fun testApiKey(key: String) {
+        resetTestState()
         if (key.isBlank()) {
-            _testState.value = ApiKeyTestState.Failure("empty")
+            _testState.value = ApiKeyTestState.Failure(isEmpty = true)
             return
         }
-        viewModelScope.launch {
-            _testState.value = ApiKeyTestState.Testing
-            val result = cloudGeminiAdvisor.testConnection(key)
-            result.fold(
-                onSuccess = { msg ->
-                    _testState.value = ApiKeyTestState.Success(msg)
-                },
-                onFailure = { err ->
-                    _testState.value = ApiKeyTestState.Failure(err.message ?: "")
-                }
-            )
+        _testState.value = ApiKeyTestState.Testing
+        apiKeyTestJob = viewModelScope.launch {
+            val passed = try {
+                cloudGeminiAdvisor.testConnection(key).isSuccess
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                false
+            }
+            ensureActive()
+            // Never keep provider response bodies or exception messages in editor state.
+            _testState.value = if (passed) ApiKeyTestState.Success else ApiKeyTestState.Failure()
         }
     }
 
     fun resetTestState() {
+        apiKeyTestJob?.cancel()
+        apiKeyTestJob = null
         _testState.value = ApiKeyTestState.Idle
     }
 }
