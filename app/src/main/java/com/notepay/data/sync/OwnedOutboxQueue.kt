@@ -5,6 +5,7 @@ import com.notepay.data.local.NotePayDatabase
 import com.notepay.data.local.entity.SyncOutboxEntity
 import com.notepay.data.local.entity.TransactionEntity
 import com.notepay.data.remote.supabase.dto.OutboxTransactionPayload
+import com.notepay.domain.model.OperationIdentifierUnavailableException
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.serialization.json.Json
@@ -28,6 +29,11 @@ class OwnedOutboxQueue @Inject constructor(
             (wallet.sharedRole == "OWNER" ||
                 wallet.sharedRole == "EDITOR" && transaction.createdByUserId == actor.subject.toString()))
         val old = dao.getOwnedOutbox(actor.scopeKey, op)
+        if (old == null && dao.hasOutboxReservation(op)) {
+            // The server uses a global UUID and the local queue preserves that
+            // contract. Never replace another scope's row or invent a retry ID.
+            throw OperationIdentifierUnavailableException()
+        }
         val payload = OutboxTransactionPayload(
             operationId = op, remoteId = transaction.remoteId,
             localTransactionId = transaction.id, walletRemoteId = remoteWalletId,

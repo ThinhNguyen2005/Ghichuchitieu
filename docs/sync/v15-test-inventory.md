@@ -153,3 +153,58 @@ green colors. Remaining restore-sensitive preference writers, non-destructive
 quarantine recovery, hosted/provider/physical-device and release acceptance
 remain outstanding. No production migration or merge is authorized by this
 diagnostic evidence.
+
+### Provider-global operation identity: observed remaining failure
+
+Exact draft head `b68629aa9169ff2ab8ad5ae660b4b7f38f625b4d`: diagnostic
+KSP52943274813 Full/Play and comparison succeeded, including genuine
+tracked schema15 after inherited DAO query extraction. Actual Detekt
+reported only one remaining object method-count finding (33 → 1), fixed
+by grouping the same three legacy cursor predicates without changing a
+single SQL string. Coverage52943274692 actually executed 870 Full JVM tests:
+869 passed, one failed, zero skipped/errors. All 40 earlier failing cases
+were repaired and actually passed. The sole new failure was the cross-actor
+same-operation test: SQLite `UNIQUE constraint failed: sync_outbox.operation_id`.
+The JUnit artifact SHA-256
+`933eedc54ae159ab592cfdd4f9c8579f2c59de290dcdc642e3bb428540ee53b6`
+and CRC were independently verified.
+
+The server migration `20261122050231_shared_wallets.sql:68` defines a
+**global** UNIQUE UUID `operation_id`; OwnedOutboxCommit uses that exact
+`ON CONFLICT(operation_id)` protocol. Creating two different remote
+transactions with the same raw UUID is **not** a valid independence
+contract. Do not change it to a local-only composite key or silently mint
+another UUID for a retry. Distinct new actions are independent: a pending
+notification receives a fresh UUID at creation and reuses its own ID on
+retry, ordinary shared writes generate a random UUID, and Natural Entry
+uses a deterministic draft ID under a fresh random submission nonce
+preserved in its original epoch/account. None derives a globally reused
+raw ID merely from event text or amount.
+
+The current correction adds only boolean global operation/outbox
+reservation checks inside the exact scoped Room transaction (no other
+owner metadata returned), throws a generic `Operation identifier unavailable`
+typed error on collision, and leaves both old row and old outbox unchanged.
+No new row or queue entry and no silent new UUID on retry. All actual
+receipt lookups remain scoped and inaccessible to another actor. Test
+sources verify A's persisted row/outbox exact equality, stale A refusal,
+B same raw UUID refusal including local receipt, fresh distinct valid B
+UUID success and exact retry, A/B read isolation, pulled provider row and
+orphaned quarantine reserve, and B's attempted update of a legitimately
+cached same provider row rolls back if A's outbox already reserves it.
+Native SQLite3.55 controls executed against the authentic v15 schema
+confirmed collision refusal/no writes, distinct B success, and rollback
+of an existing-row update on reserved queue. Actual new Room/KSP/CI
+acceptance remains pending.
+
+**Separate provider review required before production:** current SQL RLS
+checks old/new wallet roles but does not itself express immutable
+`operation_id`, `wallet_id`, or creator identity on updates. Review a
+separate staged immutability migration with real local Supabase Auth/RLS
+owner-of-two-wallets, editor, viewer, stale actor and idempotent replay
+controls; preserve all existing remote identities and do not deploy from
+this diagnostic PR. No confirmed production exploit or hosted access is
+claimed. Separately, enforce linked debt payment amount/type/wallet and
+currency equality in the same owner/epoch transaction; current same-scope
+guard alone does not prove economic linkage. Those are open production
+acceptance prerequisites, not resolved by this local UUID guard.

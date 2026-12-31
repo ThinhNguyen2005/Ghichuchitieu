@@ -341,39 +341,63 @@ class TransferAndAutoCaptureLedgerTest {
     }
 
     @Test
-    fun pendingCaptureOperationIdentityIsScopedToVerifiedActorAndRejectsStaleOrigin() = runTest {
+    fun pendingCaptureProviderIdentityRejectsHiddenCollisionAndFreshActorOperationSucceeds() = runTest {
         val a = requireNotNull(authority.permit.value)
+        val operationA = "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa"
+        val operationB = "bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb"
         val walletA = seedWallet(10L, "Actor A", 0L, "VND", true, "remote-a", SharedWalletRole.OWNER)
         val capture = sampleTx(10L, 42_000L, TransactionType.EXPENSE, "Synthetic A", Instant.fromEpochMilliseconds(fixedTimeMs))
-            .copy(isAutoCapture = true, operationId = "test-shared-operation")
+            .copy(isAutoCapture = true, operationId = operationA)
         val preparedA = syncCoordinator.prepareTransactionForUpsert(walletA, capture, existing = null)
         val idA = authority.withOrigin(a) { transactionRepository.upsertPendingAutoCapture(preparedA) }
         val rowA = requireNotNull(database.transactionDao().getById(idA))
+        val outboxA = database.syncOutboxDao().getAll().single()
 
         val actorB = LedgerAuthority.VerifiedActor(
             java.util.UUID.fromString("22222222-2222-4222-8222-222222222222"), "synthetic-b",
         )
         val b = authority.open(authority.beginBoundary(), actorB)
         val walletB = seedWallet(20L, "Actor B", 0L, "VND", true, "remote-b", SharedWalletRole.OWNER)
-        assertThat(transactionRepository.getByOperationId("test-shared-operation")).isNull()
+        val local = seedWallet(30L, "Local", 0L, "VND")
+        assertThat(transactionRepository.getByOperationId(operationA)).isNull()
+        assertThat(transactionRepository.getById(idA)).isNull()
         assertFailsWith<com.notepay.domain.model.StaleLedgerDraftException> {
             authority.withOrigin(a) { transactionRepository.upsertPendingAutoCapture(preparedA) }
         }
-        assertThat(database.transactionDao().getAll()).containsExactly(rowA)
 
+        val collision = syncCoordinator.prepareTransactionForUpsert(
+            walletB, capture.copy(walletId = walletB.id, note = "Synthetic B collision"), existing = null,
+        )
+        val unavailable = assertFailsWith<com.notepay.domain.model.OperationIdentifierUnavailableException> {
+            authority.withOrigin(b) { transactionRepository.upsertPendingAutoCapture(collision) }
+        }
+        assertThat(unavailable.message).isEqualTo("Operation identifier unavailable")
+        assertFailsWith<com.notepay.domain.model.OperationIdentifierUnavailableException> {
+            authority.withOrigin(b) { transactionRepository.upsertPendingAutoCapture(capture.copy(walletId = local.id)) }
+        }
+        assertThat(transactionRepository.getByOperationId(operationA)).isNull()
+        assertThat(database.transactionDao().getAll()).containsExactly(rowA)
+        assertThat(database.syncOutboxDao().getAll()).containsExactly(outboxA)
+
+        // Provider identity is globally unique; a genuinely new B capture has its own UUID.
         val preparedB = syncCoordinator.prepareTransactionForUpsert(
-            walletB, capture.copy(walletId = 20L, note = "Synthetic B"), existing = null,
+            walletB, capture.copy(walletId = walletB.id, operationId = operationB, note = "Synthetic B"), existing = null,
         )
         val idB = authority.withOrigin(b) { transactionRepository.upsertPendingAutoCapture(preparedB) }
+        val retryB = authority.withOrigin(b) { transactionRepository.upsertPendingAutoCapture(preparedB) }
+        assertThat(retryB).isEqualTo(idB)
         assertThat(idB).isNotEqualTo(idA)
-        assertThat(transactionRepository.getByOperationId("test-shared-operation")?.id).isEqualTo(idB)
+        assertThat(transactionRepository.getByOperationId(operationB)?.id).isEqualTo(idB)
+        assertThat(transactionRepository.getByOperationId(operationA)).isNull()
         val rowB = requireNotNull(database.transactionDao().getById(idB))
         assertThat(rowB.scopeKey).isEqualTo(actorB.scopeKey)
         assertThat(database.transactionDao().getById(idA)).isEqualTo(rowA)
-        assertThat(database.syncOutboxDao().getAll().map { it.scopeKey }).containsExactly(a.accountScope, b.accountScope)
+        assertThat(database.syncOutboxDao().getAll()).hasSize(2)
+        assertThat(database.syncOutboxDao().getAll().first { it.operationId == operationA }).isEqualTo(outboxA)
 
         authority.open(authority.beginBoundary(), requireNotNull(a.actor))
-        assertThat(transactionRepository.getByOperationId("test-shared-operation")?.id).isEqualTo(idA)
+        assertThat(transactionRepository.getByOperationId(operationA)?.id).isEqualTo(idA)
+        assertThat(transactionRepository.getByOperationId(operationB)).isNull()
         assertThat(transactionRepository.getById(idB)).isNull()
         assertThat(database.transactionDao().getAll()).containsExactly(rowA, rowB)
     }

@@ -122,8 +122,8 @@ class TransactionRepositoryImpl @Inject constructor(
                 // A pending capture receipt is unique across the current actor's visible
                 // local and shared ledger. Never reinterpret a receipt against another wallet.
                 dao.getByOperationId(transaction.operationId)?.let { existing ->
-                    require(existing.isAutoCapture && existing.walletId == transaction.walletId) {
-                        "Pending capture operation belongs to another transaction"
+                    if (!existing.isAutoCapture || existing.walletId != transaction.walletId) {
+                        throw com.notepay.domain.model.OperationIdentifierUnavailableException()
                     }
                     return@write existing.id
                 }

@@ -7,6 +7,8 @@ import com.notepay.data.local.NotePayDatabase
 import com.notepay.data.local.ScopedTransactionAccess
 import com.notepay.data.local.ScopedWalletAccess
 import com.notepay.data.local.entity.TransactionEntity
+import com.notepay.data.local.entity.SyncOutboxEntity
+import com.notepay.domain.model.OperationIdentifierUnavailableException
 import com.notepay.data.local.entity.WalletEntity
 import com.notepay.data.mapper.WalletMapper
 import com.notepay.data.remote.supabase.dto.RemoteSharedTransactionDto
@@ -14,6 +16,7 @@ import com.notepay.data.remote.supabase.dto.RemoteSharedWalletDto
 import com.notepay.domain.model.SharedWalletRole
 import java.util.UUID
 import kotlin.test.assertFails
+import kotlin.test.assertFailsWith
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
@@ -98,11 +101,82 @@ class OwnedLedgerStageTest {
         assertEquals(200L, dao.getOwnedOperation(checkNotNull(leaseA.accountScope),op)?.amountCents)
         val leaseB = actor(b)
         val walletB = wallet(leaseB, SharedWalletRole.OWNER)
-        assertFails { access.write { access.upsert(pending(walletB.id,b)) } }
+        assertFailsWith<OperationIdentifierUnavailableException> {
+            access.write { access.upsert(pending(walletB.id,b)) }
+        }
         assertNull(dao.getOwnedOperation(checkNotNull(leaseB.accountScope),op))
         assertEquals(before, dao.getOwnedOutbox(checkNotNull(leaseA.accountScope),op))
         assertEquals(0, access.observeAll().first().size)
         assertFails { authority.transact(leaseA) { error("old write must not execute") } }
+    }
+
+    @Test
+    fun remoteCachedIdentityAndOrphanedLegacyQueueReserveWithoutDisclosingOwner() = runTest {
+        val aLease = actor(a)
+        val walletA = wallet(aLease, SharedWalletRole.OWNER)
+        owned.applyVerifiedPage(aLease, walletA, null, listOf(remote()))
+        val dao = database.scopedLedgerDao()
+        val scopeA = checkNotNull(aLease.accountScope)
+        val rowA = checkNotNull(dao.getOwnedOperation(scopeA, op))
+        assertTrue(database.syncOutboxDao().getAll().isEmpty())
+        val bLease = actor(b)
+        val walletB = wallet(bLease, SharedWalletRole.OWNER)
+        val scopeB = checkNotNull(bLease.accountScope)
+        val refused = assertFailsWith<OperationIdentifierUnavailableException> {
+            access.write { access.upsert(pending(walletB.id, b)) }
+        }
+        assertEquals("Operation identifier unavailable", refused.message)
+        assertNull(dao.getOwnedOperation(scopeB, op))
+        assertEquals(rowA, dao.getOwnedOperation(scopeA, op))
+        assertTrue(access.observeAll().first().isEmpty())
+
+        val orphanId = "dddddddd-4444-4444-8444-dddddddddddd"
+        val orphan = SyncOutboxEntity(
+            operationId = orphanId, entityType = "TRANSACTION", entityId = "unknown", walletRemoteId = "unknown",
+            action = "UPSERT", payloadJson = "{}", createdAtEpochMs = 1L, updatedAtEpochMs = 1L,
+            scopeKey = "QUARANTINE",
+        )
+        database.syncOutboxDao().upsert(orphan)
+        assertFailsWith<OperationIdentifierUnavailableException> {
+            access.write { access.upsert(pending(walletB.id,b).copy(operationId=orphanId)) }
+        }
+        assertNull(dao.getOwnedOperation(scopeB, orphanId))
+        assertEquals(listOf(orphan), database.syncOutboxDao().getAll())
+        assertEquals(rowA, dao.getOwnedOperation(scopeA, op))
+    }
+
+    @Test
+    fun cachedSameProviderRowCanBeReadByTwoVerifiedMembersButQueuedEditCannotReplaceOtherScope() = runTest {
+        val aLease = actor(a)
+        val walletA = wallet(aLease, SharedWalletRole.OWNER)
+        owned.applyVerifiedPage(aLease, walletA, null, listOf(remote()))
+        val scopeA = checkNotNull(aLease.accountScope)
+        val dao = database.scopedLedgerDao()
+        val aRow = checkNotNull(dao.getOwnedOperation(scopeA, op))
+        val bLease = actor(b)
+        val walletB = wallet(bLease, SharedWalletRole.OWNER)
+        owned.applyVerifiedPage(bLease, walletB, null, listOf(remote()))
+        val scopeB = checkNotNull(bLease.accountScope)
+        val bRow = checkNotNull(dao.getOwnedOperation(scopeB, op))
+        assertEquals(aRow.remoteId, bRow.remoteId)
+        assertTrue(aRow.id != bRow.id)
+
+        actor(a)
+        access.write {
+            access.upsert(aRow.copy(amountCents=200L,syncStatus="PENDING",updatedAtEpochMs=aRow.updatedAtEpochMs+1))
+        }
+        val pendingA = checkNotNull(dao.getOwnedOperation(scopeA,op))
+        val outboxA = checkNotNull(dao.getOwnedOutbox(scopeA,op))
+        actor(b)
+        assertFailsWith<OperationIdentifierUnavailableException> {
+            access.write {
+                access.upsert(bRow.copy(amountCents=300L,syncStatus="PENDING",updatedAtEpochMs=bRow.updatedAtEpochMs+1))
+            }
+        }
+        assertEquals(bRow, dao.getOwnedOperation(scopeB,op))
+        assertEquals(pendingA, dao.getOwnedOperation(scopeA,op))
+        assertEquals(outboxA, dao.getOwnedOutbox(scopeA,op))
+        assertNull(dao.getOwnedOutbox(scopeB,op))
     }
 
     @Test

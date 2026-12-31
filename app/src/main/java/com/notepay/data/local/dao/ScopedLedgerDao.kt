@@ -284,6 +284,17 @@ interface ScopedSyncQueries {
     @Query("SELECT * FROM sync_outbox WHERE scope_key=:scope AND operation_id=:op")
     suspend fun getOwnedOutbox(scope: String, op: String): SyncOutboxEntity?
 
+    // Integrity-only booleans: reserve provider-global identifiers without exposing
+    // any other owner's row, scope, metadata, wallet or queue status.
+    @Query(
+        "SELECT EXISTS(SELECT 1 FROM transactions WHERE operation_id=:op) " +
+            "OR EXISTS(SELECT 1 FROM sync_outbox WHERE operation_id=:op)",
+    )
+    suspend fun hasOperationReservation(op: String): Boolean
+
+    @Query("SELECT EXISTS(SELECT 1 FROM sync_outbox WHERE operation_id=:op)")
+    suspend fun hasOutboxReservation(op: String): Boolean
+
     @Update(onConflict = OnConflictStrategy.ABORT)
     suspend fun updateOutbox(entity: SyncOutboxEntity): Int
 

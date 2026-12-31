@@ -4,6 +4,7 @@ import com.notepay.data.local.entity.TransactionEntity
 import com.notepay.data.local.entity.WalletEntity
 import com.notepay.data.local.model.WalletStatsProjection
 import com.notepay.data.sync.OwnedOutboxQueue
+import com.notepay.domain.model.OperationIdentifierUnavailableException
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -105,7 +106,16 @@ class ScopedTransactionAccess @Inject constructor(
             validateSharedWrite(checkNotNull(permit.actor), wallet, incoming, existing)
         }
         val owned = incoming.copy(scopeKey = wallet.scopeKey)
-        val id = if (owned.id == 0L) dao.insertTransaction(owned) else {
+        val id = if (owned.id == 0L) {
+            // A newly created ledger/outbox operation must not alias an existing
+            // provider UUID or hidden receipt, even when local owner scopes differ.
+            // Authorized exact retries are resolved before this insertion path.
+            val operationId = owned.operationId
+            if (operationId != null && dao.hasOperationReservation(operationId)) {
+                throw OperationIdentifierUnavailableException()
+            }
+            dao.insertTransaction(owned)
+        } else {
             check(dao.updateTransaction(owned) == 1)
             owned.id
         }
