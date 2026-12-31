@@ -1,5 +1,6 @@
 package com.notepay.feature.transaction.list
 
+import com.notepay.domain.model.ReconciledTransactionException
 import android.content.Context
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
@@ -260,7 +261,10 @@ class TransactionListViewModel internal constructor(
                 if (result.isSuccess) {
                     it.copy(pendingUndoTransaction = transaction.takeUnless { tx -> tx.isInternalTransfer })
                 } else {
-                    val message = getString(R.string.feedback_transaction_delete_failed)
+                    val message = getString(
+                        if (result.exceptionOrNull() is ReconciledTransactionException) R.string.feedback_reconciliation_locked
+                        else R.string.feedback_transaction_delete_failed
+                    )
                     _feedback.tryEmit(UiFeedback(message, type = FeedbackType.Error))
                     it
                 }

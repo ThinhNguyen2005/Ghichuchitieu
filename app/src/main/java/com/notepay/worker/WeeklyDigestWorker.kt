@@ -2,6 +2,8 @@ package com.notepay.worker
 
 import android.Manifest
 import android.content.Context
+import androidx.work.workDataOf
+import com.notepay.data.local.DatabaseReadiness
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.content.ContextCompat
@@ -37,6 +39,7 @@ class WeeklyDigestWorker @AssistedInject constructor(
     private val transactionRepository: TransactionRepository,
     private val walletRepository: WalletRepository,
     private val currencyRateRepository: CurrencyRateRepository,
+    private val databaseReadiness: DatabaseReadiness,
 ) : CoroutineWorker(context, workerParams) {
 
     companion object {
@@ -46,6 +49,7 @@ class WeeklyDigestWorker @AssistedInject constructor(
     override suspend fun doWork(): Result {
         val enabled = appSettingsDataStore.weeklyDigestEnabled.first()
         if (!enabled) return Result.success()
+        if (!databaseReadiness.ensureReady()) return Result.failure(workDataOf("reason" to "storage_unavailable"))
 
         val now = Clock.System.now()
         val sevenDaysAgo = now - 7.days

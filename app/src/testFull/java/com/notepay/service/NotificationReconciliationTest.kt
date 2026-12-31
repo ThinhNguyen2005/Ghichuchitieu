@@ -70,9 +70,6 @@ class NotificationReconciliationTest {
         colorKey = "primary",
         isActive = true,
         linkedPackageName = "com.tpbank",
-        bankBin = "970423",
-        accountNumber = "0945553902",
-        accountName = "NGUYEN VAN A"
     )
 
     // Khoản chia tiền "Bạn A nợ 20.000đ" - chưa thanh toán
@@ -110,6 +107,9 @@ class NotificationReconciliationTest {
         val controller = Robolectric.buildService(NotePayNotificationListenerService::class.java)
         service = controller.get()
 
+        service.databaseReadiness = mockk<com.notepay.data.local.DatabaseReadiness> {
+            coEvery { ensureReady(any()) } returns true
+        }
         service.walletRepository = walletRepository
         service.addTransaction = addTransaction
         service.billSplitRepository = billSplitRepository
@@ -510,7 +510,7 @@ class NotificationReconciliationTest {
             PS: ${amountStr}VND
             SD: 1,000,000VND
             ND: $memoContent
-            SO GD: 123456789
+            SO GD: 000000000001
         """.trimIndent()
 
         return buildSbn(packageName, title, body)
@@ -527,7 +527,7 @@ class NotificationReconciliationTest {
             PS: ${amountStr}VND
             SD: 1,000,000VND
             ND: $memoContent
-            SO GD: 123456789
+            SO GD: 000000000001
         """.trimIndent()
 
         return buildSbn(packageName, "TPBank Mobile", body)
