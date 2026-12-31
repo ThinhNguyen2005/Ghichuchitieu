@@ -5,6 +5,7 @@ import com.notepay.domain.model.Wallet
 import com.notepay.domain.model.DebtType
 import com.notepay.domain.model.DebtWithHistory
 import com.notepay.domain.model.DebtRecoveryRecord
+import com.notepay.domain.model.LocalDebtReviewMetadata
 import com.notepay.domain.usecase.debt.DebtSummary
 
 @Immutable
@@ -18,4 +19,7 @@ data class DebtUiState(
     val isLoading: Boolean = false,
     val isSubmitting: Boolean = false,
     val recoveryRecords: List<DebtRecoveryRecord> = emptyList(),
-)
+    val reviewMetadata: LocalDebtReviewMetadata? = null,
+) {
+    val hasReviewHistory: Boolean get() = recoveryRecords.isNotEmpty() || reviewMetadata?.hasExportableCounts == true
+}

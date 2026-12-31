@@ -2,6 +2,10 @@ package com.notepay.feature.debt.management
 
 import com.notepay.domain.model.ReconciledTransactionException
 import android.content.Context
+import android.net.Uri
+import com.notepay.data.local.recovery.LocalDebtReviewExporter
+import com.notepay.data.local.recovery.LocalDebtReviewExportResult
+import com.notepay.data.local.recovery.LocalDebtReviewExportSession
 import androidx.lifecycle.ViewModel
 import com.notepay.data.local.LedgerAuthority
 import com.notepay.data.local.LedgerUiOrigin
@@ -28,6 +32,7 @@ import com.notepay.feature.debt.debtPolicyMessage
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -57,9 +62,11 @@ class DebtViewModel @Inject constructor(
     private val walletRepository: WalletRepository,
     @param:ApplicationContext private val context: Context,
     private val ledgerAuthority: LedgerAuthority? = null,
+    reviewExporter: LocalDebtReviewExporter? = null,
 ) : ViewModel() {
 
     private val ledgerOrigin=LedgerUiOrigin(ledgerAuthority)
+    private val reviewExport = reviewExporter?.let(::LocalDebtReviewExportSession)
     val routeAdmitted = ledgerAuthority?.permit?.map { ledgerOrigin.isCurrent() } ?: flowOf(true)
     fun isRouteCurrent(): Boolean = ledgerOrigin.isCurrent()
 
@@ -115,6 +122,8 @@ class DebtViewModel @Inject constructor(
         )
     }.combine(debtRepository.observeRecovery()) { normal, recovery ->
         normal.copy(recoveryRecords = recovery)
+    }.combine(debtRepository.observeLocalReviewMetadata()) { state, metadata ->
+        state.copy(reviewMetadata = metadata)
     }.combine(routeAdmitted) { state, admitted ->
         if (admitted && ledgerOrigin.isCurrent()) state else DebtUiState(isLoading = true)
     }.stateIn(
@@ -122,6 +131,51 @@ class DebtViewModel @Inject constructor(
         started = SharingStarted.WhileSubscribed(stopTimeoutMillis = 0, replayExpirationMillis = 0),
         initialValue = DebtUiState(isLoading = true)
     )
+
+    suspend fun beginLocalReviewExport(): String? {
+        val origin = ledgerOrigin.snapshot()
+        val request = origin?.let { reviewExport?.begin(it) }
+        if (request == null) emitReviewExportResult(LocalDebtReviewExportResult.Refused)
+        return request
+    }
+
+    fun claimLocalReviewPicker(id: String): Boolean =
+        isRouteCurrent() && reviewExport?.claimLaunch(id) == true
+
+    fun cancelLocalReviewPicker(id: String) {
+        reviewExport?.cancel(id)
+    }
+
+    // Claim the request before Compose disposes its per-request launcher.
+    fun finishLocalReviewExport(id: String, destination: Uri?) {
+        viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            val result = reviewExport?.complete(id, destination) ?: LocalDebtReviewExportResult.Refused
+            emitReviewExportResult(result)
+        }
+    }
+
+    fun localReviewPickerUnavailable(id: String) {
+        cancelLocalReviewPicker(id)
+        viewModelScope.launch { emitReviewExportResult(LocalDebtReviewExportResult.Failed) }
+    }
+
+    private suspend fun emitReviewExportResult(result: LocalDebtReviewExportResult) {
+        if (result == LocalDebtReviewExportResult.Cancelled) return
+        val message = when (result) {
+            LocalDebtReviewExportResult.Verified -> R.string.debt_review_export_verified
+            LocalDebtReviewExportResult.WrittenNotVerified -> R.string.debt_review_export_unverified
+            LocalDebtReviewExportResult.PossiblePartial -> R.string.debt_review_export_partial
+            LocalDebtReviewExportResult.Refused -> R.string.debt_review_export_refused
+            LocalDebtReviewExportResult.Failed -> R.string.debt_review_export_failed
+            LocalDebtReviewExportResult.Cancelled -> return
+        }
+        val type = when (result) {
+            LocalDebtReviewExportResult.Verified -> FeedbackType.Success
+            LocalDebtReviewExportResult.WrittenNotVerified, LocalDebtReviewExportResult.PossiblePartial -> FeedbackType.Warning
+            else -> FeedbackType.Error
+        }
+        _feedback.emit(UiFeedback(context.getString(message), type = type, duration = FeedbackDuration.Long))
+    }
 
     fun setTab(type: DebtType?) {
         _selectedTab.value = type

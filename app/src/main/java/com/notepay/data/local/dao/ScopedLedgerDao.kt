@@ -15,6 +15,7 @@ import com.notepay.data.local.entity.WalletEntity
 import com.notepay.data.local.model.WalletBalanceEntry
 import com.notepay.data.local.model.WalletStatsProjection
 import com.notepay.domain.model.DebtRecoveryRecord
+import com.notepay.domain.model.LocalDebtReviewMetadata
 import kotlinx.coroutines.flow.Flow
 
 /**
@@ -249,6 +250,12 @@ interface ScopedDebtQueries {
 
     @Query(LedgerVisibleSql.DEBT_RECOVERY_PROJECTION)
     fun observeDebtRecovery(accountScope: String?): Flow<List<DebtRecoveryRecord>>
+
+    @Query(LedgerVisibleSql.LOCAL_DEBT_REVIEW_METADATA)
+    suspend fun getLocalDebtReviewMetadata(): LocalDebtReviewMetadata
+
+    @Query(LedgerVisibleSql.LOCAL_DEBT_REVIEW_METADATA)
+    fun observeLocalDebtReviewMetadata(): Flow<LocalDebtReviewMetadata>
 
     @Query("SELECT EXISTS(SELECT 1 FROM debts d JOIN debt_payments p ON p.debt_id=d.id AND p.scope_key=d.scope_key JOIN bill_splits s ON s.transaction_id=p.transaction_id OR s.reconciliation_tx_id=p.transaction_id WHERE d.scope_key='LOCAL' AND d.id=:id AND s.reconciliation_tx_id IS NOT NULL)")
     suspend fun hasLocalReconciledDebt(id: Long): Boolean

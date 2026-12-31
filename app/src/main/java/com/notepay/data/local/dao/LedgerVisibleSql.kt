@@ -56,6 +56,16 @@ internal object LedgerVisibleSql {
         CASE WHEN d.scope_key='LOCAL' THEN 0 ELSE 1 END AS isSharedHistory
         FROM debts d WHERE """ + DEBT_RECOVERY + " ORDER BY d.id"
 
+    // LOCAL review counts only. UNKNOWN contributes separate counts, never raw rows.
+    const val LOCAL_DEBT_REVIEW_METADATA =
+        "SELECT (SELECT COUNT(*) FROM debts d WHERE d.scope_key='LOCAL' AND NOT (" +
+            LOCAL_DEBT + ")) AS localReviewDebts," +
+            "(SELECT COUNT(*) FROM debt_payments p WHERE p.scope_key='LOCAL' AND EXISTS (" +
+            "SELECT 1 FROM debts d WHERE d.id=p.debt_id AND d.scope_key='LOCAL' AND NOT (" +
+            LOCAL_DEBT + "))) AS localReviewPayments," +
+            "(SELECT COUNT(*) FROM debts WHERE scope_key='QUARANTINE') AS unknownDebts," +
+            "(SELECT COUNT(*) FROM debt_payments WHERE scope_key='QUARANTINE') AS unknownPayments"
+
     const val LOCAL_SPLIT = """
         FROM bill_splits s JOIN transactions t ON t.id=s.transaction_id AND t.scope_key=s.scope_key
         JOIN wallets w ON w.id=t.wallet_id AND w.scope_key=t.scope_key

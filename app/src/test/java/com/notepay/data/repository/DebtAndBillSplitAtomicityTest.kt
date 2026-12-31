@@ -866,6 +866,7 @@ class DebtAndBillSplitAtomicityTest {
             authority.open(authority.beginBoundary())
             assertThat(vm.uiState.first().recoveryRecords).isEmpty()
             assertThat(vm.uiState.first().debts).isEmpty()
+            assertThat(vm.uiState.first().reviewMetadata).isNull()
             assertThat(vm.isRouteCurrent()).isFalse()
         } finally {
             subscription.cancel()

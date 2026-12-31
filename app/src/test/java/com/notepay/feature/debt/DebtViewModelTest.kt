@@ -55,6 +55,7 @@ class DebtViewModelTest {
     @Before
     fun setup() {
         every { debtRepository.observeRecovery() } returns flowOf(emptyList())
+        every { debtRepository.observeLocalReviewMetadata() } returns flowOf(null)
         every { debtRepository.observeAll() } returns flowOf(emptyList())
         every { walletRepository.observeAll() } returns flowOf(emptyList())
         every { getDebtSummaryUseCase() } returns flowOf(

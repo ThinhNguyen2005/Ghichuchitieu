@@ -2,6 +2,8 @@ package com.notepay.feature.debt.management
 
 import android.content.res.Configuration
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -43,6 +45,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -85,6 +89,8 @@ import com.notepay.core.designsystem.theme.AppTheme
 import com.notepay.core.designsystem.theme.NotePayTheme
 import com.notepay.core.navigation.NotePayAnimatedContent
 import kotlin.time.Instant
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
 @Composable
@@ -102,6 +108,40 @@ fun DebtManagementScreen(
     val routeCurrent = admitted && viewModel.isRouteCurrent()
     val uiState = if (routeCurrent) collectedState else DebtUiState(isLoading = true)
     val coroutineScope = rememberCoroutineScope()
+    var reviewRequestId by rememberSaveable { mutableStateOf<String?>(null) }
+    DisposableEffect(viewModel) {
+        onDispose { reviewRequestId?.let(viewModel::cancelLocalReviewPicker) }
+    }
+    // Separate registry key per request. A result from a disposed/recreated
+    // picker cannot be interpreted as a newer same-route export.
+    reviewRequestId?.takeIf { routeCurrent }?.let { requestId ->
+        key(requestId) {
+            val launcher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+                viewModel.finishLocalReviewExport(requestId, uri)
+                if (reviewRequestId == requestId) reviewRequestId = null
+            }
+            DisposableEffect(requestId) {
+                onDispose { viewModel.cancelLocalReviewPicker(requestId) }
+            }
+            LaunchedEffect(requestId) {
+                if (viewModel.claimLocalReviewPicker(requestId)) {
+                    try {
+                        launcher.launch("notepay-local-debt-review.txt")
+                    } catch (_: Exception) {
+                        viewModel.localReviewPickerUnavailable(requestId)
+                        if (reviewRequestId == requestId) reviewRequestId = null
+                    }
+                } else if (reviewRequestId == requestId) reviewRequestId = null
+            }
+        }
+    }
+    LaunchedEffect(routeCurrent) {
+        if (!routeCurrent) {
+            reviewRequestId?.let(viewModel::cancelLocalReviewPicker)
+            reviewRequestId = null
+        }
+    }
+
     val debtCreatedMsg = stringResource(R.string.debt_create_success)
     val viewDebtLabel = stringResource(R.string.action_view_debt)
 
@@ -191,6 +231,23 @@ fun DebtManagementScreen(
         },
         onAddClick = { if (viewModel.isRouteCurrent()) showCreateSheet = true },
         onClosePane = { selectedDebtId = null },
+        onLocalReviewExport = if (routeCurrent && reviewRequestId == null) {
+            {
+                coroutineScope.launch {
+                    val requestId = viewModel.beginLocalReviewExport()
+                    if (requestId != null) {
+                        try {
+                            ensureActive()
+                            if (viewModel.isRouteCurrent()) reviewRequestId = requestId
+                            else viewModel.cancelLocalReviewPicker(requestId)
+                        } catch (cancelled: CancellationException) {
+                            viewModel.cancelLocalReviewPicker(requestId)
+                            throw cancelled
+                        }
+                    }
+                }
+            }
+        } else null,
         onFeedback = onFeedback,
         modifier = modifier,
     )
@@ -237,6 +294,7 @@ fun DebtManagementContent(
     onClosePane: () -> Unit,
     modifier: Modifier = Modifier,
     onFeedback: suspend (UiFeedback) -> Boolean = { false },
+    onLocalReviewExport: (() -> Unit)? = null,
 ) {
     // Không còn Scaffold: màn này tự dựng top bar + FAB, nhờ vậy ở Expanded có thể chia
     // danh sách và chi tiết thành hai pane mà không sinh thêm một lớp inset lồng nhau.
@@ -300,12 +358,13 @@ fun DebtManagementContent(
                         onToggleUnsettled = onToggleUnsettled,
                         onDebtClick = onDebtClick,
                         onAddClick = onAddClick,
+                        onLocalReviewExport = onLocalReviewExport,
                         modifier = Modifier.fillMaxSize(),
                     )
 
                     // Khi danh sách trống, nút "Thêm khoản nợ" đã nằm giữa màn nên ẩn FAB để
                     // không có hai nút cùng một chức năng.
-                    if (uiState.isLoading || uiState.debts.isNotEmpty()) {
+                    if (uiState.isLoading || uiState.debts.isNotEmpty() || uiState.hasReviewHistory) {
                         ExtendedFloatingActionButton(
                             onClick = onAddClick,
                             containerColor = AppTheme.colors.ink,
@@ -345,6 +404,7 @@ private fun DebtListPane(
     onToggleUnsettled: () -> Unit,
     onDebtClick: (Long) -> Unit,
     onAddClick: () -> Unit,
+    onLocalReviewExport: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     Column(modifier = modifier) {
@@ -420,7 +480,7 @@ private fun DebtListPane(
 
         // Danh sách nội dung
         NotePayAnimatedContent(
-            targetState = Triple(uiState.isLoading, uiState.debts.isEmpty() && uiState.recoveryRecords.isEmpty(), uiState.selectedTab to uiState.onlyUnsettled),
+            targetState = Triple(uiState.isLoading, uiState.debts.isEmpty() && !uiState.hasReviewHistory, uiState.selectedTab to uiState.onlyUnsettled),
             modifier = Modifier.fillMaxSize(),
             label = "debt-list-content",
         ) { (isLoading, isEmpty, _) ->
@@ -510,8 +570,14 @@ private fun DebtListPane(
                     }
                 }
 
-                if (uiState.recoveryRecords.isNotEmpty()) {
-                    item(key = "debt-recovery-header") { DebtRecoveryHeader() }
+                if (uiState.hasReviewHistory) {
+                    item(key = "debt-recovery-header") {
+                        DebtRecoveryHeader(
+                            onExportLocal = onLocalReviewExport?.takeIf { uiState.reviewMetadata?.hasExportableCounts == true },
+                            hasSharedHistory = uiState.recoveryRecords.any { it.isSharedHistory },
+                            metadata = uiState.reviewMetadata,
+                        )
+                    }
                     items(uiState.recoveryRecords, key = { "debt-recovery-${it.debtId}" }) {
                         DebtRecoveryRow(it)
                     }

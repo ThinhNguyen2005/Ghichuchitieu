@@ -1828,4 +1828,16 @@ Bạn có muốn thêm vào danh sách hóa đơn định kỳ để NotePay t�
     <string name="debt_recovery_shared_history">Lịch sử liên kết ví chung · chỉ đọc</string>
     <string name="debt_recovery_local_history">Liên kết tài chính cần xem xét · chỉ đọc</string>
     <string name="debt_recovery_payment_count">Số lần thanh toán đã lưu: %1$d</string>
+    <string name="debt_review_export_title">NotePay: Thống kê lịch sử sổ nợ trên thiết bị (không phải bản sao lưu)</string>
+    <string name="debt_review_export_warning">Chỉ xuất số lượng bản ghi cần xác minh trên thiết bị. Không có tên, số tiền, mã định danh hay dữ liệu chi tiết; không thể dùng tệp này để khôi phục dữ liệu.</string>
+    <string name="debt_review_export_as_of">Thời điểm ghi nhận (UTC): %1$s</string>
+    <string name="debt_review_export_local_counts">Lịch sử cá nhân cần xác minh: %1$d khoản nợ, %2$d lần thanh toán đã lưu.</string>
+    <string name="debt_review_export_unknown_counts">Chưa xác định nguồn sở hữu (chỉ số lượng): %1$d khoản nợ, %2$d lần thanh toán đã lưu.</string>
+    <string name="debt_review_export_account_unavailable">Chưa hỗ trợ xuất lịch sử ví chung; dữ liệu ví chung không được đưa vào tệp.</string>
+    <string name="debt_review_export_action">Xuất số lượng lịch sử trên thiết bị</string>
+    <string name="debt_review_export_verified">Đã lưu và đối chiếu tệp thống kê lịch sử trên thiết bị.</string>
+    <string name="debt_review_export_unverified">Tệp đã được ghi nhưng chưa thể đọc lại để xác minh.</string>
+    <string name="debt_review_export_partial">Không thể xác minh tệp. Tệp đích có thể đã được ghi một phần; hãy kiểm tra tệp trước khi sử dụng.</string>
+    <string name="debt_review_export_refused">Không thể xuất: phiên hoặc thống kê lịch sử đã thay đổi, hoặc không có bản ghi trên thiết bị phù hợp. Hãy mở lại màn hình.</string>
+    <string name="debt_review_export_failed">Không thể tạo thống kê lịch sử trên thiết bị.</string>
 </resources>

@@ -1873,4 +1873,16 @@ Would you like to add it to recurring bills so NotePay can track it automaticall
     <string name="debt_recovery_shared_history">Shared-wallet history · read-only</string>
     <string name="debt_recovery_local_history">Financial link requires review · read-only</string>
     <string name="debt_recovery_payment_count">Recorded payments: %1$d</string>
+    <string name="debt_review_export_title">NotePay: On-device debt review counts (not a backup)</string>
+    <string name="debt_review_export_warning">Exports only counts of on-device records requiring review. No names, amounts, identifiers or record details. This file cannot restore data.</string>
+    <string name="debt_review_export_as_of">Snapshot time (UTC): %1$s</string>
+    <string name="debt_review_export_local_counts">Personal history requiring review: %1$d debt records, %2$d recorded payments.</string>
+    <string name="debt_review_export_unknown_counts">Unknown ownership (counts only): %1$d debt records, %2$d recorded payments.</string>
+    <string name="debt_review_export_account_unavailable">Shared-wallet history export is unavailable. Shared-wallet data is not included.</string>
+    <string name="debt_review_export_action">Export on-device review counts</string>
+    <string name="debt_review_export_verified">On-device review report saved and verified by reading it back.</string>
+    <string name="debt_review_export_unverified">File written, but read-back verification was unavailable.</string>
+    <string name="debt_review_export_partial">File could not be verified. The selected destination may contain a partial write; inspect it before use.</string>
+    <string name="debt_review_export_refused">Export refused: the session or review counts changed, or no eligible on-device records exist. Reopen the screen.</string>
+    <string name="debt_review_export_failed">Could not create the on-device review report.</string>
 </resources>

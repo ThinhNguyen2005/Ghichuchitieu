@@ -40,6 +40,9 @@ class DebtRepositoryImpl @Inject constructor(
     override fun observeRecovery(): Flow<List<com.notepay.domain.model.DebtRecoveryRecord>> =
         dao.observeRecovery().flowOn(ioDispatcher)
 
+    override fun observeLocalReviewMetadata(): Flow<com.notepay.domain.model.LocalDebtReviewMetadata?> =
+        dao.observeLocalReviewMetadata().flowOn(ioDispatcher)
+
     override fun observeByType(type: DebtType): Flow<List<DebtWithHistory>> =
         dao.observeAllWithPayments().map { rows -> rows.filter { it.debt.type == type.name } }
             .map { list -> list.map(mapper::toDomainWithHistory) }

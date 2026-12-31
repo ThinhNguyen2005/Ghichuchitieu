@@ -5,6 +5,7 @@ import com.notepay.data.local.entity.DebtPaymentEntity
 import com.notepay.data.local.entity.DebtWithPayments
 import com.notepay.data.local.entity.WalletEntity
 import com.notepay.domain.model.DebtRecoveryRecord
+import com.notepay.domain.model.LocalDebtReviewMetadata
 import com.notepay.domain.model.DebtRecoveryReadOnlyException
 import com.notepay.domain.model.SharedDebtUnsupportedException
 import javax.inject.Inject
@@ -58,6 +59,13 @@ class ScopedDebtAccess @Inject constructor(
     fun observeRecovery(): Flow<List<DebtRecoveryRecord>> = authority.permit.flatMapLatest { current ->
         if (current == null) flowOf(emptyList()) else dao.observeDebtRecovery(current.accountScope).transform { rows ->
             if (authority.permit.value === current) emit(rows)
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun observeLocalReviewMetadata(): Flow<LocalDebtReviewMetadata?> = authority.permit.flatMapLatest { current ->
+        if (current == null) flowOf(null) else dao.observeLocalDebtReviewMetadata().transform { counts ->
+            if (authority.permit.value === current) emit(counts)
         }
     }
 

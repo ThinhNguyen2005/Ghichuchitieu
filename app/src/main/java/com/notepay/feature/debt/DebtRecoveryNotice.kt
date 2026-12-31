@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -15,9 +16,15 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.notepay.R
 import com.notepay.domain.model.DebtRecoveryRecord
+import com.notepay.domain.model.LocalDebtReviewMetadata
 
 @Composable
-internal fun DebtRecoveryHeader(modifier: Modifier = Modifier) {
+internal fun DebtRecoveryHeader(
+    modifier: Modifier = Modifier,
+    onExportLocal: (() -> Unit)? = null,
+    hasSharedHistory: Boolean = false,
+    metadata: LocalDebtReviewMetadata? = null,
+) {
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(
             stringResource(R.string.debt_recovery_title),
@@ -25,6 +32,21 @@ internal fun DebtRecoveryHeader(modifier: Modifier = Modifier) {
             modifier = Modifier.semantics { heading() },
         )
         Text(stringResource(R.string.debt_recovery_explanation), style = MaterialTheme.typography.bodyMedium)
+        if (metadata?.hasUnknownHistory == true) Text(
+            stringResource(R.string.debt_review_export_unknown_counts, metadata.unknownDebts, metadata.unknownPayments),
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        if (hasSharedHistory) Text(
+            stringResource(R.string.debt_review_export_account_unavailable),
+            style = MaterialTheme.typography.bodySmall,
+        )
+        if (onExportLocal != null) {
+            Text(stringResource(R.string.debt_review_export_warning), style = MaterialTheme.typography.bodySmall)
+            OutlinedButton(onClick = onExportLocal, modifier = Modifier.fillMaxWidth()) {
+                Text(stringResource(R.string.debt_review_export_action))
+            }
+        }
+
     }
 }
 
