@@ -23,9 +23,11 @@ import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
 import kotlinx.datetime.LocalDate
@@ -320,9 +322,22 @@ class StatsViewModelTest {
             occurredAt = FIXED_NOW,
             walletId = 1L,
         )
+        val older = TestData.transaction(
+            id = 2L,
+            amount = Money(25_000_00L),
+            type = TransactionType.EXPENSE,
+            category = Category.FOOD,
+            occurredAt = Instant.parse("2022-05-15T10:00:00Z"),
+            walletId = 1L,
+        )
+        val allStarted = CompletableDeferred<Unit>()
+        val allRows = CompletableDeferred<List<Transaction>>()
         val txRepo = mockk<TransactionRepository> {
             every { observeByRange(any(), any()) } returns flowOf(listOf(tx))
-            every { observeAll() } returns flowOf(listOf(tx))
+            every { observeAll() } returns flow {
+                allStarted.complete(Unit)
+                emit(allRows.await())
+            }
         }
         val vm = createViewModel(
             transactions = listOf(tx),
@@ -344,7 +359,28 @@ class StatsViewModelTest {
             while (allState.currentPeriod?.range != StatsRange.ALL) {
                 allState = awaitItem()
             }
+            // The expanded query is genuinely suspended here. The new period
+            // must not be presented as a completed total using the monthly rows.
+            assertThat(allState.isLoading).isTrue()
+            assertThat(allState.transactions).isEmpty()
+            allStarted.await()
             verify(atLeast = 1) { txRepo.observeAll() }
+            allRows.complete(listOf(tx, older))
+
+            var loaded = awaitItem()
+            while (loaded.isLoading || loaded.currentPeriod?.range != StatsRange.ALL) {
+                loaded = awaitItem()
+            }
+            assertThat(loaded.totalExpense).isEqualTo(Money(100_000_00L))
+            assertThat(loaded.transactions.map { it.id }).containsExactly(1L, 2L)
+
+            vm.selectRange(StatsRange.MONTH)
+            var monthly = awaitItem()
+            while (monthly.isLoading || monthly.currentPeriod?.range != StatsRange.MONTH) {
+                monthly = awaitItem()
+            }
+            assertThat(monthly.totalExpense).isEqualTo(Money(75_000_00L))
+            assertThat(monthly.transactions.map { it.id }).containsExactly(1L)
 
             cancelAndIgnoreRemainingEvents()
         }
