@@ -1,0 +1,57 @@
+name: Shared wallet local Supabase acceptance
+on:
+  pull_request:
+    branches: [ main, master, dev ]
+    paths:
+      - 'supabase/**'
+      - 'app/src/main/java/com/notepay/data/sync/**'
+      - 'app/src/main/java/com/notepay/data/remote/supabase/**'
+      - '.github/qa/shared-wallet-local.mjs'
+      - '.github/workflows/shared-wallet-local.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: shared-wallet-local-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  local:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      SUPABASE_TELEMETRY_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Start disposable local Supabase
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test ! -d supabase/.temp
+          test ! -f .env
+          test -z "${SUPABASE_ACCESS_TOKEN:-}${SUPABASE_SERVICE_ROLE_KEY:-}"
+          git rev-parse HEAD
+          docker version --format '{{.Server.Version}}'
+          command -v psql
+          npm install --prefix "$RUNNER_TEMP/wallet-cli" --no-audit --no-fund supabase@3.8.0
+          cli="$RUNNER_TEMP/wallet-cli/node_modules/.bin/supabase"
+          "$cli" --version
+          "$cli" start --exclude studio,imgproxy,logflare,vector,supavisor > "$RUNNER_TEMP/wallet-start.log" 2>&1
+          "$cli" status -o json > "$RUNNER_TEMP/wallet-status.json" 2>/dev/null
+      - name: Verify RLS assertions and actual Auth/PostgREST replay
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Local disposable database only: fixed host/port, not a linked project.
+          psql postgres://postgres:postgres@127.0.0.1:54322/postgres -v ON_ERROR_STOP=1 -f supabase/tests/rls_verification.sql
+          node .github/qa/shared-wallet-local.mjs "$RUNNER_TEMP/wallet-status.json"
+      - name: Stop disposable stack
+        if: always()
+        run: |
+          cli="$RUNNER_TEMP/wallet-cli/node_modules/.bin/supabase"
+          if [ -x "$cli" ]; then "$cli" stop > "$RUNNER_TEMP/wallet-stop.log" 2>&1 || true; fi
