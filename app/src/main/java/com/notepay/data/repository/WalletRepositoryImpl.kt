@@ -101,15 +101,19 @@ class WalletRepositoryImpl @Inject constructor(
             if (wallet != null && !SharedWalletPermissionGuard.canDeleteWallet(wallet)) {
                 throw SharedWalletPermissionDeniedException("Only shared wallet OWNER can delete it")
             }
-            require(!transactionDao.hasInternalTransfer(id)) {
-                "Cannot delete a wallet containing internal transfer entries"
-            }
-            if (database.billSplitDao().hasReconciliationForWallet(id)) {
-                throw ReconciledTransactionException()
-            }
-            if (dao.hasDebtReferences(id)) throw WalletReferencedByDebtException()
+            requireNoFinancialLinks(id)
             dao.delete(id)
         }
+    }
+
+    private suspend fun requireNoFinancialLinks(id: Long) {
+        require(!transactionDao.hasInternalTransfer(id)) {
+            "Cannot delete a wallet containing internal transfer entries"
+        }
+        if (database.billSplitDao().hasReconciliationForWallet(id)) {
+            throw ReconciledTransactionException()
+        }
+        if (dao.hasDebtReferences(id)) throw WalletReferencedByDebtException()
     }
 
     override suspend fun setArchived(id: Long, isArchived: Boolean) {
