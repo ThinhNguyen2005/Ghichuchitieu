@@ -61,6 +61,7 @@ class DebtDetailViewModelTest {
 
     @Before
     fun setup() {
+        every { debtRepository.observeRecovery() } returns flowOf(emptyList())
         every { debtRepository.observeById(10L) } returns flowOf(sampleDebtWithHistory)
         every { walletRepository.observeAll() } returns flowOf(emptyList())
         coEvery { vietQrBankRepository.getBanks() } returns emptyList()

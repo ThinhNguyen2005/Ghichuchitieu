@@ -79,6 +79,8 @@ import com.notepay.feature.debt.management.sheet.CreateDebtBottomSheet
 import com.notepay.feature.debt.detail.DebtDetailScreen
 import com.notepay.feature.debt.management.component.DebtItemCard
 import com.notepay.feature.debt.management.component.DebtSummaryCard
+import com.notepay.feature.debt.DebtRecoveryHeader
+import com.notepay.feature.debt.DebtRecoveryRow
 import com.notepay.core.designsystem.theme.AppTheme
 import com.notepay.core.designsystem.theme.NotePayTheme
 import com.notepay.core.navigation.NotePayAnimatedContent
@@ -95,7 +97,10 @@ fun DebtManagementScreen(
     onClearShowCreate: () -> Unit = {},
     viewModel: DebtViewModel = hiltViewModel(),
 ) {
-    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val collectedState by viewModel.uiState.collectAsStateWithLifecycle()
+    val admitted by viewModel.routeAdmitted.collectAsStateWithLifecycle(initialValue = viewModel.isRouteCurrent())
+    val routeCurrent = admitted && viewModel.isRouteCurrent()
+    val uiState = if (routeCurrent) collectedState else DebtUiState(isLoading = true)
     val coroutineScope = rememberCoroutineScope()
     val debtCreatedMsg = stringResource(R.string.debt_create_success)
     val viewDebtLabel = stringResource(R.string.action_view_debt)
@@ -103,8 +108,8 @@ fun DebtManagementScreen(
     var showCreateSheet by rememberSaveable { mutableStateOf(false) }
     var isSearchActive by remember { mutableStateOf(false) }
 
-    LaunchedEffect(initialShowCreate) {
-        if (initialShowCreate) {
+    LaunchedEffect(initialShowCreate, routeCurrent) {
+        if (initialShowCreate && routeCurrent) {
             showCreateSheet = true
             onClearShowCreate()
         }
@@ -117,7 +122,14 @@ fun DebtManagementScreen(
 
     // Khoản nợ đang chọn có thể bị xóa hoặc rơi ra khỏi bộ lọc hiện tại — khi đó pane phải
     // quay về trạng thái chờ thay vì cố hiển thị một bản ghi không còn tồn tại.
-    val resolvedDebtId = selectedDebtId?.let { id ->
+    LaunchedEffect(routeCurrent) {
+        if (!routeCurrent) {
+            showCreateSheet = false
+            selectedDebtId = null
+        }
+    }
+
+    val resolvedDebtId = selectedDebtId?.takeIf { routeCurrent }?.let { id ->
         if (uiState.isLoading) {
             id
         } else {
@@ -132,6 +144,7 @@ fun DebtManagementScreen(
 
     LaunchedEffect(viewModel) {
         viewModel.events.collect { event ->
+            if (!viewModel.isRouteCurrent()) return@collect
             when (event) {
                 is DebtUiEvent.DebtCreated -> {
                     showCreateSheet = false
@@ -143,10 +156,8 @@ fun DebtManagementScreen(
                                 type = FeedbackType.Success,
                                 duration = FeedbackDuration.Long,
                                 onAction = {
-                                    if (isTwoPane) {
-                                        selectedDebtId = event.debtId
-                                    } else {
-                                        onDebtClick(event.debtId)
+                                    if (viewModel.isRouteCurrent()) {
+                                        if (isTwoPane) selectedDebtId = event.debtId else onDebtClick(event.debtId)
                                     }
                                 },
                             ),
@@ -174,15 +185,17 @@ fun DebtManagementScreen(
         onTabSelected = viewModel::setTab,
         onToggleUnsettled = { viewModel.setOnlyUnsettled(!uiState.onlyUnsettled) },
         onDebtClick = { debtId ->
-            if (isTwoPane) selectedDebtId = debtId else onDebtClick(debtId)
+            if (viewModel.isRouteCurrent()) {
+                if (isTwoPane) selectedDebtId = debtId else onDebtClick(debtId)
+            }
         },
-        onAddClick = { showCreateSheet = true },
+        onAddClick = { if (viewModel.isRouteCurrent()) showCreateSheet = true },
         onClosePane = { selectedDebtId = null },
         onFeedback = onFeedback,
         modifier = modifier,
     )
 
-    if (showCreateSheet) {
+    if (showCreateSheet && routeCurrent) {
         CreateDebtBottomSheet(
             wallets = uiState.wallets,
             onDismiss = { showCreateSheet = false },
@@ -407,7 +420,7 @@ private fun DebtListPane(
 
         // Danh sách nội dung
         NotePayAnimatedContent(
-            targetState = Triple(uiState.isLoading, uiState.debts.isEmpty(), uiState.selectedTab to uiState.onlyUnsettled),
+            targetState = Triple(uiState.isLoading, uiState.debts.isEmpty() && uiState.recoveryRecords.isEmpty(), uiState.selectedTab to uiState.onlyUnsettled),
             modifier = Modifier.fillMaxSize(),
             label = "debt-list-content",
         ) { (isLoading, isEmpty, _) ->
@@ -494,6 +507,13 @@ private fun DebtListPane(
                         DebtSummaryCard(
                             summary = uiState.summary
                         )
+                    }
+                }
+
+                if (uiState.recoveryRecords.isNotEmpty()) {
+                    item(key = "debt-recovery-header") { DebtRecoveryHeader() }
+                    items(uiState.recoveryRecords, key = { "debt-recovery-${it.debtId}" }) {
+                        DebtRecoveryRow(it)
                     }
                 }
 

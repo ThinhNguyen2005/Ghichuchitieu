@@ -1866,4 +1866,11 @@ Would you like to add it to recurring bills so NotePay can track it automaticall
     <string name="ledger_quarantine_counts">Wallets: %1$d, transactions: %2$d, splits: %3$d, debts: %4$d, payments: %5$d, queued changes: %6$d.</string>
     <string name="ledger_quarantine_recovery">Do not delete the app or its data. Sign in to the original account to verify server membership; ownership of unverified records is never guessed. Ordinary backup is blocked to avoid exporting data with unknown ownership. In Backup and restore, review and archive an original legacy backup in the encrypted vault; export its original bytes only after device authentication. Current database records remain preserved until ownership evidence is available; automatic conversion to personal data is not supported.</string>
     <string name="ledger_quarantine_open_backup">Open Backup and restore</string>
+    <string name="debt_local_only_explanation">Debts use personal wallets on this device only. Shared-wallet debts cannot be created or changed.</string>
+    <string name="debt_recovery_title">History requiring review</string>
+    <string name="debt_recovery_explanation">These records are preserved and read-only. Unverified amounts are excluded from debt totals; payments, edits, deletion, and ordinary backup are unavailable.</string>
+    <string name="debt_recovery_unknown">Debt with an unverified link</string>
+    <string name="debt_recovery_shared_history">Shared-wallet history · read-only</string>
+    <string name="debt_recovery_local_history">Financial link requires review · read-only</string>
+    <string name="debt_recovery_payment_count">Recorded payments: %1$d</string>
 </resources>

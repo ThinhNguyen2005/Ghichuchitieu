@@ -1821,4 +1821,11 @@ Bạn có muốn thêm vào danh sách hóa đơn định kỳ để NotePay t�
     <string name="ledger_quarantine_counts">Ví: %1$d, giao dịch: %2$d, chia tiền: %3$d, khoản nợ: %4$d, thanh toán nợ: %5$d, lượt đồng bộ: %6$d.</string>
     <string name="ledger_quarantine_recovery">Không xóa ứng dụng hoặc dữ liệu. Đăng nhập đúng tài khoản cũ để kiểm tra thành viên trên máy chủ; ứng dụng không tự nhận quyền sở hữu dữ liệu chưa xác minh. Sao lưu thông thường bị chặn để tránh xuất dữ liệu không rõ chủ. Trong Sao lưu và khôi phục, bạn có thể kiểm tra và lưu bản gốc của tệp sao lưu cũ vào kho mã hóa, rồi xuất bản gốc sau khi xác nhận thiết bị. Các bản ghi được bảo toàn trong kho dữ liệu hiện tại cho đến khi có bằng chứng quyền sở hữu; chưa hỗ trợ chuyển chúng sang dữ liệu cá nhân.</string>
     <string name="ledger_quarantine_open_backup">Mở Sao lưu và khôi phục</string>
+    <string name="debt_local_only_explanation">Sổ nợ chỉ hỗ trợ ví cá nhân trên thiết bị. Không thể tạo hoặc cập nhật khoản nợ liên kết ví chung.</string>
+    <string name="debt_recovery_title">Lịch sử cần xác minh</string>
+    <string name="debt_recovery_explanation">Các bản ghi này được giữ nguyên và chỉ đọc. Số tiền chưa xác minh không được cộng vào tổng sổ nợ; chưa thể thanh toán, sửa, xóa hay đưa vào bản sao lưu thông thường.</string>
+    <string name="debt_recovery_unknown">Khoản nợ có liên kết chưa xác minh</string>
+    <string name="debt_recovery_shared_history">Lịch sử liên kết ví chung · chỉ đọc</string>
+    <string name="debt_recovery_local_history">Liên kết tài chính cần xem xét · chỉ đọc</string>
+    <string name="debt_recovery_payment_count">Số lần thanh toán đã lưu: %1$d</string>
 </resources>

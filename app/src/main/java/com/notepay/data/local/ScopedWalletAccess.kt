@@ -61,6 +61,7 @@ class ScopedWalletAccess @Inject constructor(
         val current = checkNotNull(authority.permit.value) { "Ledger unavailable" }
         authority.transact(current) {
             val wallet = requireNotNull(dao.getWallet(null, walletId)) { "Wallet is unavailable" }
+            require(!wallet.isArchived) { "Archived wallet cannot be adjusted" }
             val type = WalletType.valueOf(wallet.walletType)
             require(type.isInvestment || type == WalletType.SAVINGS) { "Wallet does not support balance adjustment" }
             require(wallet.currencyCode.equals(expectedCurrencyCode, ignoreCase = true)) { "Wallet currency changed" }

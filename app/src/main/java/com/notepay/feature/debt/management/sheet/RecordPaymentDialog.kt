@@ -85,6 +85,11 @@ fun RecordPaymentDialog(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
+                Text(
+                    text = stringResource(R.string.debt_local_only_explanation),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+
                 // Info còn lại
                 Text(
                     text = stringResource(

@@ -146,6 +146,11 @@ fun CreateDebtBottomSheet(
                 color = MaterialTheme.colorScheme.onSurface,
             )
 
+            Text(
+                text = stringResource(R.string.debt_local_only_explanation),
+                style = MaterialTheme.typography.bodySmall,
+            )
+
             // Segment: Cho vay vs Đi vay
             Row(
                 modifier = Modifier.fillMaxWidth(),

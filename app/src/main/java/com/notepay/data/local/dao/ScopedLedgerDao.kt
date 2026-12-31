@@ -14,6 +14,7 @@ import com.notepay.data.local.entity.TransactionEntity
 import com.notepay.data.local.entity.WalletEntity
 import com.notepay.data.local.model.WalletBalanceEntry
 import com.notepay.data.local.model.WalletStatsProjection
+import com.notepay.domain.model.DebtRecoveryRecord
 import kotlinx.coroutines.flow.Flow
 
 /**
@@ -200,23 +201,23 @@ interface ScopedTransactionQueries {
 }
 
 interface ScopedDebtQueries {
-    @Query("SELECT d.* FROM debts d WHERE " + LedgerVisibleSql.DEBT + " ORDER BY d.is_settled,d.created_at DESC")
-    fun observeDebts(accountScope: String?): Flow<List<DebtEntity>>
+    @Query("SELECT d.* FROM debts d WHERE " + LedgerVisibleSql.LOCAL_DEBT + " ORDER BY d.is_settled,d.created_at DESC")
+    fun observeDebts(): Flow<List<DebtEntity>>
 
-    @Query("SELECT p.* FROM debt_payments p WHERE " + LedgerVisibleSql.PAYMENT + " ORDER BY p.paid_at DESC")
-    fun observePayments(accountScope: String?): Flow<List<DebtPaymentEntity>>
+    @Query("SELECT p.* FROM debt_payments p WHERE " + LedgerVisibleSql.LOCAL_PAYMENT + " ORDER BY p.paid_at DESC")
+    fun observePayments(): Flow<List<DebtPaymentEntity>>
 
-    @Query("SELECT d.* FROM debts d WHERE " + LedgerVisibleSql.DEBT + " ORDER BY d.is_settled,d.created_at DESC")
-    suspend fun getDebts(accountScope: String?): List<DebtEntity>
+    @Query("SELECT d.* FROM debts d WHERE " + LedgerVisibleSql.LOCAL_DEBT + " ORDER BY d.is_settled,d.created_at DESC")
+    suspend fun getDebts(): List<DebtEntity>
 
-    @Query("SELECT d.* FROM debts d WHERE d.id=:id AND " + LedgerVisibleSql.DEBT)
-    suspend fun getDebt(accountScope: String?, id: Long): DebtEntity?
+    @Query("SELECT d.* FROM debts d WHERE d.id=:id AND " + LedgerVisibleSql.LOCAL_DEBT)
+    suspend fun getDebt(id: Long): DebtEntity?
 
-    @Query("SELECT p.* FROM debt_payments p WHERE " + LedgerVisibleSql.PAYMENT + " AND p.debt_id=:id ORDER BY p.paid_at DESC")
-    suspend fun getDebtPayments(accountScope: String?, id: Long): List<DebtPaymentEntity>
+    @Query("SELECT p.* FROM debt_payments p WHERE " + LedgerVisibleSql.LOCAL_PAYMENT + " AND p.debt_id=:id ORDER BY p.paid_at DESC")
+    suspend fun getDebtPayments(id: Long): List<DebtPaymentEntity>
 
-    @Query("SELECT p.* FROM debt_payments p WHERE p.id=:id AND " + LedgerVisibleSql.PAYMENT)
-    suspend fun getDebtPayment(accountScope: String?, id: Long): DebtPaymentEntity?
+    @Query("SELECT p.* FROM debt_payments p WHERE p.id=:id AND " + LedgerVisibleSql.LOCAL_PAYMENT)
+    suspend fun getDebtPayment(id: Long): DebtPaymentEntity?
 
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertDebt(entity: DebtEntity): Long
@@ -246,11 +247,14 @@ interface ScopedDebtQueries {
     @Query("DELETE FROM debt_payments WHERE id=:id AND scope_key=:scope")
     suspend fun deleteDebtPayment(id: Long, scope: String): Int
 
-    @Query("SELECT d.* FROM debts d WHERE " + LedgerVisibleSql.LOCAL_DEBT + " ORDER BY d.is_settled,d.created_at DESC")
-    fun observeLocalDebts(): Flow<List<DebtEntity>>
+    @Query(LedgerVisibleSql.DEBT_RECOVERY_PROJECTION)
+    fun observeDebtRecovery(accountScope: String?): Flow<List<DebtRecoveryRecord>>
 
-    @Query("SELECT p.* FROM debt_payments p WHERE " + LedgerVisibleSql.LOCAL_PAYMENT + " ORDER BY p.paid_at DESC")
-    fun observeLocalPayments(): Flow<List<DebtPaymentEntity>>
+    @Query("SELECT EXISTS(SELECT 1 FROM debts d JOIN debt_payments p ON p.debt_id=d.id AND p.scope_key=d.scope_key JOIN bill_splits s ON s.transaction_id=p.transaction_id OR s.reconciliation_tx_id=p.transaction_id WHERE d.scope_key='LOCAL' AND d.id=:id AND s.reconciliation_tx_id IS NOT NULL)")
+    suspend fun hasLocalReconciledDebt(id: Long): Boolean
+
+    @Query("SELECT EXISTS(SELECT 1 FROM debt_payments p JOIN debts d ON d.id=p.debt_id AND d.scope_key=p.scope_key JOIN bill_splits s ON s.transaction_id=p.transaction_id OR s.reconciliation_tx_id=p.transaction_id WHERE p.scope_key='LOCAL' AND p.id=:id AND s.reconciliation_tx_id IS NOT NULL)")
+    suspend fun hasLocalReconciledPayment(id: Long): Boolean
 
 }
 

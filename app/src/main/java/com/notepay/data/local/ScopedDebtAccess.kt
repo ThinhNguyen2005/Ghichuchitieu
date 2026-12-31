@@ -4,6 +4,9 @@ import com.notepay.data.local.entity.DebtEntity
 import com.notepay.data.local.entity.DebtPaymentEntity
 import com.notepay.data.local.entity.DebtWithPayments
 import com.notepay.data.local.entity.WalletEntity
+import com.notepay.domain.model.DebtRecoveryRecord
+import com.notepay.domain.model.DebtRecoveryReadOnlyException
+import com.notepay.domain.model.SharedDebtUnsupportedException
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -24,12 +27,12 @@ class ScopedDebtAccess @Inject constructor(
     @OptIn(ExperimentalCoroutinesApi::class)
     fun observeAllWithPayments(): Flow<List<DebtWithPayments>> = authority.permit.flatMapLatest { current ->
         if (current == null) flowOf(emptyList()) else
-            combine(dao.observeDebts(current.accountScope), dao.observePayments(current.accountScope)) { _, _ -> Unit }
+            combine(dao.observeDebts(), dao.observePayments()) { _, _ -> Unit }
                 .transform {
                     if (authority.permit.value === current) {
                         val rows = authority.transact(current) {
-                            dao.getDebts(current.accountScope).map { d ->
-                                DebtWithPayments(d,dao.getDebtPayments(current.accountScope,d.id))
+                            dao.getDebts().map { d ->
+                                DebtWithPayments(d,dao.getDebtPayments(d.id))
                             }
                         }
                         if (authority.permit.value === current) emit(rows)
@@ -42,25 +45,61 @@ class ScopedDebtAccess @Inject constructor(
 
     private suspend fun scope() = authority.transactionPermit().accountScope
 
-    suspend fun getById(id: Long): DebtEntity? = dao.getDebt(scope(),id)
+    suspend fun getById(id: Long): DebtEntity? = dao.getDebt(id)
 
     suspend fun getWithPaymentsById(id: Long): DebtWithPayments? =
-        getById(id)?.let { DebtWithPayments(it,dao.getDebtPayments(scope(),id)) }
+        getById(id)?.let { DebtWithPayments(it,dao.getDebtPayments(id)) }
 
-    suspend fun getPaymentsByDebtId(id: Long): List<DebtPaymentEntity> = dao.getDebtPayments(scope(),id)
+    suspend fun getPaymentsByDebtId(id: Long): List<DebtPaymentEntity> = dao.getDebtPayments(id)
 
-    suspend fun getPaymentById(id: Long): DebtPaymentEntity? = dao.getDebtPayment(scope(),id)
+    suspend fun getPaymentById(id: Long): DebtPaymentEntity? = dao.getDebtPayment(id)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun observeRecovery(): Flow<List<DebtRecoveryRecord>> = authority.permit.flatMapLatest { current ->
+        if (current == null) flowOf(emptyList()) else dao.observeDebtRecovery(current.accountScope).transform { rows ->
+            if (authority.permit.value === current) emit(rows)
+        }
+    }
 
     private suspend fun requireWritableWallet(id: Long): WalletEntity {
-        val wallet = checkNotNull(dao.getWallet(scope(),id))
-        if (wallet.scopeKey != "LOCAL" && wallet.sharedRole !in setOf("OWNER", "EDITOR")) {
-            throw com.notepay.domain.shared.SharedWalletPermissionDeniedException("Shared wallet permission denied")
-        }
+        val wallet = checkNotNull(dao.getWallet(scope(), id)) { "Wallet unavailable" }
+        if (wallet.scopeKey != "LOCAL") throw SharedDebtUnsupportedException()
         return wallet
     }
 
-    private suspend fun debtScope(entity: DebtEntity): String =
-        entity.walletId?.let { requireWritableWallet(it).scopeKey } ?: "LOCAL"
+    suspend fun requireMutationDebt(id: Long): DebtEntity {
+        getById(id)?.let { return it }
+        if (dao.hasLocalReconciledDebt(id)) throw com.notepay.domain.model.ReconciledTransactionException()
+        // Do not disclose whether an inaccessible numeric ID belongs to another actor.
+        throw DebtRecoveryReadOnlyException()
+    }
+
+    suspend fun requireMutationPayment(id: Long): DebtPaymentEntity {
+        getPaymentById(id)?.let { return it }
+        if (dao.hasLocalReconciledPayment(id)) throw com.notepay.domain.model.ReconciledTransactionException()
+        throw DebtRecoveryReadOnlyException()
+    }
+
+    suspend fun preflightDebt(entity: DebtEntity) {
+        require(entity.type == "LEND" || entity.type == "BORROW") { "Debt direction unavailable" }
+        require(entity.originalAmountCents > 0L) { "Debt amount must be positive" }
+        entity.walletId?.let { requireWritableWallet(it) }
+        if (entity.id != 0L) requireMutationDebt(entity.id)
+    }
+
+    suspend fun preflightPayment(entity: DebtPaymentEntity) {
+        require(entity.amountCents > 0L) { "Payment amount must be positive" }
+        val debt = requireMutationDebt(entity.debtId)
+        val currency = debt.walletId?.let { requireWritableWallet(it).currencyCode } ?: "VND"
+        entity.walletId?.let {
+            require(requireWritableWallet(it).currencyCode == currency) { "Payment wallet currency mismatch" }
+        }
+    }
+
+    private suspend fun debtScope(entity: DebtEntity): String {
+        preflightDebt(entity)
+        return "LOCAL"
+    }
 
     suspend fun insertDebt(entity: DebtEntity): Long {
         require(entity.id==0L)
@@ -68,7 +107,7 @@ class ScopedDebtAccess @Inject constructor(
     }
 
     suspend fun updateDebt(entity: DebtEntity) {
-        val previous = checkNotNull(getById(entity.id))
+        val previous = requireMutationDebt(entity.id)
         val owner = debtScope(entity)
         require(previous.scopeKey==owner)
         if (previous.walletId != entity.walletId || previous.type != entity.type) {
@@ -79,7 +118,8 @@ class ScopedDebtAccess @Inject constructor(
 
     suspend fun insertPayment(entity: DebtPaymentEntity): Long {
         require(entity.id==0L)
-        val debt = checkNotNull(getById(entity.debtId))
+        preflightPayment(entity)
+        val debt = requireMutationDebt(entity.debtId)
         require(debtScope(debt)==debt.scopeKey)
         val paymentWallet = entity.walletId?.let { requireWritableWallet(it) }
         val debtCurrency = debt.walletId?.let { requireWritableWallet(it).currencyCode } ?: "VND"
@@ -100,7 +140,7 @@ class ScopedDebtAccess @Inject constructor(
     private suspend fun validateLinkedPayment(
         debt: DebtEntity, payment: DebtPaymentEntity, wallet: WalletEntity?, transactionId: Long,
     ) {
-        val tx = requireNotNull(dao.getTransaction(scope(), transactionId)) { "Linked transaction unavailable" }
+        val tx = requireNotNull(dao.getTransaction(null, transactionId)) { "Linked transaction unavailable" }
         require(wallet != null && tx.scopeKey == debt.scopeKey && tx.walletId == wallet.id) {
             "Linked payment wallet mismatch"
         }
@@ -118,8 +158,8 @@ class ScopedDebtAccess @Inject constructor(
     }
 
     suspend fun deletePaymentById(id: Long) {
-        val payment = checkNotNull(getPaymentById(id))
-        val debt = checkNotNull(getById(payment.debtId))
+        val payment = requireMutationPayment(id)
+        val debt = requireMutationDebt(payment.debtId)
         require(debtScope(debt)==debt.scopeKey)
         // Never delete an unrelated or multiply-linked legacy transaction merely
         // because a payment contains its ID. An invalid graph is preserved.
@@ -139,16 +179,16 @@ class ScopedDebtAccess @Inject constructor(
     }
 
     suspend fun deleteDebtById(id: Long) {
-        val debt = checkNotNull(getById(id))
+        val debt = requireMutationDebt(id)
         require(debtScope(debt)==debt.scopeKey)
         check(dao.deleteEmptyDebt(id,debt.scopeKey)==1)
     }
 
     suspend fun getDebtsDueInRange(start: Long,end: Long): List<DebtEntity> =
-        dao.getDebts(null).filter { !it.isSettled && it.dueDate?.let { date -> date in start..end }==true }
+        dao.getDebts().filter { !it.isSettled && it.dueDate?.let { date -> date in start..end }==true }
 
-    suspend fun getTransaction(id: Long) = dao.getTransaction(scope(),id)
-    suspend fun getWallet(id: Long) = dao.getWallet(scope(),id)
+    suspend fun getTransaction(id: Long) = dao.getTransaction(null,id)
+    suspend fun getWallet(id: Long) = dao.getWallet(null,id)
 
     suspend fun deleteLocalLinkedTransaction(id: Long) {
         val tx=checkNotNull(dao.getTransaction(null,id))

@@ -208,6 +208,41 @@ class WalletBalanceAdjustmentTest {
         assertThat(database.syncOutboxDao().getAll()).isEmpty()
     }
 
+    @Test
+    fun `wallet archived after target capture refuses delayed adjustment without writes`() = runTest {
+        val original = wallet(1L, 100L)
+        database.walletDao().upsert(original)
+        val entries = listOf(entry(1L, 1L, 50L, "INCOME"))
+        entries.forEach { database.transactionDao().upsert(it) }
+        val origin = requireNotNull(authority.permit.value)
+        // Same ledger epoch and actor: stale target must still be refused by
+        // the current row archived guard rather than merely stale origin.
+        val ready = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val result = async {
+            runCatching {
+                authority.withOrigin(origin) {
+                    ready.complete(Unit)
+                    release.await()
+                    repository.adjustPersonalBalance(1L, "VND", Money(150L))
+                }
+            }
+        }
+        ready.await()
+        repository.setArchived(1L, true)
+        val archived = requireNotNull(database.walletDao().getById(1L))
+        assertThat(archived.isArchived).isTrue()
+        release.complete(Unit)
+        assertThat(result.await().exceptionOrNull()).isInstanceOf(IllegalArgumentException::class.java)
+        assertThat(database.walletDao().getById(1L)).isEqualTo(archived)
+        assertEntriesUnchanged(entries)
+
+        repository.setArchived(1L, false)
+        authority.withOrigin(origin) { repository.adjustPersonalBalance(1L, "VND", Money(175L)) }
+        assertThat(database.walletDao().getById(1L)?.initialBalanceCents).isEqualTo(125L)
+        assertEntriesUnchanged(entries)
+    }
+
     private suspend fun assertEntriesUnchanged(entries: List<TransactionEntity>) {
         for (row in entries) assertThat(database.transactionDao().getById(row.id)).isEqualTo(row)
         assertThat(database.transactionDao().getAll()).containsExactlyElementsIn(entries.filter { it.deletedAtEpochMs == null })

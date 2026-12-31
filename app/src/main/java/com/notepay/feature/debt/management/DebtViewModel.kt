@@ -23,6 +23,8 @@ import com.notepay.domain.usecase.debt.RecordDebtPaymentUseCase
 import com.notepay.domain.repository.DebtRepository
 import com.notepay.feature.debt.debtCreationTransactionNote
 import com.notepay.feature.debt.debtPaymentTransactionNote
+import com.notepay.feature.debt.isPersonalDebtWallet
+import com.notepay.feature.debt.debtPolicyMessage
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
@@ -32,6 +34,8 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlin.time.Clock
@@ -56,6 +60,9 @@ class DebtViewModel @Inject constructor(
 ) : ViewModel() {
 
     private val ledgerOrigin=LedgerUiOrigin(ledgerAuthority)
+    val routeAdmitted = ledgerAuthority?.permit?.map { ledgerOrigin.isCurrent() } ?: flowOf(true)
+    fun isRouteCurrent(): Boolean = ledgerOrigin.isCurrent()
+
     private val _selectedTab = MutableStateFlow<DebtType?>(null)
     private val _onlyUnsettled = MutableStateFlow(true)
     private val _searchQuery = MutableStateFlow("")
@@ -102,13 +109,17 @@ class DebtViewModel @Inject constructor(
             onlyUnsettled = onlyUnsettled,
             searchQuery = query,
             summary = summary,
-            wallets = wallets,
+            wallets = wallets.filter { it.isPersonalDebtWallet() },
             isLoading = false,
             isSubmitting = isSubmitting,
         )
+    }.combine(debtRepository.observeRecovery()) { normal, recovery ->
+        normal.copy(recoveryRecords = recovery)
+    }.combine(routeAdmitted) { state, admitted ->
+        if (admitted && ledgerOrigin.isCurrent()) state else DebtUiState(isLoading = true)
     }.stateIn(
         scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5_000),
+        started = SharingStarted.WhileSubscribed(stopTimeoutMillis = 0, replayExpirationMillis = 0),
         initialValue = DebtUiState(isLoading = true)
     )
 
@@ -162,7 +173,7 @@ class DebtViewModel @Inject constructor(
                 }.onFailure {
                     _createSheetFeedback.emit(
                         UiFeedback(
-                            message = context.getString(R.string.debt_create_failed),
+                            message = context.debtPolicyMessage(it, R.string.debt_create_failed),
                             actionLabel = context.getString(R.string.action_retry),
                             type = FeedbackType.Error,
                             duration = FeedbackDuration.Long,
@@ -222,7 +233,7 @@ class DebtViewModel @Inject constructor(
                 }.onFailure {
                     _feedback.emit(
                         UiFeedback(
-                            message = context.getString(R.string.debt_payment_failed),
+                            message = context.debtPolicyMessage(it, R.string.debt_payment_failed),
                             actionLabel = context.getString(R.string.action_retry),
                             type = FeedbackType.Error,
                             duration = FeedbackDuration.Long,

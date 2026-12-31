@@ -37,6 +37,9 @@ class DebtRepositoryImpl @Inject constructor(
             .map { list -> list.map(mapper::toDomainWithHistory) }
             .flowOn(ioDispatcher)
 
+    override fun observeRecovery(): Flow<List<com.notepay.domain.model.DebtRecoveryRecord>> =
+        dao.observeRecovery().flowOn(ioDispatcher)
+
     override fun observeByType(type: DebtType): Flow<List<DebtWithHistory>> =
         dao.observeAllWithPayments().map { rows -> rows.filter { it.debt.type == type.name } }
             .map { list -> list.map(mapper::toDomainWithHistory) }
@@ -60,6 +63,7 @@ class DebtRepositoryImpl @Inject constructor(
         beforeCommit: suspend () -> Unit,
     ): Long = withContext(ioDispatcher) {
         dao.transact {
+            dao.preflightDebt(mapper.toEntityDebt(debt))
             beforeCommit()
             upsertDebtInTx(debt)
         }
@@ -67,6 +71,7 @@ class DebtRepositoryImpl @Inject constructor(
 
     override suspend fun deleteDebt(id: Long) = withContext(ioDispatcher) {
         val outcome = dao.transact {
+            dao.requireMutationDebt(id)
             var anyDeleted = false
             var anyShared = false
             val payments = dao.getPaymentsByDebtId(id)
@@ -95,6 +100,7 @@ class DebtRepositoryImpl @Inject constructor(
         createLinkedTransaction: suspend () -> Long,
     ): Long = withContext(ioDispatcher) {
         dao.transact {
+            dao.preflightPayment(mapper.toEntityPayment(payment))
             val txId = createLinkedTransaction()
             recordPaymentInTx(payment.copy(transactionId = txId))
         }
@@ -102,7 +108,7 @@ class DebtRepositoryImpl @Inject constructor(
 
     override suspend fun deletePayment(id: Long) = withContext(ioDispatcher) {
         val outcome = dao.transact {
-            val payment = checkNotNull(dao.getPaymentById(id)) { "Debt payment unavailable" }
+            val payment = dao.requireMutationPayment(id)
             dao.deletePaymentById(id)
             val txOutcome = payment.transactionId?.let { txId ->
                 deleteLinkedTransactionInTx(txId)
@@ -122,7 +128,7 @@ class DebtRepositoryImpl @Inject constructor(
 
     override suspend fun markSettled(debtId: Long, isSettled: Boolean) = withContext(ioDispatcher) {
         dao.transact {
-            val debt = checkNotNull(dao.getById(debtId))
+            val debt = dao.requireMutationDebt(debtId)
             dao.updateDebt(debt.copy(isSettled = isSettled))
         }
     }

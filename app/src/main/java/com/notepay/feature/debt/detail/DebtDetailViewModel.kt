@@ -20,6 +20,8 @@ import com.notepay.domain.repository.WalletRepository
 import com.notepay.domain.usecase.debt.DeleteDebtUseCase
 import com.notepay.domain.usecase.debt.RecordDebtPaymentUseCase
 import com.notepay.feature.debt.debtPaymentTransactionNote
+import com.notepay.feature.debt.isPersonalDebtWallet
+import com.notepay.feature.debt.debtPolicyMessage
 import com.notepay.core.navigation.Route
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -31,6 +33,8 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.onEach
@@ -61,6 +65,9 @@ class DebtDetailViewModel @Inject constructor(
      * dùng chọn một khoản nợ trong danh sách.
      */
     private val ledgerOrigin=LedgerUiOrigin(ledgerAuthority,savedStateHandle)
+    val routeAdmitted = ledgerAuthority?.permit?.map { ledgerOrigin.isCurrent() } ?: flowOf(true)
+    fun isRouteCurrent(): Boolean = ledgerOrigin.isCurrent()
+
     private val initialDebtId: Long? = savedStateHandle.get<Long>(Route.DebtDetail.ARG_ID)
         ?: savedStateHandle.get<String>(Route.DebtDetail.ARG_ID)?.toLongOrNull()
 
@@ -112,24 +119,30 @@ class DebtDetailViewModel @Inject constructor(
             if (id == null) {
                 emptyFlow()
             } else {
-                debtRepository.observeById(id).onEach { _isSwitching.value = false }
+                combine(debtRepository.observeById(id), debtRepository.observeRecovery()) { debt, recovery ->
+                    debt to recovery.firstOrNull { it.debtId == id }
+                }.onEach { _isSwitching.value = false }
             }
         },
         walletRepository.observeAll(),
         _banks,
         combine(_isDeleted, _isSwitching, _isSubmitting, ::Triple),
     ) { debtWithHistory, wallets, banks, (isDeleted, isSwitching, isSubmitting) ->
+        if (!ledgerOrigin.isCurrent()) return@combine DebtDetailUiState(isLoading = true)
         DebtDetailUiState(
-            debtWithHistory = if (isSwitching) null else debtWithHistory,
-            wallets = wallets,
+            debtWithHistory = if (isSwitching) null else debtWithHistory.first,
+            recoveryRecord = if (isSwitching) null else debtWithHistory.second,
+            wallets = wallets.filter { it.isPersonalDebtWallet() },
             banks = banks,
             isLoading = isSwitching,
             isDeleted = isDeleted,
             isSubmitting = isSubmitting,
         )
+    }.combine(routeAdmitted) { state, admitted ->
+        if (admitted && ledgerOrigin.isCurrent()) state else DebtDetailUiState(isLoading = true)
     }.stateIn(
         scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5_000),
+        started = SharingStarted.WhileSubscribed(stopTimeoutMillis = 0, replayExpirationMillis = 0),
         initialValue = DebtDetailUiState(isLoading = true)
     )
 
@@ -168,7 +181,7 @@ class DebtDetailViewModel @Inject constructor(
                 }.onFailure {
                     _feedback.emit(
                         UiFeedback(
-                            message = context.getString(R.string.debt_payment_failed),
+                            message = context.debtPolicyMessage(it, R.string.debt_payment_failed),
                             actionLabel = context.getString(R.string.action_retry),
                             type = FeedbackType.Error,
                             duration = FeedbackDuration.Long,
