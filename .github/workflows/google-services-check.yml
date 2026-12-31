@@ -1,0 +1,84 @@
+name: Google Services config compatibility
+
+on:
+  pull_request:
+    branches: [ main ]
+    paths:
+      - 'gradle/libs.versions.toml'
+      - 'build.gradle.kts'
+      - 'app/build.gradle.kts'
+      - 'settings.gradle.kts'
+      - 'gradle/wrapper/**'
+      - '.github/workflows/google-services-check.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  synthetic-config:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-read-only: true
+      - name: Process only synthetic configuration for all variants
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Normal Android CI exercises the path without a configuration file.
+          # This run uses no secrets, provider calls, signed builds, or uploaded APKs.
+          test ! -e app/google-services.json
+          test -z "$(find app -name google-services.json -o -name firebase-appcheck.json)"
+          trap 'rm -f app/google-services.json' EXIT
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          packages = ["com.notepay", "com.notepay.debug", "com.notepay.full", "com.notepay.full.debug"]
+          clients = []
+          for number, package in enumerate(packages, 1):
+              clients.append({
+                  "client_info": {
+                      "mobilesdk_app_id": f"1:100000000001:android:000000000000000{number}",
+                      "android_client_info": {"package_name": package},
+                  },
+                  "oauth_client": [{"client_id": f"synthetic-{number}.invalid", "client_type": 3}],
+                  "api_key": [{"current_key": f"not-a-real-key-{number}"}],
+              })
+          Path("app/google-services.json").write_text(json.dumps({
+              "project_info": {"project_number": "100000000001", "project_id": "synthetic-notepay"},
+              "client": clients,
+              "configuration_version": "1",
+          }), encoding="utf-8")
+          PY
+          chmod +x gradlew
+          ./gradlew :app:processFullDebugGoogleServices :app:processFullReleaseGoogleServices :app:processPlayDebugGoogleServices :app:processPlayReleaseGoogleServices --stacktrace
+          python3 - <<'PY'
+          import collections
+          import pathlib
+          import xml.etree.ElementTree as ET
+          expected = {
+              "1:100000000001:android:0000000000000001": ("synthetic-1.invalid", "not-a-real-key-1"),
+              "1:100000000001:android:0000000000000002": ("synthetic-2.invalid", "not-a-real-key-2"),
+              "1:100000000001:android:0000000000000003": ("synthetic-3.invalid", "not-a-real-key-3"),
+              "1:100000000001:android:0000000000000004": ("synthetic-4.invalid", "not-a-real-key-4"),
+          }
+          actual = collections.Counter()
+          for path in pathlib.Path("app/build/generated").rglob("values.xml"):
+              resources = {el.attrib.get("name"): el.text for el in ET.parse(path).getroot() if el.tag == "string"}
+              if "google_app_id" not in resources:
+                  continue
+              app_id = resources["google_app_id"]
+              assert app_id in expected, "Unexpected generated app ID"
+              assert (resources.get("default_web_client_id"), resources.get("google_api_key")) == expected[app_id], "Wrong variant resources"
+              assert resources.get("project_id") == "synthetic-notepay"
+              assert "firebase_app_check_debug_token" not in resources
+              actual[app_id] += 1
+          assert actual == collections.Counter(expected.keys()), "Missing or duplicated variant resources"
+          print("PASS: 4 variant Google Services resource mappings; no App Check debug token")
+          PY
