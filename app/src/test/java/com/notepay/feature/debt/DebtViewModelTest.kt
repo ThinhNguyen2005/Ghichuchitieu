@@ -8,6 +8,7 @@ import com.notepay.R
 import com.notepay.core.designsystem.feedback.FeedbackDuration
 import com.notepay.core.designsystem.feedback.FeedbackType
 import com.notepay.core.designsystem.feedback.UiFeedback
+import com.notepay.domain.model.DebtDraftConflictException
 import com.notepay.domain.model.DebtType
 import com.notepay.domain.money.Money
 import com.notepay.domain.repository.DebtRepository
@@ -91,7 +92,7 @@ class DebtViewModelTest {
     @Test
     fun `createDebt success emits DebtCreated with created id`() = runTest {
         val viewModel = createViewModel()
-        coEvery { createDebtUseCase(any(), any(), any()) } returns Result.success(42L)
+        coEvery { createDebtUseCase(any(), any(), any(), any()) } returns Result.success(42L)
 
         val events = mutableListOf<DebtUiEvent>()
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
@@ -106,17 +107,18 @@ class DebtViewModelTest {
             walletId = null,
             dueDate = null,
             note = "Lunch",
+            draftId = "draft",
             syncWithWallet = false,
         )
         advanceUntilIdle()
 
-        assertThat(events).containsExactly(DebtUiEvent.DebtCreated(42L))
+        assertThat(events).containsExactly(DebtUiEvent.DebtCreated(42L, "draft"))
     }
 
     @Test
     fun `createDebt failure emits error feedback with retry action that retries creation`() = runTest {
         val viewModel = createViewModel()
-        coEvery { createDebtUseCase(any(), any(), any()) } returnsMany listOf(
+        coEvery { createDebtUseCase(any(), any(), any(), any()) } returnsMany listOf(
             Result.failure(IllegalStateException("db error")),
             Result.success(77L),
         )
@@ -124,7 +126,7 @@ class DebtViewModelTest {
         val sheetFeedbacks = mutableListOf<UiFeedback>()
         val events = mutableListOf<DebtUiEvent>()
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
-            viewModel.createSheetFeedback(null).collect { sheetFeedbacks += it }
+            viewModel.createSheetFeedback("draft").collect { sheetFeedbacks += it }
         }
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
             viewModel.events.collect { events += it }
@@ -138,6 +140,7 @@ class DebtViewModelTest {
             walletId = 1L,
             dueDate = null,
             note = "Coffee",
+            draftId = "draft",
             syncWithWallet = false,
         )
         advanceUntilIdle()
@@ -153,8 +156,55 @@ class DebtViewModelTest {
         feedback.onAction?.invoke()
         advanceUntilIdle()
 
-        coVerify(exactly = 2) { createDebtUseCase(any(), any(), any()) }
-        assertThat(events).containsExactly(DebtUiEvent.DebtCreated(77L))
+        coVerify(exactly = 2) { createDebtUseCase(any(), any(), any(), any()) }
+        assertThat(events).containsExactly(DebtUiEvent.DebtCreated(77L, "draft"))
+    }
+
+    @Test
+    fun `conflicting restored draft warns without retry or false success`() = runTest {
+        val viewModel = createViewModel()
+        every { context.getString(R.string.debt_draft_already_saved) } returns "Check your debts"
+        coEvery { createDebtUseCase(any(), "saved", false, "") } returns Result.failure(DebtDraftConflictException())
+        val events = mutableListOf<DebtUiEvent>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.events.collect { events += it }
+        }
+        viewModel.createDebt("Synthetic", null, DebtType.LEND, Money(100L), null, null, "", false, "saved")
+        advanceUntilIdle()
+
+        val error = viewModel.createSheetFeedback("saved").first()
+        assertThat(error.message).isEqualTo("Check your debts")
+        assertThat(error.onAction).isNull()
+        assertThat(error.actionLabel).isNull()
+        assertThat(events).isEmpty()
+    }
+
+    @Test
+    fun `editing a failed draft invalidates retry and saves the new amount under the same id`() = runTest {
+        val viewModel = createViewModel()
+        coEvery { createDebtUseCase(any(), "draft", false, "") } returnsMany listOf(
+            Result.failure(IllegalStateException("db error")),
+            Result.success(77L),
+        )
+
+        fun submit(amount: Money) =
+            viewModel.createDebt("Lan", null, DebtType.LEND, amount, null, null, "", false, "draft")
+
+        val original = Money.fromMajorUnit(100L)
+        val edited = Money.fromMajorUnit(200L)
+        submit(original)
+        advanceUntilIdle()
+        val retry = checkNotNull(viewModel.createSheetFeedback("draft").first().onAction)
+
+        assertThat(viewModel.editCreationDraft("draft")).isTrue()
+        retry()
+        advanceUntilIdle()
+        coVerify(exactly = 1) { createDebtUseCase(any(), "draft", false, "") }
+
+        submit(edited)
+        advanceUntilIdle()
+        coVerify(exactly = 1) { createDebtUseCase(match { it.originalAmount == edited }, "draft", false, "") }
+        assertThat(viewModel.events.first()).isEqualTo(DebtUiEvent.DebtCreated(77L, "draft"))
     }
 
     @Test
@@ -238,7 +288,7 @@ class DebtViewModelTest {
     fun `createDebt ignores concurrent duplicate calls while in-flight and resets isSubmitting`() = runTest {
         val viewModel = createViewModel()
         val deferred = CompletableDeferred<Result<Long>>()
-        coEvery { createDebtUseCase(any(), any(), any()) } coAnswers { deferred.await() }
+        coEvery { createDebtUseCase(any(), any(), any(), any()) } coAnswers { deferred.await() }
 
         val events = mutableListOf<DebtUiEvent>()
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
@@ -257,6 +307,7 @@ class DebtViewModelTest {
             walletId = null,
             dueDate = null,
             note = "Lunch",
+            draftId = "draft",
             syncWithWallet = false,
         )
         viewModel.createDebt(
@@ -267,24 +318,25 @@ class DebtViewModelTest {
             walletId = null,
             dueDate = null,
             note = "Lunch",
+            draftId = "draft",
             syncWithWallet = false,
         )
 
         assertThat(viewModel.uiState.value.isSubmitting).isTrue()
-        coVerify(exactly = 1) { createDebtUseCase(any(), any(), any()) }
+        coVerify(exactly = 1) { createDebtUseCase(any(), any(), any(), any()) }
 
         deferred.complete(Result.success(101L))
         advanceUntilIdle()
 
         assertThat(viewModel.uiState.value.isSubmitting).isFalse()
-        assertThat(events).containsExactly(DebtUiEvent.DebtCreated(101L))
+        assertThat(events).containsExactly(DebtUiEvent.DebtCreated(101L, "draft"))
     }
 
     @Test
     fun `createDebt resets isSubmitting on failure so retry succeeds`() = runTest {
         val viewModel = createViewModel()
         val firstAttempt = CompletableDeferred<Result<Long>>()
-        coEvery { createDebtUseCase(any(), any(), any()) } coAnswers {
+        coEvery { createDebtUseCase(any(), any(), any(), any()) } coAnswers {
             firstAttempt.await()
         }
 
@@ -320,7 +372,7 @@ class DebtViewModelTest {
         assertThat(viewModel.uiState.value.isSubmitting).isFalse()
         assertThat(sheetFeedbacks).hasSize(1)
 
-        coEvery { createDebtUseCase(any(), any(), any()) } returns Result.success(102L)
+        coEvery { createDebtUseCase(any(), any(), any(), any()) } returns Result.success(102L)
         val restored = viewModel.createSheetFeedback("A").first()
         restored.onAction?.invoke()
         advanceUntilIdle()
@@ -330,14 +382,14 @@ class DebtViewModelTest {
         assertThat(viewModel.acknowledgeDebtCreated(102L)).isTrue()
         restored.onAction?.invoke()
         advanceUntilIdle()
-        coVerify(exactly = 2) { createDebtUseCase(any(), any(), any()) }
+        coVerify(exactly = 2) { createDebtUseCase(any(), any(), any(), any()) }
     }
 
     @Test
     fun `dismissed creation cannot offer a late failure or retry an old save in another draft`() = runTest {
         val viewModel = createViewModel()
         val failure = CompletableDeferred<Result<Long>>()
-        coEvery { createDebtUseCase(any(), any(), any()) } coAnswers { failure.await() }
+        coEvery { createDebtUseCase(any(), any(), any(), any()) } coAnswers { failure.await() }
         val errors = mutableListOf<UiFeedback>()
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
             viewModel.createSheetFeedback("B").collect { errors += it }
@@ -354,9 +406,13 @@ class DebtViewModelTest {
             draftId = id,
         )
         submit("A")
+        assertThat(viewModel.lockedCreationDraftId.value).isEqualTo("A")
+        assertThat(viewModel.editCreationDraft("A")).isFalse()
         viewModel.dismissCreationDraft("A")
+        assertThat(viewModel.editCreationDraft("B")).isTrue()
         failure.complete(Result.failure(IllegalStateException("db error")))
         advanceUntilIdle()
+        assertThat(viewModel.lockedCreationDraftId.value).isNull()
         assertThat(errors).isEmpty()
 
         submit("B")
@@ -365,9 +421,9 @@ class DebtViewModelTest {
         viewModel.dismissCreationDraft("B")
         oldRetry()
         advanceUntilIdle()
-        coVerify(exactly = 2) { createDebtUseCase(any(), any(), any()) }
+        coVerify(exactly = 2) { createDebtUseCase(any(), any(), any(), any()) }
 
-        coEvery { createDebtUseCase(any(), any(), any()) } returns Result.success(103L)
+        coEvery { createDebtUseCase(any(), any(), any(), any()) } returns Result.success(103L)
         submit("C")
         advanceUntilIdle()
         assertThat(viewModel.events.first()).isEqualTo(DebtUiEvent.DebtCreated(103L, "C"))
@@ -452,12 +508,12 @@ class DebtViewModelTest {
     fun `committed creation survives detached collector and blocks restored draft until acknowledged`() = runTest {
         val viewModel = createViewModel()
         val result = CompletableDeferred<Result<Long>>()
-        coEvery { createDebtUseCase(any(), any(), any()) } coAnswers { result.await() }
+        coEvery { createDebtUseCase(any(), any(), any(), any()) } coAnswers { result.await() }
         val seen = mutableListOf<DebtUiEvent>()
         val observer = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
             viewModel.events.collect { seen += it }
         }
-        fun submitDraft() = viewModel.createDebt(
+        fun submitDraft(id: String = "restored") = viewModel.createDebt(
             personName = "Synthetic debtor",
             phoneNumber = null,
             type = DebtType.LEND,
@@ -465,7 +521,7 @@ class DebtViewModelTest {
             walletId = null,
             dueDate = null,
             note = "Synthetic draft",
-            draftId = "restored",
+            draftId = id,
             syncWithWallet = false,
         )
 
@@ -480,11 +536,14 @@ class DebtViewModelTest {
         }
         advanceUntilIdle()
         assertThat(seen).containsExactly(DebtUiEvent.DebtCreated(301L, "restored"))
+        assertThat(viewModel.lockedCreationDraftId.value).isEqualTo("restored")
+        assertThat(viewModel.editCreationDraft("restored")).isFalse()
 
         submitDraft()
-        coVerify(exactly = 1) { createDebtUseCase(any(), any(), any()) }
+        coVerify(exactly = 1) { createDebtUseCase(any(), any(), any(), any()) }
         assertThat(viewModel.acknowledgeDebtCreated(999L)).isFalse()
         assertThat(viewModel.acknowledgeDebtCreated(301L)).isTrue()
+        assertThat(viewModel.lockedCreationDraftId.value).isNull()
         assertThat(viewModel.acknowledgeDebtCreated(301L)).isFalse()
 
         val reattached = mutableListOf<DebtUiEvent>()
@@ -494,12 +553,12 @@ class DebtViewModelTest {
         advanceUntilIdle()
         assertThat(reattached).isEmpty()
 
-        coEvery { createDebtUseCase(any(), any(), any()) } returns Result.success(302L)
-        submitDraft()
+        coEvery { createDebtUseCase(any(), any(), any(), any()) } returns Result.success(302L)
+        submitDraft("new")
         advanceUntilIdle()
-        assertThat(reattached).containsExactly(DebtUiEvent.DebtCreated(302L, "restored"))
+        assertThat(reattached).containsExactly(DebtUiEvent.DebtCreated(302L, "new"))
         assertThat(viewModel.acknowledgeDebtCreated(301L)).isFalse()
         assertThat(viewModel.acknowledgeDebtCreated(302L)).isTrue()
-        coVerify(exactly = 2) { createDebtUseCase(any(), any(), any()) }
+        coVerify(exactly = 2) { createDebtUseCase(any(), any(), any(), any()) }
     }
 }

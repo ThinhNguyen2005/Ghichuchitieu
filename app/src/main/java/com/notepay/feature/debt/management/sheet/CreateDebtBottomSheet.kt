@@ -73,6 +73,10 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlin.time.Instant
 
+private const val MAX_DEBT_AMOUNT_DIGITS = 12
+
+private fun String.isDebtAmountInput(): Boolean = length <= MAX_DEBT_AMOUNT_DIGITS && all(Char::isDigit)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CreateDebtBottomSheet(
@@ -91,6 +95,8 @@ fun CreateDebtBottomSheet(
     ) -> Unit,
     modifier: Modifier = Modifier,
     isSubmitting: Boolean = false,
+    isDraftLocked: Boolean = false,
+    onEdit: () -> Boolean = { true },
     feedbackFlow: Flow<UiFeedback> = emptyFlow(),
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
@@ -121,10 +127,19 @@ fun CreateDebtBottomSheet(
     var showDatePicker by rememberSaveable { mutableStateOf(false) }
     var selectedDueDateMillis by rememberSaveable { mutableStateOf<Long?>(null) }
 
-    val rawAmount = amountText.filter { it.isDigit() }.toLongOrNull() ?: 0L
-    val isAmountValid = rawAmount > 0L
-    val isNameValid = personName.isNotBlank()
-    val canSave = isAmountValid && isNameValid && !isSubmitting
+    fun edit(update: () -> Unit) {
+        if (!onEdit()) return
+        update()
+        feedbackDispatcher.dismiss()
+    }
+
+    val amount = remember(amountText) {
+        amountText.takeIf { it.isDebtAmountInput() }
+            ?.toLongOrNull()
+            ?.takeIf { it in 1L..Money.MAX_MAJOR_UNITS }
+            ?.let { Money.fromMajorUnit(it) }
+    }
+    val canSave = amount != null && personName.isNotBlank() && !isSubmitting && !isDraftLocked
 
     BottomSheetGlass(
         visible = true,
@@ -157,7 +172,8 @@ fun CreateDebtBottomSheet(
                 val lendSelected = selectedType == DebtType.LEND
                 FilterChip(
                     selected = lendSelected,
-                    onClick = { selectedType = DebtType.LEND },
+                    onClick = { if (!lendSelected) edit { selectedType = DebtType.LEND } },
+                    enabled = !isDraftLocked,
                     shape = AppTheme.shapes.capsule,
                     label = {
                         Text(
@@ -175,7 +191,8 @@ fun CreateDebtBottomSheet(
                 val borrowSelected = selectedType == DebtType.BORROW
                 FilterChip(
                     selected = borrowSelected,
-                    onClick = { selectedType = DebtType.BORROW },
+                    onClick = { if (!borrowSelected) edit { selectedType = DebtType.BORROW } },
+                    enabled = !isDraftLocked,
                     shape = AppTheme.shapes.capsule,
                     label = {
                         Text(
@@ -194,7 +211,8 @@ fun CreateDebtBottomSheet(
             // Tên người liên quan
             OutlinedTextField(
                 value = personName,
-                onValueChange = { personName = it },
+                onValueChange = { value -> if (personName != value) edit { personName = value } },
+                readOnly = isDraftLocked,
                 label = { Text(stringResource(R.string.debt_person_name_label)) },
                 placeholder = { Text(stringResource(R.string.debt_person_name_hint)) },
                 leadingIcon = {
@@ -208,7 +226,8 @@ fun CreateDebtBottomSheet(
             // Số điện thoại (tùy chọn)
             OutlinedTextField(
                 value = phoneNumber,
-                onValueChange = { phoneNumber = it },
+                onValueChange = { value -> if (phoneNumber != value) edit { phoneNumber = value } },
+                readOnly = isDraftLocked,
                 label = { Text(stringResource(R.string.debt_phone_label)) },
                 leadingIcon = {
                     Icon(imageVector = Icons.Rounded.Phone, contentDescription = null)
@@ -223,10 +242,11 @@ fun CreateDebtBottomSheet(
             OutlinedTextField(
                 value = amountText,
                 onValueChange = { input ->
-                    if (input.all { it.isDigit() } && input.length <= 12) {
-                        amountText = input
+                    if (amountText != input && input.isDebtAmountInput()) {
+                        edit { amountText = input }
                     }
                 },
+                readOnly = isDraftLocked,
                 label = { Text(stringResource(R.string.debt_amount_label)) },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 visualTransformation = VietnamCurrencyVisualTransformation(),
@@ -239,7 +259,7 @@ fun CreateDebtBottomSheet(
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { showDatePicker = true },
+                    .clickable(enabled = !isDraftLocked) { showDatePicker = true },
                 shape = AppTheme.shapes.corner16,
                 colors = CardDefaults.cardColors(
                     containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
@@ -275,7 +295,10 @@ fun CreateDebtBottomSheet(
                         )
                     }
                     if (selectedDueDateMillis != null) {
-                        IconButton(onClick = { selectedDueDateMillis = null }) {
+                        IconButton(
+                            onClick = { edit { selectedDueDateMillis = null } },
+                            enabled = !isDraftLocked,
+                        ) {
                             Icon(
                                 imageVector = Icons.Rounded.Clear,
                                 contentDescription = stringResource(R.string.cd_clear_due_date),
@@ -289,7 +312,8 @@ fun CreateDebtBottomSheet(
             // Ghi chú
             OutlinedTextField(
                 value = note,
-                onValueChange = { note = it },
+                onValueChange = { value -> if (note != value) edit { note = value } },
+                readOnly = isDraftLocked,
                 label = { Text(stringResource(R.string.transaction_field_note)) },
                 placeholder = { Text(stringResource(R.string.debt_note_hint)) },
                 maxLines = 3,
@@ -337,7 +361,8 @@ fun CreateDebtBottomSheet(
                             }
                             Switch(
                                 checked = syncWithWallet,
-                                onCheckedChange = { syncWithWallet = it }
+                                onCheckedChange = { value -> edit { syncWithWallet = value } },
+                                enabled = !isDraftLocked,
                             )
                         }
 
@@ -355,7 +380,8 @@ fun CreateDebtBottomSheet(
                                     val isSelected = wallet.id == selectedWalletId
                                     FilterChip(
                                         selected = isSelected,
-                                        onClick = { selectedWalletId = wallet.id },
+                                        onClick = { if (!isSelected) edit { selectedWalletId = wallet.id } },
+                                        enabled = !isDraftLocked,
                                         label = { Text(wallet.name) },
                                         leadingIcon = if (isSelected) {
                                             {
@@ -393,6 +419,7 @@ fun CreateDebtBottomSheet(
 
                 Button(
                     onClick = {
+                        val validAmount = amount ?: return@Button
                         val finalDueDate = selectedDueDateMillis?.let {
                             Instant.fromEpochMilliseconds(it)
                         }
@@ -400,7 +427,7 @@ fun CreateDebtBottomSheet(
                             personName,
                             phoneNumber,
                             selectedType,
-                            Money(rawAmount * 100),
+                            validAmount,
                             if (syncWithWallet) selectedWalletId else null,
                             finalDueDate,
                             note,
@@ -447,10 +474,14 @@ fun CreateDebtBottomSheet(
         DatePickerDialog(
             onDismissRequest = { showDatePicker = false },
             confirmButton = {
-                TextButton(onClick = {
-                    selectedDueDateMillis = datePickerState.selectedDateMillis
-                    showDatePicker = false
-                }) {
+                TextButton(
+                    onClick = {
+                        val date = datePickerState.selectedDateMillis
+                        if (selectedDueDateMillis != date) edit { selectedDueDateMillis = date }
+                        showDatePicker = false
+                    },
+                    enabled = !isDraftLocked,
+                ) {
                     Text(stringResource(R.string.action_done), fontWeight = FontWeight.Bold)
                 }
             },

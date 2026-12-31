@@ -99,6 +99,7 @@ fun DebtManagementScreen(
     viewModel: DebtViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val lockedCreationDraftId by viewModel.lockedCreationDraftId.collectAsStateWithLifecycle()
     var creationDraftId by rememberSaveable { mutableStateOf<String?>(null) }
     var isSearchActive by remember { mutableStateOf(false) }
 
@@ -174,29 +175,33 @@ fun DebtManagementScreen(
     )
 
     creationDraftId?.let { draftId ->
-        CreateDebtBottomSheet(
-            sheetState = creationSheetState,
-            wallets = uiState.wallets,
-            onDismiss = {
-                viewModel.dismissCreationDraft(draftId)
-                if (creationDraftId == draftId) creationDraftId = null
-            },
-            onConfirm = { name, phone, type, amount, walletId, dueDate, note, sync ->
-                viewModel.createDebt(
-                    personName = name,
-                    phoneNumber = phone,
-                    type = type,
-                    amount = amount,
-                    walletId = walletId,
-                    dueDate = dueDate,
-                    note = note,
-                    syncWithWallet = sync,
-                    draftId = draftId,
-                )
-            },
-            isSubmitting = uiState.isSubmitting,
-            feedbackFlow = remember(viewModel, draftId) { viewModel.createSheetFeedback(draftId) },
-        )
+        key(draftId) {
+            CreateDebtBottomSheet(
+                sheetState = creationSheetState,
+                wallets = uiState.wallets,
+                onDismiss = {
+                    viewModel.dismissCreationDraft(draftId)
+                    if (creationDraftId == draftId) creationDraftId = null
+                },
+                onConfirm = { name, phone, type, amount, walletId, dueDate, note, sync ->
+                    viewModel.createDebt(
+                        personName = name,
+                        phoneNumber = phone,
+                        type = type,
+                        amount = amount,
+                        walletId = walletId,
+                        dueDate = dueDate,
+                        note = note,
+                        syncWithWallet = sync,
+                        draftId = draftId,
+                    )
+                },
+                onEdit = { viewModel.editCreationDraft(draftId) },
+                isDraftLocked = lockedCreationDraftId == draftId,
+                isSubmitting = uiState.isSubmitting,
+                feedbackFlow = remember(viewModel, draftId) { viewModel.createSheetFeedback(draftId) },
+            )
+        }
     }
 }
 

@@ -3,6 +3,7 @@ package com.notepay.domain.debt
 import com.google.common.truth.Truth.assertThat
 import com.notepay.domain.model.Category
 import com.notepay.domain.model.Debt
+import com.notepay.domain.model.DebtCreationResult
 import com.notepay.domain.model.DebtType
 import com.notepay.domain.model.Transaction
 import com.notepay.domain.model.TransactionType
@@ -48,15 +49,15 @@ class CreateDebtUseCaseTest {
             isSettled = false,
         )
 
-        coEvery { debtRepo.upsertDebt(any()) } returns 101L
+        coEvery { debtRepo.createDebtAtomically(debt, "draft", null) } returns DebtCreationResult(101L, created = true)
 
-        val result = useCase(debt, syncWithWallet = false)
+        val result = useCase(debt, "draft", syncWithWallet = false)
 
         assertThat(result.isSuccess).isTrue()
         assertThat(result.getOrNull()).isEqualTo(101L)
-        coVerify(exactly = 1) { debtRepo.upsertDebt(debt) }
-        coVerify(exactly = 0) { debtRepo.createDebtAtomically(any(), any()) }
-        coVerify(exactly = 0) { addTransactionUseCase.invokeInTransaction(any()) }
+        coVerify(exactly = 1) { debtRepo.createDebtAtomically(debt, "draft", null) }
+        coVerify(exactly = 0) { debtRepo.upsertDebt(any()) }
+        coVerify(exactly = 0) { addTransactionUseCase.invokeInTransaction(any(), deferWidgetRefresh = true) }
         coVerify(exactly = 0) { addTransactionUseCase.afterTransactionCommitted(any()) }
     }
 
@@ -76,19 +77,19 @@ class CreateDebtUseCaseTest {
         )
 
         val txSlot = slot<Transaction>()
-        coEvery { addTransactionUseCase.invokeInTransaction(capture(txSlot)) } returns 55L
+        coEvery { addTransactionUseCase.invokeInTransaction(capture(txSlot), deferWidgetRefresh = true) } returns 55L
         coEvery { addTransactionUseCase.afterTransactionCommitted(any()) } just Runs
-        coEvery { debtRepo.createDebtAtomically(debt, any()) } coAnswers {
-            secondArg<suspend () -> Unit>().invoke()
-            102L
+        coEvery { debtRepo.createDebtAtomically(debt, "draft", any()) } coAnswers {
+            thirdArg<suspend () -> Unit>().invoke()
+            DebtCreationResult(102L, created = true)
         }
 
-        val result = useCase(debt, syncWithWallet = true, transactionNote = "Cho vay: Tran Thi B (Vay tien mua sach)")
+        val result = useCase(debt, "draft", syncWithWallet = true, transactionNote = "Cho vay: Tran Thi B (Vay tien mua sach)")
 
         assertThat(result.isSuccess).isTrue()
         assertThat(result.getOrNull()).isEqualTo(102L)
-        coVerify(exactly = 1) { debtRepo.createDebtAtomically(debt, any()) }
-        coVerify(exactly = 1) { addTransactionUseCase.invokeInTransaction(any()) }
+        coVerify(exactly = 1) { debtRepo.createDebtAtomically(debt, "draft", any()) }
+        coVerify(exactly = 1) { addTransactionUseCase.invokeInTransaction(any(), deferWidgetRefresh = true) }
         coVerify(exactly = 1) { addTransactionUseCase.afterTransactionCommitted(txSlot.captured) }
 
         val createdTx = txSlot.captured
@@ -115,14 +116,14 @@ class CreateDebtUseCaseTest {
         )
 
         val txSlot = slot<Transaction>()
-        coEvery { addTransactionUseCase.invokeInTransaction(capture(txSlot)) } returns 56L
+        coEvery { addTransactionUseCase.invokeInTransaction(capture(txSlot), deferWidgetRefresh = true) } returns 56L
         coEvery { addTransactionUseCase.afterTransactionCommitted(any()) } just Runs
-        coEvery { debtRepo.createDebtAtomically(debt, any()) } coAnswers {
-            secondArg<suspend () -> Unit>().invoke()
-            103L
+        coEvery { debtRepo.createDebtAtomically(debt, "draft", any()) } coAnswers {
+            thirdArg<suspend () -> Unit>().invoke()
+            DebtCreationResult(103L, created = true)
         }
 
-        val result = useCase(debt, syncWithWallet = true, transactionNote = "Đi vay: Le Van C (Muon tien sua xe)")
+        val result = useCase(debt, "draft", syncWithWallet = true, transactionNote = "Đi vay: Le Van C (Muon tien sua xe)")
 
         assertThat(result.isSuccess).isTrue()
         assertThat(result.getOrNull()).isEqualTo(103L)
@@ -151,19 +152,55 @@ class CreateDebtUseCaseTest {
             isSettled = false,
         )
 
-        coEvery { addTransactionUseCase.invokeInTransaction(any()) } throws
+        coEvery { addTransactionUseCase.invokeInTransaction(any(), deferWidgetRefresh = true) } throws
             SharedWalletPermissionDeniedException("viewer cannot add")
-        coEvery { debtRepo.createDebtAtomically(debt, any()) } coAnswers {
-            secondArg<suspend () -> Unit>().invoke()
-            104L
+        coEvery { debtRepo.createDebtAtomically(debt, "draft", any()) } coAnswers {
+            thirdArg<suspend () -> Unit>().invoke()
+            DebtCreationResult(104L, created = true)
         }
 
-        val result = useCase(debt, syncWithWallet = true, transactionNote = "Cho vay")
+        val result = useCase(debt, "draft", syncWithWallet = true, transactionNote = "Cho vay")
 
         assertThat(result.isFailure).isTrue()
         assertThat(result.exceptionOrNull()).isInstanceOf(SharedWalletPermissionDeniedException::class.java)
         coVerify(exactly = 0) { debtRepo.upsertDebt(any()) }
         coVerify(exactly = 0) { addTransactionUseCase.afterTransactionCommitted(any()) }
+    }
+
+    @Test
+    fun `post commit failure keeps the saved id and replay skips hooks`() = runTest(dispatcher) {
+        val debt = Debt(
+            personName = "Synthetic",
+            type = DebtType.LEND,
+            originalAmount = Money(500L),
+            walletId = 1L,
+            createdAt = Clock.System.now(),
+        )
+        coEvery { debtRepo.createDebtAtomically(debt, "draft", any()) } returnsMany listOf(
+            DebtCreationResult(42L, created = true),
+            DebtCreationResult(42L, created = false),
+        )
+        coEvery { addTransactionUseCase.afterTransactionCommitted(any()) } throws IllegalStateException("deferred sync")
+        repeat(2) {
+            assertThat(useCase(debt, "draft", syncWithWallet = true).getOrThrow()).isEqualTo(42L)
+        }
+        coVerify(exactly = 1) { addTransactionUseCase.afterTransactionCommitted(any()) }
+    }
+
+    @Test
+    fun `post commit cancellation and fatal errors propagate`() = runTest(dispatcher) {
+        val debt = Debt(
+            personName = "Synthetic",
+            type = DebtType.LEND,
+            originalAmount = Money(500L),
+            walletId = 1L,
+            createdAt = Clock.System.now(),
+        )
+        coEvery { debtRepo.createDebtAtomically(debt, any(), any()) } returns DebtCreationResult(42L, created = true)
+        coEvery { addTransactionUseCase.afterTransactionCommitted(any()) } throws CancellationException()
+        assertFailsWith<CancellationException> { useCase(debt, "cancelled", syncWithWallet = true) }
+        coEvery { addTransactionUseCase.afterTransactionCommitted(any()) } throws AssertionError("fatal")
+        assertFailsWith<AssertionError> { useCase(debt, "fatal", syncWithWallet = true) }
     }
 
     @Test
@@ -181,10 +218,10 @@ class CreateDebtUseCaseTest {
             isSettled = false,
         )
 
-        coEvery { debtRepo.upsertDebt(any()) } throws CancellationException("coroutine cancelled")
+        coEvery { debtRepo.createDebtAtomically(debt, "draft", null) } throws CancellationException("coroutine cancelled")
 
         assertFailsWith<CancellationException> {
-            useCase(debt, syncWithWallet = false)
+            useCase(debt, "draft", syncWithWallet = false)
         }
     }
 }

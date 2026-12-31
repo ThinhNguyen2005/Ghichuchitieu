@@ -11,6 +11,8 @@
 
 Trạng thái ADR: **Đề xuất** chưa được duyệt; **Đã áp dụng** ghi lại quyết định đã có trên `main`; **Đã thay thế** trỏ tới ADR kế nhiệm. ADR đã áp dụng không có nghĩa mọi luồng tuân thủ hoàn toàn. Khoảng trống kiểm thử, hạn chế và đề xuất được ghi riêng trong từng ADR.
 
+[RFC 164](RFC-164-debt-create-receipt.md) đề xuất lưu biên nhận tạo nợ trong Room để tránh ghi trùng khi khôi phục bản nháp. Phạm vi duyệt hiện tại chỉ gồm triển khai và kiểm thử.
+
 ## Khi nào cần RFC?
 
 Cần RFC trước khi triển khai thay đổi có ảnh hưởng đến schema/hợp đồng dữ liệu, phân quyền, ranh giới module hoặc SDK thu thập dữ liệu. Ví dụ: migration Room/Supabase hoặc format backup không tương thích, thay đổi RLS hay quyền Android, tách module Gradle hoặc thay DI, thêm analytics/telemetry SDK hay đổi dữ liệu ra khỏi thiết bị. Sửa lỗi trong các hợp đồng hiện hữu không cần RFC riêng; vẫn cần bằng chứng theo [mẫu PR](../../.github/pull_request_template.md).

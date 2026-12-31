@@ -4,12 +4,15 @@ import android.content.Context
 import androidx.room.withTransaction
 import com.notepay.core.platform.widget.WidgetUpdateHelper
 import com.notepay.data.local.NotePayDatabase
+import com.notepay.data.local.entity.DebtCreateReceiptEntity
 import com.notepay.data.local.entity.DebtEntity
 import com.notepay.data.local.entity.WalletEntity
 import com.notepay.data.mapper.DebtMapper
 import com.notepay.data.mapper.WalletMapper
 import com.notepay.di.IoDispatcher
 import com.notepay.domain.model.Debt
+import com.notepay.domain.model.DebtCreationResult
+import com.notepay.domain.model.DebtDraftConflictException
 import com.notepay.domain.model.DebtPayment
 import com.notepay.domain.model.DebtType
 import com.notepay.domain.model.DebtWithHistory
@@ -23,6 +26,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import java.security.MessageDigest
 import javax.inject.Inject
 
 class DebtRepositoryImpl @Inject constructor(
@@ -63,13 +68,42 @@ class DebtRepositoryImpl @Inject constructor(
 
     override suspend fun createDebtAtomically(
         debt: Debt,
-        beforeCommit: suspend () -> Unit,
-    ): Long = withContext(ioDispatcher) {
-        database.withTransaction {
-            requireNonArchivedWallet(requireNotNull(debt.walletId))
-            beforeCommit()
-            upsertDebtInTx(debt)
+        draftId: String,
+        createLinkedTransaction: (suspend () -> Unit)?,
+    ): DebtCreationResult = withContext(ioDispatcher) {
+        require(draftId.isNotBlank() && debt.id == 0L && !debt.isSettled)
+        val payloadHash = creationHash(draftId, debt, createLinkedTransaction != null)
+        val result = database.withTransaction {
+            val receipt = dao.getCreateReceipt(draftId)
+            if (receipt != null) {
+                if (receipt.payloadHash != payloadHash || receipt.debtId == null) throw DebtDraftConflictException()
+                return@withTransaction DebtCreationResult(receipt.debtId, created = false)
+            }
+            if (createLinkedTransaction != null) {
+                requireNonArchivedWallet(requireNotNull(debt.walletId))
+                createLinkedTransaction()
+            }
+            val debtId = dao.insertDebt(mapper.toEntityDebt(debt))
+            dao.insertCreateReceipt(DebtCreateReceiptEntity(draftId, debtId, payloadHash))
+            DebtCreationResult(debtId, created = true)
         }
+        if (result.created && createLinkedTransaction != null) notifyWidgetsSafely()
+        result
+    }
+
+    // Preserve this field order across upgrades. Generated times and localized wallet notes can change on retry.
+    private fun creationHash(draftId: String, debt: Debt, syncWithWallet: Boolean): String {
+        val payload = JSONArray()
+            .put(draftId)
+            .put(debt.personName)
+            .put(debt.phoneNumber)
+            .put(debt.type.name)
+            .put(debt.originalAmount.amountInCents)
+            .put(debt.walletId)
+            .put(debt.dueDate?.toEpochMilliseconds())
+            .put(debt.note)
+            .put(syncWithWallet)
+        return MessageDigest.getInstance("SHA-256").digest(payload.toString().encodeToByteArray()).toHexString()
     }
 
     override suspend fun deleteDebt(id: Long) = withContext(ioDispatcher) {
@@ -101,7 +135,7 @@ class DebtRepositoryImpl @Inject constructor(
         payment: DebtPayment,
         createLinkedTransaction: suspend () -> Long,
     ): Long = withContext(ioDispatcher) {
-        database.withTransaction {
+        val paymentId = database.withTransaction {
             requireNotNull(payment.walletId)
             val debt = validatePayment(payment)
             val expectedType = when (DebtType.valueOf(debt.type)) {
@@ -114,6 +148,8 @@ class DebtRepositoryImpl @Inject constructor(
             }
             recordPaymentInTx(payment.copy(transactionId = txId))
         }
+        notifyWidgetsSafely()
+        paymentId
     }
 
     override suspend fun deletePayment(id: Long) = withContext(ioDispatcher) {

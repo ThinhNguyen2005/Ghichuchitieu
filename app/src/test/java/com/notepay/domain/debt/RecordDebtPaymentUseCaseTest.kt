@@ -60,7 +60,7 @@ class RecordDebtPaymentUseCaseTest {
 
         val txSlot = slot<Transaction>()
         var createdTxId: Long? = null
-        coEvery { addTransactionUseCase.invokeInTransaction(capture(txSlot)) } returns 99L
+        coEvery { addTransactionUseCase.invokeInTransaction(capture(txSlot), deferWidgetRefresh = true) } returns 99L
         coEvery { addTransactionUseCase.afterTransactionCommitted(any()) } just Runs
         coEvery { debtRepo.recordPaymentAtomically(payment, any()) } coAnswers {
             createdTxId = secondArg<suspend () -> Long>().invoke()
@@ -108,7 +108,7 @@ class RecordDebtPaymentUseCaseTest {
         )
 
         val txSlot = slot<Transaction>()
-        coEvery { addTransactionUseCase.invokeInTransaction(capture(txSlot)) } returns 100L
+        coEvery { addTransactionUseCase.invokeInTransaction(capture(txSlot), deferWidgetRefresh = true) } returns 100L
         coEvery { addTransactionUseCase.afterTransactionCommitted(any()) } just Runs
         coEvery { debtRepo.recordPaymentAtomically(payment, any()) } coAnswers {
             secondArg<suspend () -> Long>().invoke()
@@ -159,7 +159,7 @@ class RecordDebtPaymentUseCaseTest {
         assertThat(result.isSuccess).isTrue()
         assertThat(result.getOrNull()).isEqualTo(203L)
         coVerify(exactly = 0) { debtRepo.recordPaymentAtomically(any(), any()) }
-        coVerify(exactly = 0) { addTransactionUseCase.invokeInTransaction(any()) }
+        coVerify(exactly = 0) { addTransactionUseCase.invokeInTransaction(any(), deferWidgetRefresh = true) }
         coVerify(exactly = 0) { addTransactionUseCase.afterTransactionCommitted(any()) }
         coVerify(exactly = 1) { debtRepo.recordPayment(payment) }
     }
@@ -189,7 +189,7 @@ class RecordDebtPaymentUseCaseTest {
                 note = "Tra no",
             )
 
-            coEvery { addTransactionUseCase.invokeInTransaction(any()) } throws
+            coEvery { addTransactionUseCase.invokeInTransaction(any(), deferWidgetRefresh = true) } throws
                 SharedWalletPermissionDeniedException("viewer cannot add")
             coEvery { debtRepo.recordPaymentAtomically(payment, any()) } coAnswers {
                 secondArg<suspend () -> Long>().invoke()

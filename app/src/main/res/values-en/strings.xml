@@ -1716,6 +1716,7 @@ Would you like to add it to recurring bills so NotePay can track it automaticall
     <string name="cd_clear_due_date">Clear due date</string>
     <string name="action_retry">Retry</string>
     <string name="action_view_debt">View</string>
+    <string name="debt_draft_already_saved">This draft was saved earlier. Check your debts before creating a new one.</string>
     <string name="debt_create_failed">Couldn\'t create debt. Please try again.</string>
     <string name="debt_payment_failed">Couldn\'t record repayment. Please try again.</string>
     <string name="debt_delete_failed">Couldn\'t delete debt. Please try again.</string>
