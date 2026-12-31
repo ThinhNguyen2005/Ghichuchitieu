@@ -5,8 +5,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -17,10 +20,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.notepay.R
-import com.notepay.core.designsystem.component.button.PrimaryActionButton
 import com.notepay.domain.model.Transaction
 import com.notepay.domain.money.Money
 import com.notepay.feature.billsplit.main.sheet.BillSplitStep
@@ -47,6 +49,7 @@ internal fun BillSplitSummaryFooter(
     onContinue: () -> Unit,
     onSaveSplit: (parentTransactionId: Long, entries: List<Pair<String, Long>>) -> Unit,
     onHapticTap: () -> Unit,
+    isSaving: Boolean = false,
 ) {
     val parentCents = selectedTx?.amount?.amountInCents ?: 0L
     val totalCents = enteredTotalCents(debtors)
@@ -114,16 +117,12 @@ internal fun BillSplitSummaryFooter(
                     style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
                     fontWeight = FontWeight.SemiBold,
                     color = statusTextColor,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                 )
             } else if (selectedTx == null) {
                 Text(
                     text = stringResource(R.string.billsplit_select_transaction_hint),
                     style = MaterialTheme.typography.bodyMedium,
                     color = AppTheme.colors.textSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                 )
             }
 
@@ -138,7 +137,9 @@ internal fun BillSplitSummaryFooter(
                 )
             } else {
                 SheetPrimaryButton(
-                    label = stringResource(R.string.billsplit_save_invoice_split),
+                    label = stringResource(
+                        if (isSaving) R.string.action_saving else R.string.billsplit_save_invoice_split,
+                    ),
                     enabled = canSave,
                     onClick = {
                         selectedTx?.let { transaction ->
@@ -172,9 +173,27 @@ private fun SheetPrimaryButton(
     enabled: Boolean,
     onClick: () -> Unit,
 ) {
-    PrimaryActionButton(
-        text = label,
+    Button(
         onClick = onClick,
         enabled = enabled,
-    )
+        shape = AppTheme.shapes.capsule,
+        colors = ButtonDefaults.buttonColors(
+            containerColor = AppTheme.colors.ink,
+            contentColor = AppTheme.colors.onInk,
+            disabledContainerColor = AppTheme.colors.surfaceSunken,
+            disabledContentColor = AppTheme.colors.textMuted,
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 52.dp),
+    ) {
+        Text(
+            text = label,
+            // Give centered text the same width as its paragraph; let the height grow.
+            modifier = Modifier.fillMaxWidth(),
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            textAlign = TextAlign.Center,
+        )
+    }
 }

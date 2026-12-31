@@ -73,6 +73,9 @@ class NotePayNotificationListenerServiceTest {
         val controller = org.robolectric.Robolectric.buildService(NotePayNotificationListenerService::class.java)
         service = controller.get()
 
+        service.databaseReadiness = mockk<com.notepay.data.local.DatabaseReadiness> {
+            coEvery { ensureReady(any()) } returns true
+        }
         service.walletRepository = walletRepository
         service.addTransaction = addTransaction
         service.billSplitRepository = billSplitRepository
@@ -127,7 +130,14 @@ class NotePayNotificationListenerServiceTest {
         val capturedTransactions = mutableListOf<Transaction>()
         coEvery { transactionRepository.upsert(capture(capturedTransactions)) } returns 1L
 
-        // Trigger notification post
+        // A blocked migration must not write or reserve the notification's dedupe key.
+        coEvery { service.databaseReadiness.ensureReady(any()) } returns false
+        service.onNotificationPosted(sbn)
+        testScheduler.advanceUntilIdle()
+        coVerify(exactly = 0) { transactionRepository.upsert(any()) }
+
+        // After an explicit storage recovery, the same event can be processed.
+        coEvery { service.databaseReadiness.ensureReady(any()) } returns true
         service.onNotificationPosted(sbn)
         testScheduler.advanceUntilIdle()
 
