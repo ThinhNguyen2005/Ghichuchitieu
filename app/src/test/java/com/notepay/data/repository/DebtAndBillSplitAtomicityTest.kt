@@ -23,6 +23,7 @@ import com.notepay.domain.model.Transaction
 import com.notepay.domain.model.TransactionType
 import com.notepay.domain.model.Wallet
 import com.notepay.domain.money.Money
+import com.notepay.domain.repository.WalletReferencedByDebtException
 import com.notepay.domain.shared.SharedTransactionSyncPort
 import com.notepay.domain.shared.SharedWalletPermissionDeniedException
 import com.notepay.domain.shared.SharedWalletPermissionGuard
@@ -723,6 +724,46 @@ class DebtAndBillSplitAtomicityTest {
         }
         assertThat(database.debtDao().getAllPayments().map { it.debtId }).containsExactlyElementsIn(debts.map { it.id })
         assertThat(database.transactionDao().getAll()).hasSize(2)
+    }
+
+    @Test
+    fun debtAndPaymentWalletsKeepTheirCurrencyAndHistoryButAllowArchiving() = runTest {
+        for (id in 1L..3L) {
+            seedWallet(id, false)
+            val wallet = requireNotNull(walletRepository.getById(id))
+            walletRepository.upsert(wallet.copy(currencyCode = "USD"))
+        }
+        val draft = sampleDebt(walletId = 1L, amountCents = 100L)
+        // The source wallet is still referenced after its original transaction is gone.
+        val debt = draft.copy(id = debtRepository.upsertDebt(draft))
+        recordDebtPaymentUseCase(debt, samplePayment(debt.id, 2L, 60L), syncWithWallet = true).getOrThrow()
+        val before = database.debtDao().getWithPaymentsById(debt.id)
+        val transactions = database.transactionDao().getAll()
+
+        for (id in 1L..2L) {
+            val wallet = requireNotNull(walletRepository.getById(id))
+            assertFailsWith<WalletReferencedByDebtException> { walletRepository.delete(id) }
+            assertFailsWith<WalletReferencedByDebtException> {
+                walletRepository.upsert(wallet.copy(currencyCode = "VND"))
+            }
+            // Shared wallet metadata updates also write directly through WalletDao.
+            val row = requireNotNull(database.walletDao().getById(id))
+            assertFailsWith<WalletReferencedByDebtException> {
+                database.walletDao().upsert(row.copy(currencyCode = "EUR"))
+            }
+            assertThat(walletRepository.getById(id)).isEqualTo(wallet)
+            walletRepository.upsert(wallet.copy(name = "Renamed $id"))
+            walletRepository.setArchived(id, true)
+            val archived = requireNotNull(walletRepository.getById(id))
+            assertThat(archived.name).isEqualTo("Renamed $id")
+            assertThat(archived.isArchived).isTrue()
+        }
+        val unrelated = requireNotNull(walletRepository.getById(3L))
+        walletRepository.upsert(unrelated.copy(currencyCode = "VND"))
+        walletRepository.delete(3L)
+        assertThat(walletRepository.getById(3L)).isNull()
+        assertThat(database.debtDao().getWithPaymentsById(debt.id)).isEqualTo(before)
+        assertThat(database.transactionDao().getAll()).containsExactlyElementsIn(transactions)
     }
 
     private suspend fun seedWallet(

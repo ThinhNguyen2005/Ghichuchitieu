@@ -857,6 +857,7 @@ Would you like to add it to recurring bills so NotePay can track it automaticall
     <string name="notif_subscription_renew_format">Renew %1$s on %2$s</string>
     <string name="wallet_updated">Wallet updated</string>
     <string name="wallet_created">Wallet created</string>
+    <string name="wallet_referenced_by_debt">You cannot delete this wallet or change its currency while it is linked to a debt or repayment.</string>
     <string name="wallet_update_failed">Could not update wallet</string>
     <string name="wallet_create_failed">Could not create wallet</string>
     <string name="home_month_label_format">Month %1$d/%2$d</string>

@@ -810,6 +810,7 @@ Bạn có muốn thêm vào danh sách hóa đơn định kỳ để NotePay t�
     <string name="notif_subscription_renew_format">Gia hạn %1$s vào ngày %2$s</string>
     <string name="wallet_updated">Đã cập nhật ví</string>
     <string name="wallet_created">Đã tạo ví</string>
+    <string name="wallet_referenced_by_debt">Không thể xóa ví hoặc đổi đơn vị tiền tệ vì ví này có liên kết với khoản nợ hoặc lần trả nợ.</string>
     <string name="wallet_update_failed">Không thể cập nhật ví</string>
     <string name="wallet_create_failed">Không thể tạo ví</string>
     <string name="home_month_label_format">Tháng %1$d/%2$d</string>
