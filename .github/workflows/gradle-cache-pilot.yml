@@ -9,6 +9,12 @@ on:
       - '.github/qa/NotePayApkCertificate.java'
       - '.github/qa/test_notepay_gradle_cache.py'
   workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Bounded diagnostic by default; full matrix only after reviewed evidence'
+        type: choice
+        options: [diagnostic, diagnostic-no-incremental, smoke, full]
+        default: diagnostic
 
 permissions:
   contents: read
@@ -25,7 +31,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        flavor: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["Full","Play"]' || '["Full"]') }}
+        flavor: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.mode == 'full' && '["Full","Play"]' || '["Full"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -61,10 +67,17 @@ jobs:
       - name: Run isolated Android cache experiment
         env:
           FLAVOR: ${{ matrix.flavor }}
+          PILOT_MODE: ${{ github.event_name == 'pull_request' && 'diagnostic' || inputs.mode }}
         run: |
           set -euo pipefail
           args=()
-          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then args+=(--smoke); fi
+          case "$PILOT_MODE" in
+            diagnostic) args+=(--diagnose-compose);;
+            diagnostic-no-incremental) args+=(--diagnose-compose --diagnostic-no-incremental);;
+            smoke) args+=(--smoke);;
+            full) ;;
+            *) echo 'Unknown pilot mode'; exit 1;;
+          esac
           python3 -B .github/qa/notepay-gradle-cache.py --flavor "$FLAVOR" \
             --out "$RUNNER_TEMP/notepay-gradle-cache-report" "${args[@]}"
       - name: Append benchmark summary

@@ -13,7 +13,6 @@ import com.notepay.domain.analytics.DailyPulseCalculator
 import com.notepay.domain.analytics.DailyPulseDay
 import com.notepay.domain.money.Money
 import dagger.hilt.android.EntryPointAccessors
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -52,8 +51,9 @@ object DailyPulseWidgetUpdater {
     ) {
         if (appWidgetManager == null || ids.isEmpty()) return
         val appContext = context.applicationContext
+        val idsCopy = ids.copyOf()
         updaterScope.launch {
-            updateNow(appContext, appWidgetManager, ids)
+            updateNow(appContext, appWidgetManager, idsCopy)
         }
     }
 
@@ -61,49 +61,63 @@ object DailyPulseWidgetUpdater {
         context: Context,
         appWidgetManager: AppWidgetManager?,
         ids: IntArray,
-    ) {
-        if (appWidgetManager == null || ids.isEmpty()) return
-        try {
-            val entryPoint = EntryPointAccessors.fromApplication(
-                context.applicationContext,
-                WidgetEntryPoint::class.java,
-            )
-            val zone = TimeZone.currentSystemDefault()
-            val today = Clock.System.now().toLocalDateTime(zone).date
-            val startMs = today.atStartOfDayIn(zone).toEpochMilliseconds()
-            val endMs = today.plus(DatePeriod(days = 1)).atStartOfDayIn(zone).toEpochMilliseconds() - 1L
-
-            val occurred = entryPoint.transactionRepository().observeAllCreatedDates().firstOrNull().orEmpty()
-            val todayTx = entryPoint.transactionRepository().observeByRange(startMs, endMs).firstOrNull().orEmpty()
-            val walletCurrency = entryPoint.walletRepository()
-                .observeAll()
-                .firstOrNull()
-                .orEmpty()
-                .associate { it.id to it.currencyCode }
-            val rateRepo = entryPoint.currencyRateRepository()
-            val rates = rateRepo.readCachedSnapshot()?.rates ?: rateRepo.offlineFallbackSnapshot().rates
-            val hidden = entryPoint.appSettingsDataStore().homeBalanceHidden.firstOrNull() ?: false
-
-            val pulse = DailyPulseCalculator.calculate(
-                occurredAt = occurred,
-                todayTransactions = todayTx,
-                walletCurrencyById = walletCurrency,
-                vndRates = rates,
-                today = today,
-                zone = zone,
-            )
-            val views = buildViews(context, pulse, hidden)
-            for (widgetId in ids) {
-                appWidgetManager.updateAppWidget(widgetId, views)
-            }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            // Keep widget alive if DB or resource fetch fails.
+        coordinator: WidgetUpdateCoordinator = WidgetUpdateCoordinator.shared,
+        timeoutMs: Long = WidgetUpdateCoordinator.DEFAULT_TIMEOUT_MS,
+        entryPointProvider: (Context) -> WidgetEntryPoint = { appContext ->
+            EntryPointAccessors.fromApplication(appContext, WidgetEntryPoint::class.java)
+        },
+        viewFactory: (Context, DailyPulse, Boolean) -> RemoteViews = ::buildViews,
+        maskFactory: (Context) -> RemoteViews = ::buildRedactedViews,
+    ): WidgetUpdateCoordinator.UpdateResult {
+        if (appWidgetManager == null || ids.isEmpty()) {
+            return WidgetUpdateCoordinator.UpdateResult.SKIPPED
         }
+        val appContext = context.applicationContext
+        val entryPoint by lazy { entryPointProvider(appContext) }
+        return coordinator.runPrivacyAwareUpdate(
+            kind = WidgetUpdateCoordinator.WidgetKind.DAILY_PULSE,
+            widgetIds = ids,
+            timeoutMs = timeoutMs,
+            readHidden = { entryPoint.appSettingsDataStore().homeBalanceHidden.firstOrNull() ?: true },
+            maskedData = { maskFactory(appContext) },
+            fetch = { hidden ->
+                val pulse = loadDailyPulseSnapshot(entryPoint)
+                viewFactory(appContext, pulse, hidden)
+            },
+            commit = { widgetId, views ->
+                appWidgetManager.updateAppWidget(widgetId, views)
+            },
+        )
     }
 
-    private fun buildViews(
+    private suspend fun loadDailyPulseSnapshot(entryPoint: WidgetEntryPoint): DailyPulse {
+        val zone = TimeZone.currentSystemDefault()
+        val today = Clock.System.now().toLocalDateTime(zone).date
+        val startMs = today.atStartOfDayIn(zone).toEpochMilliseconds()
+        val endMs = today.plus(DatePeriod(days = 1)).atStartOfDayIn(zone).toEpochMilliseconds() - 1L
+
+        val occurred = entryPoint.transactionRepository().observeAllCreatedDates().firstOrNull().orEmpty()
+        val todayTx = entryPoint.transactionRepository().observeByRange(startMs, endMs).firstOrNull().orEmpty()
+        val walletCurrency = entryPoint.walletRepository()
+            .observeAll()
+            .firstOrNull()
+            .orEmpty()
+            .associate { it.id to it.currencyCode }
+        val rateRepo = entryPoint.currencyRateRepository()
+        val rates = rateRepo.readCachedSnapshot()?.rates ?: rateRepo.offlineFallbackSnapshot().rates
+
+        val pulse = DailyPulseCalculator.calculate(
+            occurredAt = occurred,
+            todayTransactions = todayTx,
+            walletCurrencyById = walletCurrency,
+            vndRates = rates,
+            today = today,
+            zone = zone,
+        )
+        return pulse
+    }
+
+    internal fun buildViews(
         context: Context,
         pulse: DailyPulse,
         hidden: Boolean,
@@ -154,6 +168,15 @@ object DailyPulseWidgetUpdater {
             )
         }
     }
+
+    internal fun buildRedactedViews(context: Context): RemoteViews =
+        buildViews(context, DailyPulse(0, false, 0L, 0, emptyList()), hidden = true).apply {
+            setTextViewText(R.id.tv_pulse_streak, "")
+            setTextViewText(R.id.tv_pulse_week_ratio, "")
+            setTextViewText(R.id.tv_pulse_meta, "")
+            dotViewIds.forEach { setImageViewResource(it, R.drawable.widget_pulse_dot_empty) }
+            setContentDescription(R.id.pulse_week_row, "")
+        }
 
     private fun buildMetaText(
         context: Context,

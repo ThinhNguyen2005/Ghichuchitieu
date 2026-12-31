@@ -51,6 +51,29 @@ class HarnessControls(unittest.TestCase):
             self.assertNotIn("META-INF/CERT.RSA", old)
             self.assertEqual(difference["content_differences"][0]["expected"]["size"], 3)
 
+    def test_javap_diagnostic_keeps_symbolic_operands_and_omits_filesystem_headers(self):
+        before = "Classfile /tmp/first/My.class\n  Last modified yesterday\n  SHA-256 checksum abc\n  3: ldc #23 // int 12\n  5: ireturn\n"
+        same = before.replace("/tmp/first", "/tmp/second").replace("#23", "#481")
+        changed = same.replace("// int 12", "// int 13")
+        a = pilot.canonical_javap(before, instructions=True)
+        b = pilot.canonical_javap(same, instructions=True)
+        c = pilot.canonical_javap(changed, instructions=True)
+        self.assertEqual(a, b)
+        self.assertNotEqual(a, c)
+        self.assertNotEqual(pilot.canonical_javap(before), pilot.canonical_javap(same))
+        delta = pilot.javap_delta(a, c)
+        self.assertFalse(delta["equal"])
+        self.assertEqual(delta["changed_opcode_lines"], {"ldc": 2})
+        self.assertNotIn("int 13", str(delta))
+        self.assertNotIn("/tmp/", str(delta))
+
+    def test_javap_metadata_difference_is_not_instruction_equivalence_proof(self):
+        instructions = "Compiled from \"Test.kt\"\n  0: return\n"
+        verbose = instructions + "LineNumberTable:\n  line 10: 0\n"
+        other = verbose.replace("line 10", "line 11")
+        self.assertTrue(pilot.javap_delta(instructions, instructions)["equal"])
+        self.assertFalse(pilot.javap_delta(verbose, other)["equal"])
+
     def test_collects_task_outcomes_only_when_tasks_report_them(self):
         log = "> Task :app:compileFullDebugKotlin\n> Task :app:kspFullDebugKotlin FROM-CACHE\n> Task :app:test UP-TO-DATE\n"
         self.assertEqual(pilot.outputs(log), {

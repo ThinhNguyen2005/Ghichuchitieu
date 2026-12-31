@@ -2,6 +2,7 @@
 import argparse
 from collections import Counter
 from contextlib import contextmanager
+from difflib import SequenceMatcher
 import hashlib
 import json
 import os
@@ -126,6 +127,45 @@ def class_manifest(build, variant):
     return {"count": len(files), "sha256": digest.hexdigest() if files else None}, hashes
 
 
+def canonical_javap(text, *, instructions=False):
+    """Only remove javap's file-system headers; symbolic operands stay intact.
+
+    The instruction view ignores constant-pool index numbers when javap printed a
+    symbolic comment. Bytecode offsets, opcodes, symbolic operands, descriptors,
+    branch targets and exception tables stay; this is not a semantic verifier.
+    """
+    lines = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith(("Classfile ", "Last modified ", "SHA-256 checksum ")):
+            continue
+        if instructions and re.match(r"^\s*\d+:\s+\S+", line) and "//" in line:
+            before, after = line.split("//", 1)
+            line = re.sub(r"#\d+", "#<cp>", before) + "//" + after
+        lines.append(line.rstrip())
+    return "\n".join(lines) + "\n"
+
+
+def javap_delta(expected, actual):
+    """Export counts and fixed category labels only, never raw disassembly/SMAP."""
+    def sha(value):
+        return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+    old, new = expected.splitlines(), actual.splitlines()
+    removed, added = [], []
+    for op, a, b, c, d in SequenceMatcher(None, old, new, autojunk=False).get_opcodes():
+        if op != "equal":
+            removed.extend(old[a:b])
+            added.extend(new[c:d])
+    changes = removed + added
+    # Only an opcode token from an instruction line, no literal operands or paths.
+    opcodes = Counter(match[1] for line in changes
+                      if (match := re.match(r"^\s*\d+:\s+([a-z][a-z0-9_]*)\b", line)))
+    return {"expected_sha256": sha(expected), "actual_sha256": sha(actual),
+            "equal": expected == actual, "removed_lines": len(removed), "added_lines": len(added),
+            "changed_opcode_lines": dict(opcodes.most_common(25))}
+
+
 def process_rss():
     # The bench runs alone on a GitHub-hosted Linux job. Count Gradle/Kotlin/JDK/AAPT
     # even when sibling or reparented daemons. This is RSS (shared pages may be double-counted).
@@ -209,7 +249,7 @@ class Bench:
             "build_tools": Path(self.apksigner).parent.name,
         }
 
-    def run(self, mode, scenario, rep, *, online=False, flavor=None):
+    def run(self, mode, scenario, rep, *, online=False, flavor=None, incremental=True):
         flavor = flavor or self.flavor
         cc, bc = MODES[mode]
         variant = f"{flavor}Debug"
@@ -220,6 +260,7 @@ class Bench:
             "--build-cache" if bc else "--no-build-cache",
             *(["--configuration-cache-problems=fail"] if cc else []),
             *([] if online else ["--offline"]),
+            *([] if incremental else ["-Pkotlin.incremental=false"]),
             f":app:assemble{variant}",
         ]
         self.logs += 1
@@ -259,6 +300,7 @@ class Bench:
             "ksp": task_results.get(f":app:ksp{variant}Kotlin"),
             "kotlin": task_results.get(f":app:compile{variant}Kotlin"),
             "exit": process.returncode,
+            "incremental_disable_requested": not incremental,
         }
         self.rows.append(record)
         print(f"{flavor:4} {mode:6} #{rep} {scenario:14} {elapsed:.2f}s "
@@ -373,14 +415,15 @@ class Bench:
                       f"{details['changed_content_count']} entries; "
                       f"first names: {[item['entry'] for item in details['content_differences'][:10]]}", flush=True)
 
-    def prime(self):
+    def prime(self, *, selected_only=False):
         versions = [int(path.stem) for path in (self.repo / SCHEMAS).glob("*.json")]
         old = max(versions)
         self.room_schema = self.repo / SCHEMAS / f"{old + 1}.json"
         self.old_room_version = old
         (self.root / "schemas").mkdir()
         shutil.copytree(self.repo / "app/schemas", self.root / "schemas", dirs_exist_ok=True)
-        for flavor in (self.flavor, "Play" if self.flavor == "Full" else "Full"):
+        flavors = (self.flavor,) if selected_only else (self.flavor, "Play" if self.flavor == "Full" else "Full")
+        for flavor in flavors:
             self.run("off", "prime", 0, online=True, flavor=flavor)
 
     def round(self, mode, rep):
@@ -473,6 +516,76 @@ class Bench:
         finally:
             keystore.unlink(missing_ok=True)
 
+    def compose_class_audit(self, record):
+        """Inspect the exact built-in compiler output before ASM/DEX. Never upload class bytes."""
+        variant = self.flavor + "Debug"
+        target = self.repo / "app/build/intermediates/built_in_kotlinc" / (self.flavor.lower() + "Debug") / (
+            "compile" + variant + "Kotlin/classes/com/notepay/feature/transaction/component/TransactionItemKt.class")
+        tool = Path(self.env["JAVA_HOME"]) / "bin/javap"
+        if not target.is_file() or not tool.is_file():
+            raise ValueError("Expected built-in Kotlin class and full JDK javap are required for diagnostic")
+        text = {}
+        for label, args in (("instructions", ["-c", "-p", "-s"]), ("verbose", ["-c", "-p", "-v"])):
+            result = subprocess.run([str(tool), *args, str(target)], env=self.env,
+                                    text=True, capture_output=True, check=False)
+            if result.returncode or not result.stdout.strip():
+                raise ValueError(f"javap {label} failed or returned no diagnostic output")
+            text[label] = canonical_javap(result.stdout, instructions=label == "instructions")
+        record["compose_class_sha256"] = hashlib.sha256(target.read_bytes()).hexdigest()
+        return text
+
+    def diagnose_compose(self, *, no_incremental_control=False):
+        self.prime(selected_only=True)
+        self.diagnostic_deltas = []
+        baseline = None
+        for incremental in (True, False) if no_incremental_control else (True,):
+            self.clean()
+            base = self.run("off", "clean", 0, incremental=incremental)
+            self.compare(base)
+            original = self.compose_class_audit(base)
+            if baseline is None:
+                baseline = original
+            with temporary_change(self.repo / COMPOSE, ".padding(horizontal = 16.dp, vertical = 12.dp)",
+                                  ".padding(horizontal = 16.dp, vertical = 13.dp)"):
+                edit = self.run("off", "compose", 0, incremental=incremental)
+                self.compare(edit)
+                edited = self.compose_class_audit(edit)
+                if edit["kotlin"] != "EXECUTED" or edit["apk_payload_sha256"] == base["apk_payload_sha256"]:
+                    self.errors.append("Diagnostic edit did not compile/change APK")
+                if edited["instructions"] == original["instructions"]:
+                    self.errors.append("Diagnostic edit did not change symbolic javap instruction view")
+            restored = self.run("off", "restore-compose", 0, incremental=incremental)
+            self.compare(restored)
+            restored_text = self.compose_class_audit(restored)
+            if restored["kotlin"] != "EXECUTED":
+                self.errors.append("Diagnostic revert did not execute Kotlin compiler")
+            self.clean()
+            rebuilt = self.run("off", "clean", 1, incremental=incremental)
+            self.compare(rebuilt)
+            rebuilt_text = self.compose_class_audit(rebuilt)
+            for name, left, right in (("base_vs_edit", original, edited),
+                                       ("base_vs_incremental_revert", original, restored_text),
+                                       ("base_vs_repeat_clean", original, rebuilt_text),
+                                       ("initial_clean_vs_mode_clean", baseline, original)):
+                self.diagnostic_deltas.append({"comparison": name,
+                    "incremental_disable_requested": not incremental,
+                    **{label: javap_delta(left[label], right[label]) for label in left}})
+
+    def diagnostic_report(self, output):
+        results = dict(self.info, flavor=self.flavor, kind="compose-class-diagnostic-only",
+                       rows=self.rows, class_deltas=getattr(self, "diagnostic_deltas", []), errors=self.errors)
+        (output / "measurement.json").write_text(json.dumps(results, indent=2) + "\n")
+        lines = [f"### NotePay {self.flavor}Debug Compose compiler diagnostic on `{self.sha[:12]}`",
+                 "No cache enabled, no benchmark matrix or performance acceptance.",
+                 "Canonical javap instruction/verbose equality is diagnostic only, not semantic proof.",
+                 "APK payload gate remains strict; only hashes, counts and opcode names retained.", ""]
+        for item in results["class_deltas"]:
+            lines.append(f"- {item['comparison']} (incremental disable requested: {item['incremental_disable_requested']}): "
+                         f"instructions equal={item['instructions']['equal']}, verbose equal={item['verbose']['equal']}")
+        if self.errors:
+            lines += ["", "**HOLD / gates not met:**"] + [f"- {error}" for error in self.errors]
+        (output / "summary.md").write_text("\n".join(lines) + "\n")
+
     def execute(self, repetitions, smoke):
         self.prime()
         modes = ("off", "build") if smoke else tuple(MODES)
@@ -542,17 +655,28 @@ def main():
     parser.add_argument("--checkout", type=Path, default=Path.cwd(), help="git repository; only the committed HEAD is used")
     parser.add_argument("--out", required=True, type=Path, help="JSON/Markdown output directory, no APK or cache files")
     parser.add_argument("--flavor", required=True, choices=("Full", "Play"))
-    parser.add_argument("--smoke", action="store_true", help="one repetition with cache off and build cache only")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--smoke", action="store_true", help="one repetition with cache off and build cache only")
+    mode.add_argument("--diagnose-compose", action="store_true", help="bounded cache-off compile/revert diagnostic")
+    parser.add_argument("--diagnostic-no-incremental", action="store_true", help="additional diagnostic flag-only control")
     args = parser.parse_args()
+    if args.diagnostic_no_incremental and not args.diagnose_compose:
+        parser.error("--diagnostic-no-incremental requires --diagnose-compose")
     args.out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="notepay-gradle-pilot-") as tmp:
         bench = Bench(args.checkout.resolve(), Path(tmp), args.flavor)
         repetitions = 1 if args.smoke else 3
         try:
-            bench.execute(repetitions, args.smoke)
+            if args.diagnose_compose:
+                bench.diagnose_compose(no_incremental_control=args.diagnostic_no_incremental)
+            else:
+                bench.execute(repetitions, args.smoke)
         except (ValueError, OSError, subprocess.CalledProcessError) as exc:
             bench.errors.append(str(exc))
-        bench.report(args.out, repetitions, args.smoke)
+        if args.diagnose_compose:
+            bench.diagnostic_report(args.out)
+        else:
+            bench.report(args.out, repetitions, args.smoke)
         for error in dict.fromkeys(bench.errors):
             print(f"Pilot gate: {error}", flush=True)
         return bool(bench.errors)
