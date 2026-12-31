@@ -92,6 +92,21 @@ internal class TransactionFormPersistenceDelegate(
 
                 val parsed = result.amountInput?.let(AmountParser::parse)
                 val acceptedAmount = parsed?.takeIf { it.amount != null && !amountEditedDuringScan }
+                val feedback = when {
+                    acceptedAmount != null -> UiFeedback(message = result.message, type = FeedbackType.Success)
+                    result.isAiKeyOrQuotaError -> UiFeedback(
+                        message = result.message,
+                        type = FeedbackType.Error,
+                        actionLabel = context.getString(R.string.action_open_ai_settings),
+                        duration = FeedbackDuration.Long,
+                    )
+                    parsed == null -> UiFeedback(message = result.message, type = FeedbackType.Warning)
+                    amountEditedDuringScan -> null
+                    else -> UiFeedback(
+                        message = context.getString(R.string.image_scan_amount_not_found),
+                        type = FeedbackType.Warning,
+                    )
+                }
                 val scanNote = result.note?.takeIf { it.isNotBlank() }?.take(Transaction.MAX_NOTE_LENGTH)
                 val draft = state.updateAndGet { current ->
                     val note = if (current.note.isBlank() && !noteEditedDuringScan) scanNote ?: current.note else current.note
@@ -109,21 +124,12 @@ internal class TransactionFormPersistenceDelegate(
                         suggestedCategory = suggestion?.category ?: current.suggestedCategory,
                         errors = acceptedAmount?.let { TransactionFormValidator.amountErrors(current.errors, it) } ?: current.errors,
                         isImageScanning = false,
-                        imageScanMessage = result.message,
+                        imageScanMessage = feedback?.message,
                         calcState = acceptedAmount?.let { CalculatorState(currentOperand = it.input) } ?: current.calcState,
                     )
                 }
                 onDraftChanged(draft)
-                when {
-                    parsed?.amount != null -> UiFeedback(message = result.message, type = FeedbackType.Success)
-                    result.isAiKeyOrQuotaError -> UiFeedback(
-                        message = result.message,
-                        type = FeedbackType.Error,
-                        actionLabel = context.getString(R.string.action_open_ai_settings),
-                        duration = FeedbackDuration.Long,
-                    )
-                    else -> UiFeedback(message = result.message, type = FeedbackType.Warning)
-                }
+                feedback
             } catch (e: CancellationException) {
                 state.update { it.copy(isImageScanning = false, imageScanMessage = null) }
                 throw e
@@ -132,7 +138,7 @@ internal class TransactionFormPersistenceDelegate(
                 state.update { it.copy(isImageScanning = false, imageScanMessage = readError) }
                 UiFeedback(message = readError, type = FeedbackType.Error)
             }
-            emitFeedback(scanFeedback)
+            scanFeedback?.let { emitFeedback(it) }
         }
     }
 
