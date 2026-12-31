@@ -1,9 +1,14 @@
 package com.notepay.service
 
 import android.app.Notification
+import android.app.NotificationManager
 import android.os.Bundle
 import android.service.notification.StatusBarNotification
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import com.google.common.truth.Truth.assertThat
+import com.notepay.R
+import com.notepay.core.common.AppLogger
+import com.notepay.core.common.DiagnosticEvent
 import com.notepay.domain.model.Category
 import com.notepay.domain.model.Transaction
 import com.notepay.domain.model.TransactionType
@@ -20,19 +25,29 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.slot
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.shadows.ShadowLog
+import java.io.IOException
 
 import org.junit.Rule
+import org.junit.rules.TemporaryFolder
 import com.notepay.MainDispatcherRule
 
 import com.notepay.data.datastore.BudgetSettingsStore
 import com.notepay.data.datastore.KnownBankApps
+import com.notepay.data.datastore.NotificationCaptureStore
 import com.notepay.domain.money.Money
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -43,6 +58,9 @@ class NotePayNotificationListenerServiceTest {
     @get:Rule
     val mainDispatcherRule = MainDispatcherRule(UnconfinedTestDispatcher())
     
+    @get:Rule
+    val temporaryFolder = TemporaryFolder()
+
     private val walletRepository = mockk<WalletRepository>(relaxed = true)
     private val transactionRepository = mockk<TransactionRepository>(relaxed = true)
     private val billSplitRepository = mockk<BillSplitRepository>(relaxed = true)
@@ -73,6 +91,9 @@ class NotePayNotificationListenerServiceTest {
         val controller = org.robolectric.Robolectric.buildService(NotePayNotificationListenerService::class.java)
         service = controller.get()
 
+        service.databaseReadiness = mockk<com.notepay.data.local.DatabaseReadiness> {
+            coEvery { ensureReady(any()) } returns true
+        }
         service.walletRepository = walletRepository
         service.addTransaction = addTransaction
         service.billSplitRepository = billSplitRepository
@@ -127,7 +148,14 @@ class NotePayNotificationListenerServiceTest {
         val capturedTransactions = mutableListOf<Transaction>()
         coEvery { transactionRepository.upsert(capture(capturedTransactions)) } returns 1L
 
-        // Trigger notification post
+        // A blocked migration must not write or reserve the notification's dedupe key.
+        coEvery { service.databaseReadiness.ensureReady(any()) } returns false
+        service.onNotificationPosted(sbn)
+        testScheduler.advanceUntilIdle()
+        coVerify(exactly = 0) { transactionRepository.upsert(any()) }
+
+        // After an explicit storage recovery, the same event can be processed.
+        coEvery { service.databaseReadiness.ensureReady(any()) } returns true
         service.onNotificationPosted(sbn)
         testScheduler.advanceUntilIdle()
 
@@ -144,18 +172,18 @@ class NotePayNotificationListenerServiceTest {
     }
 
     @Test
-    fun `onNotificationPosted parses real TPBank screenshot notification`() = runTest {
+    fun `onNotificationPosted parses synthetic TPBank screenshot-shaped notification`() = runTest {
         val extras = Bundle().apply {
             putString("android.title", "TPBank Mobile")
             putString("android.text", """
                 (TPBank): 14/06/26;06:25
-                TK: xxxx5539020
+                TK: xxxx0000000
                 PS:-30.000VND
                 SD: 410.054VND
                 SD KHA DUNG: 410.054VND
-                ND: NAP TIEN VI MOMO - 0945553902
-                - 133366724699
-                SO GD: 661TTMB261662918
+                ND: NAP TIEN VI MOMO - 0000000000
+                - 000000000001
+                SO GD: TESTREF000000001
             """.trimIndent())
         }
         val notification = Notification().apply {
@@ -187,7 +215,7 @@ class NotePayNotificationListenerServiceTest {
         val tx = capturedTransactions.first()
         assertThat(tx.amount).isEqualTo(Money(30_000_00)) // 30.000 đ
         assertThat(tx.type).isEqualTo(TransactionType.EXPENSE)
-        assertThat(tx.note).isEqualTo("NAP TIEN VI MOMO - 0945553902")
+        assertThat(tx.note).isEqualTo("NAP TIEN VI MOMO - 0000000000")
         assertThat(tx.walletId).isEqualTo(activeWallet.id)
     }
 
@@ -198,13 +226,13 @@ class NotePayNotificationListenerServiceTest {
             putString("android.text", "(TPBank): 14/06/26;06:25...")
             putCharSequenceArray("android.textLines", arrayOf(
                 "(TPBank): 14/06/26;06:25",
-                "TK: xxxx5539020",
+                "TK: xxxx0000000",
                 "PS:-30.000VND",
                 "SD: 410.054VND",
                 "SD KHA DUNG: 410.054VND",
-                "ND: NAP TIEN VI MOMO - 0945553902",
-                "- 133366724699",
-                "SO GD: 661TTMB261662918"
+                "ND: NAP TIEN VI MOMO - 0000000000",
+                "- 000000000001",
+                "SO GD: TESTREF000000001"
             ))
         }
         val notification = Notification().apply {
@@ -236,76 +264,126 @@ class NotePayNotificationListenerServiceTest {
         val tx = capturedTransactions.first()
         assertThat(tx.amount).isEqualTo(Money(30_000_00)) // 30.000 đ
         assertThat(tx.type).isEqualTo(TransactionType.EXPENSE)
-        assertThat(tx.note).isEqualTo("NAP TIEN VI MOMO - 0945553902")
+        assertThat(tx.note).isEqualTo("NAP TIEN VI MOMO - 0000000000")
     }
 
     @Test
-    fun `onNotificationPosted ignores non-transaction notification`() = runTest {
-        val extras = Bundle().apply {
-            putString("android.title", "Momo")
-            putString("android.text", "Chúc bạn một ngày mới vui vẻ!")
-        }
+    fun `capture write failure never posts private exception details`() = runTest {
+        val marker = "FAKE_NOTE 76501 FAKE_BALANCE FAKE_NAME FAKE_ACCOUNT FAKE_OCR " +
+            "FAKE_NOTIFICATION marker@example.invalid FAKE_TOKEN"
         val notification = Notification().apply {
-            this.extras = extras
+            extras = Bundle().apply {
+                putString(Notification.EXTRA_TITLE, "TPBank")
+                putString(Notification.EXTRA_TEXT, """
+                    (TPBank): 14/06/26;05:51
+                    TK: xxxx0001
+                    PS: -50,000VND
+                    SD: 2,450,000VND
+                    ND: Synthetic purchase
+                    SO GD: FIXTURE0008
+                """.trimIndent())
+            }
         }
         val sbn = StatusBarNotification(
-            "com.momo",
-            "com.momo",
-            2,
-            "tag",
-            1000,
-            1000,
-            0, // score
-            notification,
-            android.os.Process.myUserHandle(),
-            System.currentTimeMillis()
+            "com.tpbank", "com.tpbank", 84, "fixture", 1000, 1000, 0,
+            notification, android.os.Process.myUserHandle(), System.currentTimeMillis(),
         )
-
-        service.onNotificationPosted(sbn)
-
-        coVerify(exactly = 0) { transactionRepository.upsert(any()) }
-    }
-
-    @Test
-    fun `onNotificationPosted ignores ordinary notification from NotePay package`() = runTest {
-        val extras = Bundle().apply {
-            putString("android.title", "TPBank Mobile")
-            putString("android.text", """
-                (TPBank): 14/06/26;06:25
-                TK: xxxx5539020
-                PS:-30.000VND
-                SD: 410.054VND
-                SD KHA DUNG: 410.054VND
-                ND: NAP TIEN VI MOMO - 0945553902
-                - 133366724699
-                SO GD: 661TTMB261662918
-            """.trimIndent())
-        }
-        val notification = Notification().apply {
-            this.extras = extras
-        }
-        val sbn = StatusBarNotification(
-            "com.notepay",
-            "com.notepay",
-            3,
-            "tag",
-            1000,
-            1000,
-            0,
-            notification,
-            android.os.Process.myUserHandle(),
-            System.currentTimeMillis()
-        )
-        
         coEvery { walletRepository.getById(activeWallet.id) } returns activeWallet
-        val capturedTransactions = mutableListOf<Transaction>()
-        coEvery { transactionRepository.upsert(capture(capturedTransactions)) } returns 1L
+        coEvery { transactionRepository.upsert(any()) } throws IOException(marker)
+        service.createNotificationChannel()
 
         service.onNotificationPosted(sbn)
         testScheduler.advanceUntilIdle()
 
+        coVerify(exactly = 1) { transactionRepository.upsert(any()) }
+        val manager = checkNotNull(service.getSystemService(NotificationManager::class.java))
+        val posted = checkNotNull(shadowOf(manager).getNotification(NotePayNotificationListenerService.NOTIFICATION_ID + 1))
+        assertThat(posted.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+            .isEqualTo(service.getString(R.string.error_record_transaction))
+        assertThat(posted.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+            .isEqualTo(service.getString(R.string.notif_capture_error_retry))
+        // Check individual synthetic tokens too; truncating a multi-field error must not leak a subset.
+        marker.split(' ').forEach { token ->
+            assertThat(posted.extras.toString()).doesNotContain(token)
+            assertThat(posted.publicVersion?.extras.toString()).doesNotContain(token)
+        }
+        val diagnostics = ShadowLog.getLogsForTag(AppLogger.TAG)
+        assertThat(diagnostics.map { it.msg }).contains(DiagnosticEvent.CAPTURE_SAVE_FAILED.name)
+        assertThat(diagnostics.all { entry -> entry.throwable == null && DiagnosticEvent.entries.any { it.name == entry.msg } })
+            .isTrue()
+    }
+
+    @Test
+    fun `onNotificationPosted rejects promotional and balance-only content from an enabled bank`() = runTest {
+        val storeJob = SupervisorJob()
+        val rawStore = PreferenceDataStoreFactory.create(
+            scope = CoroutineScope(storeJob + StandardTestDispatcher(testScheduler)),
+            produceFile = { temporaryFolder.root.resolve("capture.preferences_pb") },
+        )
+        try {
+            service.notificationCaptureStore = NotificationCaptureStore(rawStore)
+            val bank = KnownBankApps.TPBANK_PACKAGE
+            assertThat(KnownBankApps.isSupported(bank)).isTrue()
+            assertThat(service.enabledPackages).contains(bank)
+            coEvery { walletRepository.getById(activeWallet.id) } returns activeWallet
+            val capturedTransactions = mutableListOf<Transaction>()
+            coEvery { transactionRepository.upsert(capture(capturedTransactions)) } returns 1L
+
+            // A plausible transaction amount would parse, but promotional content must be rejected.
+            val promotion = transferNotification(
+                bank, "TPBank Mobile", "+50,000", "Khuyen mai voucher", "TEST-PROMO",
+            )
+            val balanceOnly = validTransactionNotification(bank)
+            balanceOnly.notification.extras.putString("android.text", "So du: 1,000,000 VND")
+            service.onNotificationPosted(promotion)
+            service.onNotificationPosted(balanceOnly)
+            testScheduler.advanceUntilIdle()
+
+            coVerify(exactly = 0) { transactionRepository.upsert(any()) }
+            assertThat(rawStore.data.first()[NotificationCaptureStore.DEDUPE_KEY].orEmpty()).isEmpty()
+            assertThat(rawStore.data.first()[NotificationCaptureStore.PENDING_KEY].orEmpty()).isEmpty()
+
+            // Same enabled bank, actual transaction; prove capture isn't globally disabled.
+            service.onNotificationPosted(
+                transferNotification(bank, "TPBank Mobile", "+50,000", "Nhan tien", "TEST-VALID"),
+            )
+            testScheduler.advanceUntilIdle()
+
+            coVerify(exactly = 1) { transactionRepository.upsert(any()) }
+            assertThat(capturedTransactions.single().amount).isEqualTo(Money(50_000_00L))
+            assertThat(capturedTransactions.single().type).isEqualTo(TransactionType.INCOME)
+            assertThat(rawStore.data.first()[NotificationCaptureStore.DEDUPE_KEY].orEmpty()).hasSize(1)
+            assertThat(rawStore.data.first()[NotificationCaptureStore.PENDING_KEY].orEmpty()).isEmpty()
+        } finally {
+            storeJob.cancelAndJoin()
+        }
+    }
+
+    @Test
+    fun `onNotificationPosted ignores ordinary notification from NotePay package`() = runTest {
+        val ownPackage = service.applicationContext.packageName
+        val ownNotification = validTransactionNotification(ownPackage)
+
+        coEvery { walletRepository.getById(activeWallet.id) } returns activeWallet
+        val capturedTransactions = mutableListOf<Transaction>()
+        coEvery { transactionRepository.upsert(capture(capturedTransactions)) } returns 1L
+
+        // Ensure the fixture is the actual installed variant, not an unrelated unsupported package.
+        assertThat(ownNotification.packageName).isEqualTo(ownPackage)
+        assertThat(service.resolveSourcePackage(ownNotification)).isNull()
+        service.onNotificationPosted(ownNotification)
+        testScheduler.advanceUntilIdle()
+
         coVerify(exactly = 0) { transactionRepository.upsert(any()) }
         assertThat(capturedTransactions).isEmpty()
+
+        val bankNotification = validTransactionNotification(KnownBankApps.TPBANK_PACKAGE)
+        assertThat(service.resolveSourcePackage(bankNotification)).isEqualTo(KnownBankApps.TPBANK_PACKAGE)
+        service.onNotificationPosted(bankNotification)
+        testScheduler.advanceUntilIdle()
+
+        coVerify(exactly = 1) { transactionRepository.upsert(any()) }
+        assertThat(capturedTransactions.single().amount).isEqualTo(Money(30_000_00L))
     }
 
     @Test

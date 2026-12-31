@@ -22,8 +22,8 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Exports and imports all non-secret application preferences, category-learning habits,
- * advisor feedback, and flavor-specific auto-capture settings.
+ * Backs up portable preferences, category learning, and advisor feedback.
+ * Consent, allowed notification sources and credentials stay on the installed app.
  */
 @Singleton
 class BackupPreferencesStore @Inject constructor(
@@ -32,20 +32,16 @@ class BackupPreferencesStore @Inject constructor(
     private val aiSettingsDataStore: AiSettingsDataStore,
     private val advisorFeedbackStore: AdvisorFeedbackStore,
     private val categoryLearningStore: CategoryLearningStoreImpl,
-    private val autoCaptureBackupBridge: AutoCaptureBackupBridge,
     @param:ApplicationContext private val context: Context,
 ) {
     suspend fun exportPreferences(): BackupPreferences {
         val appSnapshot = readAppSnapshotOrDefault()
         val budgetSettings = safeRead(BudgetSettings()) { budgetSettingsStore.settings.first() }
-        val cloudAiEnabled = safeRead(true) { aiSettingsDataStore.cloudAiEnabled.first() }
         val cloudModelName = safeRead(AiSettingsDataStore.DEFAULT_MODEL) {
             aiSettingsDataStore.cloudModelName.first()
         }
-        val smartReceiptAiEnabled = safeRead(false) { aiSettingsDataStore.smartReceiptAiEnabled.first() }
         val advisorFeedbacks = safeRead(emptyMap()) { advisorFeedbackStore.feedbacks.first() }
         val categoryLearning = categoryLearningStore.exportAll()
-        val autoCapture = safeRead(null) { autoCaptureBackupBridge.read() }
 
         return BackupPreferences(
             themeColor = appSnapshot.themeColor,
@@ -67,11 +63,7 @@ class BackupPreferencesStore @Inject constructor(
             homeSmartTipsDismissed = appSnapshot.homeSmartTipsDismissed,
             homeBalanceHidden = appSnapshot.homeBalanceHidden,
             monthlyBudgetCents = budgetSettings.monthlyBudgetCents,
-            cloudAiEnabled = cloudAiEnabled,
             cloudModelName = cloudModelName,
-            smartReceiptAiEnabled = smartReceiptAiEnabled,
-            autoCaptureEnabled = autoCapture?.autoCaptureEnabled,
-            enabledPackages = autoCapture?.enabledPackages,
             categoryHabits = categoryLearning.intEntries,
             categoryHabitStrings = categoryLearning.stringEntries,
             categoryHabitStringSets = categoryLearning.stringSetEntries,
@@ -99,13 +91,7 @@ class BackupPreferencesStore @Inject constructor(
         put("homeSmartTipsDismissed", preferences.homeSmartTipsDismissed)
         put("homeBalanceHidden", preferences.homeBalanceHidden)
         put("monthlyBudgetCents", preferences.monthlyBudgetCents)
-        put("cloudAiEnabled", preferences.cloudAiEnabled)
         put("cloudModelName", preferences.cloudModelName)
-        put("smartReceiptAiEnabled", preferences.smartReceiptAiEnabled)
-        preferences.autoCaptureEnabled?.let { put("autoCaptureEnabled", it) }
-        preferences.enabledPackages?.let { packages ->
-            put("enabledPackages", JSONArray(packages.sorted()))
-        }
         put("categoryHabits", JSONObject(preferences.categoryHabits))
         put("categoryHabitStrings", JSONObject(preferences.categoryHabitStrings))
         put(
@@ -127,10 +113,10 @@ class BackupPreferencesStore @Inject constructor(
         if (prefsObj.has("monthlyBudgetCents") && !prefsObj.isNull("monthlyBudgetCents")) {
             budgetSettingsStore.setMonthlyBudget(prefsObj.optLong("monthlyBudgetCents", 0L).coerceAtLeast(0L))
         }
-        importAiFlags(prefsObj)
+        // Old backup flags are intentionally ignored: a file cannot authorize cloud or notification access.
+        prefsObj.optNonNullString("cloudModelName")?.let { aiSettingsDataStore.setCloudModelName(it) }
         importAdvisorFeedbacks(prefsObj)
         importCategoryLearning(prefsObj)
-        importAutoCapture(prefsObj)
     }
 
     private fun parseAppSettingsPatch(prefsObj: JSONObject): AppSettingsBackupPatch =
@@ -189,14 +175,6 @@ class BackupPreferencesStore @Inject constructor(
                     ReminderScheduler.cancelWeeklyDigest(context)
                 }
             }
-        }
-    }
-
-    private suspend fun importAiFlags(prefsObj: JSONObject) {
-        prefsObj.optBooleanOrNull("cloudAiEnabled")?.let { aiSettingsDataStore.setCloudAiEnabled(it) }
-        prefsObj.optNonNullString("cloudModelName")?.let { aiSettingsDataStore.setCloudModelName(it) }
-        prefsObj.optBooleanOrNull("smartReceiptAiEnabled")?.let {
-            aiSettingsDataStore.setSmartReceiptAiEnabled(it)
         }
     }
 
@@ -260,18 +238,6 @@ class BackupPreferencesStore @Inject constructor(
                 stringSetEntries = stringSetEntries,
             ),
         )
-    }
-
-    private suspend fun importAutoCapture(prefsObj: JSONObject) {
-        val enabled = prefsObj.optBooleanOrNull("autoCaptureEnabled")
-        val packages = if (prefsObj.has("enabledPackages") && !prefsObj.isNull("enabledPackages")) {
-            prefsObj.optJSONArray("enabledPackages")?.toStringSet()
-        } else {
-            null
-        }
-        if (enabled != null || packages != null) {
-            autoCaptureBackupBridge.restore(enabled = enabled, enabledPackages = packages)
-        }
     }
 
     private suspend fun readAppSnapshotOrDefault(): AppSettingsBackupSnapshot =

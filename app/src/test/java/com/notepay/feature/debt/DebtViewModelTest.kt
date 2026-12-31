@@ -1,6 +1,7 @@
 package com.notepay.feature.debt
 
 import android.content.Context
+import androidx.lifecycle.viewModelScope
 import com.google.common.truth.Truth.assertThat
 import com.notepay.MainDispatcherRule
 import com.notepay.R
@@ -27,6 +28,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -200,11 +202,35 @@ class DebtViewModelTest {
         assertThat(feedbacks.single().actionLabel).isEqualTo("Retry")
         assertThat(feedbacks.single().message).isEqualTo("Settled update failed")
 
-        coEvery { debtRepository.markSettled(5L, true) } throws CancellationException("cancelled")
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect {}
+        }
+        advanceUntilIdle()
+        val cancellation = CancellationException("cancelled")
+        val release = CompletableDeferred<Unit>()
+        coEvery { debtRepository.markSettled(5L, true) } coAnswers {
+            release.await()
+            throw cancellation
+        }
+
+        val scopeJob = checkNotNull(viewModel.viewModelScope.coroutineContext[Job])
+        val existingChildren = scopeJob.children.toSet()
         viewModel.toggleSettled(debtId = 5L, currentSettled = false)
         advanceUntilIdle()
+        val operationJob = (scopeJob.children.toSet() - existingChildren).single()
+        var completionCause: Throwable? = null
+        operationJob.invokeOnCompletion { completionCause = it }
+        assertThat(viewModel.uiState.value.isSubmitting).isTrue()
 
+        release.complete(Unit)
+        advanceUntilIdle()
+
+        assertThat(operationJob.isCancelled).isTrue()
+        assertThat(completionCause).isInstanceOf(CancellationException::class.java)
+        assertThat(completionCause?.message).isEqualTo(cancellation.message)
+        assertThat(viewModel.uiState.value.isSubmitting).isFalse()
         assertThat(feedbacks).hasSize(1)
+        coVerify(exactly = 2) { debtRepository.markSettled(5L, true) }
     }
 
     @Test

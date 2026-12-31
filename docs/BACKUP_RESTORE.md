@@ -7,9 +7,9 @@ NotePay xuất bản sao lưu dạng JSON có phiên bản (`version`). Người
 - Toàn bộ các bảng dữ liệu: ví, giao dịch, chia tiền, đăng ký định kỳ, sổ nợ và lịch sử trả nợ.
 - Danh mục tùy chỉnh.
 - Đầy đủ thống kê và khớp chính xác của thói quen phân loại (`notepay_category_habits`), phản hồi trợ lý chi tiêu.
-- Toàn bộ cài đặt ứng dụng không chứa bí mật: giao diện (chế độ sáng/tối, bảng màu, hình nền preset, làm mờ, ẩn số dư), ngôn ngữ, tiền tệ & định dạng số, hạn mức ngân sách tháng, cài đặt nhắc nhở/cảnh báo, cờ AI không chứa khóa API và danh sách gói ngân hàng auto-capture (trên bản `full`).
+- Cài đặt có thể chuyển giữa thiết bị: giao diện (chế độ sáng/tối, bảng màu, hình nền preset, làm mờ, ẩn số dư), ngôn ngữ, tiền tệ & định dạng số, hạn mức ngân sách tháng, cài đặt nhắc nhở/cảnh báo, và lựa chọn model AI (không cấp quyền gọi cloud).
 
-Các bí mật (Gemini API key, phiên đăng nhập cloud) và đường dẫn ảnh nền cục bộ theo máy không được xuất vào file JSON và được giữ nguyên khi nhập. Các thiết lập khác không có trong file sao lưu cũ (v1/v2) sẽ không bị thay đổi khi khôi phục.
+Gemini API key, phiên đăng nhập, quyền bật Cloud AI/Smart Receipt AI/Auto Capture, danh sách ứng dụng ngân hàng được phép đọc, và đường dẫn ảnh nền cục bộ không được xuất hoặc thay đổi khi nhập. Bản cũ v1–v3 có các cờ đồng ý vẫn đọc được nhưng bỏ qua các cờ đó: file sao lưu không thể cấp hay thu hồi quyền trên thiết bị đích. Thiết bị mới và bản cập nhật từ phiên bản chưa xác nhận quyền cục bộ đều tắt các tính năng tùy chọn; bật lại từng tính năng theo nhu cầu trong Cài đặt. Không dùng cờ cũ kể cả true để tự cấp quyền, không xóa khóa API hay danh sách ngân hàng. Quyền đọc thông báo Android vẫn riêng biệt. Các trường portable vắng mặt vẫn giữ nguyên ở thiết bị đích.
 
 ## Quy trình khôi phục
 

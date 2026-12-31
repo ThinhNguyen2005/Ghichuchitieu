@@ -59,4 +59,9 @@ data class SyncSummary(
     val failedPushCount: Int = 0,
     val pulledTransactionsCount: Int = 0,
     val pulledWalletsCount: Int = 0,
-)
+    val pendingPushCount: Int = 0,
+    val retryablePushCount: Int = failedPushCount,
+) {
+    val hasOutstandingPushes: Boolean
+        get() = failedPushCount > 0 || pendingPushCount > 0
+}

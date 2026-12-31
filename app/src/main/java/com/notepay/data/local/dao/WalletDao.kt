@@ -39,6 +39,9 @@ interface WalletDao {
     @Upsert
     suspend fun upsert(entity: WalletEntity): Long
 
+    @Query("UPDATE wallets SET initial_balance_cents = :initialBalanceCents WHERE id = :walletId")
+    suspend fun updateInitialBalance(walletId: Long, initialBalanceCents: Long): Int
+
     @Query("DELETE FROM wallets WHERE id = :id")
     suspend fun delete(id: Long)
 
