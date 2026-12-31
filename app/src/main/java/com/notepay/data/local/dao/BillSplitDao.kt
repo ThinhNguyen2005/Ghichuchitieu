@@ -1,8 +1,10 @@
 package com.notepay.data.local.dao
 
 import androidx.room.Dao
+import androidx.room.Insert
 import androidx.room.Query
 import androidx.room.Upsert
+import com.notepay.data.local.entity.BillSplitCreateReceiptEntity
 import com.notepay.data.local.entity.BillSplitEntity
 import kotlinx.coroutines.flow.Flow
 
@@ -38,6 +40,15 @@ interface BillSplitDao {
 
     @Upsert
     suspend fun upsertAll(entities: List<BillSplitEntity>)
+
+    @Query("SELECT * FROM bill_split_create_receipts WHERE request_id = :requestId")
+    suspend fun getCreateReceipt(requestId: String): BillSplitCreateReceiptEntity?
+
+    @Insert
+    suspend fun insertCreateReceipt(receipt: BillSplitCreateReceiptEntity)
+
+    @Insert
+    suspend fun insertAll(entities: List<BillSplitEntity>)
 
     @Query("DELETE FROM bill_splits WHERE id = :id")
     suspend fun delete(id: Long)

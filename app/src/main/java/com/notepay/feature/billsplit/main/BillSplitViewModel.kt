@@ -2,13 +2,12 @@ package com.notepay.feature.billsplit.main
 
 import com.notepay.domain.model.ReconciledTransactionException
 import android.content.Context
+import androidx.annotation.MainThread
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.notepay.R
 import com.notepay.data.remote.VietQrBankRepository
-import com.notepay.domain.billsplit.BillSplitEngine
 import com.notepay.core.designsystem.formatter.MoneyFormatter
-import com.notepay.domain.model.BillSplit
 import com.notepay.domain.model.BillSplitSettlementResult
 import com.notepay.domain.model.VietQrBank
 import com.notepay.domain.money.Money
@@ -97,40 +96,32 @@ class BillSplitViewModel @Inject constructor(
         initialValue = BillSplitUiState(),
     )
 
-    fun createBillSplits(transactionId: Long, splits: List<Pair<String, Long>>) {
-        viewModelScope.launch {
-            try {
-                val newSplits = splits.map { (debtorName, amountCents) ->
-                    val memoCode = BillSplitEngine.formatMemoCode(transactionId, debtorName)
+    private val _createSubmission = MutableStateFlow<BillSplitCreateSubmission?>(null)
+    internal val createSubmission = _createSubmission.asStateFlow()
 
-                    BillSplit(
-                        id = 0L,
-                        transactionId = transactionId,
-                        debtorName = debtorName,
-                        amount = Money(amountCents),
-                        isPaid = false,
-                        memoCode = memoCode,
-                        paidAt = null,
-                        createdAt = Clock.System.now(),
-                    )
+    @MainThread
+    internal fun createBillSplits(requestId: String, transactionId: Long, amounts: List<Pair<String, Long>>) {
+        val current = _createSubmission.value
+        if (current?.status == BillSplitCreateStatus.Saving ||
+            (current?.requestId == requestId && current.status == BillSplitCreateStatus.Saved)
+        ) {
+            return
+        }
+        _createSubmission.value = BillSplitCreateSubmission(requestId, BillSplitCreateStatus.Saving)
+        val snapshot = amounts.toList()
+        viewModelScope.launch {
+            val status = try {
+                if (billSplitRepository.createOnce(requestId, transactionId, snapshot)) {
+                    BillSplitCreateStatus.Saved
+                } else {
+                    BillSplitCreateStatus.ChangedAfterSave
                 }
-                billSplitRepository.upsertAll(newSplits)
-                _feedback.emit(
-                    UiFeedback(
-                        str(R.string.feedback_bill_split_created),
-                        type = FeedbackType.Success
-                    )
-                )
-            } catch (e: CancellationException) {
-                throw e
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (_: Exception) {
-                _feedback.emit(
-                    UiFeedback(
-                        str(R.string.feedback_bill_split_create_failed),
-                        type = FeedbackType.Error
-                    )
-                )
+                BillSplitCreateStatus.Failed
             }
+            _createSubmission.value = BillSplitCreateSubmission(requestId, status)
         }
     }
 

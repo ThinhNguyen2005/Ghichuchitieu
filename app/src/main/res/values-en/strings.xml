@@ -181,7 +181,8 @@
     <string name="feedback_bill_split_created">Bill split created</string>
     <string name="bill_split_create_btn">Create new bill</string>
     <string name="subscription_add_btn">Add new reminder</string>
-    <string name="feedback_bill_split_create_failed">Couldn\'t create bill split</string>
+    <string name="feedback_bill_split_create_failed">Couldn\'t save the bill split. Your draft is still here; you can try again.</string>
+    <string name="feedback_bill_split_create_conflict">The previous bill split was saved. Open a new draft to save a separate split.</string>
     <string name="feedback_bill_split_marked_paid">Marked as paid</string>
     <string name="feedback_bill_split_mark_failed">Couldn\'t mark as paid</string>
     <string name="feedback_bill_split_reconciled">Marked as paid &amp; reconciled</string>

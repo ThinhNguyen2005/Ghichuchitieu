@@ -175,7 +175,8 @@
     <string name="feedback_bill_split_created">Đã tạo khoản chia tiền</string>
     <string name="bill_split_create_btn">Tạo hóa đơn mới</string>
     <string name="subscription_add_btn">Thêm nhắc nhở mới</string>
-    <string name="feedback_bill_split_create_failed">Không thể tạo khoản chia tiền</string>
+    <string name="feedback_bill_split_create_failed">Chưa lưu được khoản chia. Nội dung vẫn còn, bạn có thể thử lại.</string>
+    <string name="feedback_bill_split_create_conflict">Khoản chia trước đã được lưu. Hãy mở phiếu mới nếu muốn lưu một lượt khác.</string>
     <string name="feedback_bill_split_marked_paid">Đã ghi nhận thanh toán</string>
     <string name="feedback_bill_split_mark_failed">Không thể ghi nhận thanh toán</string>
     <string name="feedback_bill_split_reconciled">Đã ghi nhận thanh toán &amp; đối soát thành công</string>

@@ -3,11 +3,14 @@ package com.notepay.data.repository
 import androidx.room.withTransaction
 import com.notepay.data.local.NotePayDatabase
 import com.notepay.data.local.dao.BillSplitDao
+import com.notepay.data.local.entity.BillSplitCreateReceiptEntity
+import com.notepay.data.local.entity.BillSplitEntity
 import com.notepay.data.local.entity.TransactionEntity
 import com.notepay.data.local.entity.WalletEntity
 import com.notepay.domain.model.SyncStatus
 import com.notepay.data.mapper.BillSplitMapper
 import com.notepay.di.IoDispatcher
+import com.notepay.domain.billsplit.BillSplitEngine
 import com.notepay.domain.model.BillSplit
 import com.notepay.domain.model.BillSplitSettlementResult
 import com.notepay.domain.model.ReconciledTransactionException
@@ -18,6 +21,9 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import java.security.MessageDigest
+import kotlin.time.Clock
 import kotlin.time.Instant
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -51,8 +57,52 @@ class BillSplitRepositoryImpl @Inject constructor(
     override suspend fun upsert(billSplit: BillSplit): Long =
         dao.upsert(mapper.toEntity(billSplit))
 
-    override suspend fun upsertAll(billSplits: List<BillSplit>) =
-        dao.upsertAll(billSplits.map(mapper::toEntity))
+    override suspend fun createOnce(
+        requestId: String,
+        transactionId: Long,
+        amountsByDebtor: List<Pair<String, Long>>,
+    ): Boolean {
+        require(requestId.isNotBlank() && amountsByDebtor.isNotEmpty())
+        require(amountsByDebtor.all { (name, amount) -> name.isNotBlank() && amount > 0L })
+        val totalCents = amountsByDebtor.fold(0L) { total, (_, amount) -> Math.addExact(total, amount) }
+        val payloadHash = createPayloadHash(amountsByDebtor)
+        return withContext(dispatcher) {
+            database.withTransaction {
+                // A matching receipt prevents duplicate writes, but cannot confirm a
+                // split against a transaction that was deleted or is no longer an expense.
+                val transaction = requireNotNull(database.transactionDao().getById(transactionId))
+                require(transaction.type == TransactionType.EXPENSE.name && transaction.deletedAtEpochMs == null)
+
+                val receipt = dao.getCreateReceipt(requestId)
+                if (receipt != null) {
+                    return@withTransaction receipt.transactionId == transactionId && receipt.payloadHash == payloadHash
+                }
+
+                require(totalCents <= transaction.amountCents)
+
+                val createdAt = Clock.System.now().toEpochMilliseconds()
+                dao.insertCreateReceipt(BillSplitCreateReceiptEntity(requestId, transactionId, payloadHash))
+                dao.insertAll(amountsByDebtor.map { (name, amount) ->
+                    BillSplitEntity(
+                        transactionId = transactionId,
+                        debtorName = name,
+                        amountCents = amount,
+                        memoCode = BillSplitEngine.formatMemoCode(transactionId, name),
+                        createdAt = createdAt,
+                    )
+                })
+                true
+            }
+        }
+    }
+
+    private fun createPayloadHash(amountsByDebtor: List<Pair<String, Long>>): String {
+        val payload = JSONArray()
+        amountsByDebtor.forEach { (name, amount) -> payload.put(JSONArray().put(name).put(amount)) }
+        return MessageDigest.getInstance("SHA-256")
+            .digest(payload.toString().encodeToByteArray())
+            .toHexString()
+    }
 
     override suspend fun delete(id: Long) = database.withTransaction {
         if (dao.getById(id)?.reconciliationTxId != null) {
