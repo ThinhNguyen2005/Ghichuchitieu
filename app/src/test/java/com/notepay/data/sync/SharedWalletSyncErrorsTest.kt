@@ -14,6 +14,9 @@ class SharedWalletSyncErrorsTest {
         val unauthorized = responseError(401)
         val forbidden = responseError(403)
 
+        assertThat(unauthorized.message).contains(SYNTHETIC_RESPONSE_MARKER)
+        assertThat(forbidden.message).contains(SYNTHETIC_RESPONSE_MARKER)
+
         val session = normalizeSharedWalletSyncError(unauthorized)
         val permission = normalizeSharedWalletSyncError(forbidden)
 
@@ -21,6 +24,10 @@ class SharedWalletSyncErrorsTest {
         assertThat(permission).isInstanceOf(SharedWalletPermissionDeniedException::class.java)
         assertThat(session.cause).isNull()
         assertThat(permission.cause).isNull()
+        assertThat(session.message).isEqualTo("Shared wallet sign-in required")
+        assertThat(permission.message).isEqualTo("Permission denied for shared wallet operation")
+        assertThat(session.message).doesNotContain(SYNTHETIC_RESPONSE_MARKER)
+        assertThat(permission.message).doesNotContain(SYNTHETIC_RESPONSE_MARKER)
     }
 
     @Test
@@ -33,5 +40,10 @@ class SharedWalletSyncErrorsTest {
 
     private fun responseError(code: Int): RestException = mockk {
         every { statusCode } returns code
+        every { message } returns "HTTP $code: $SYNTHETIC_RESPONSE_MARKER"
+    }
+
+    private companion object {
+        const val SYNTHETIC_RESPONSE_MARKER = "synthetic-provider-body-must-not-leak"
     }
 }
