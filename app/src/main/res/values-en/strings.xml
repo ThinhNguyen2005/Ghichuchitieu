@@ -389,6 +389,7 @@
     <string name="error_amount_positive">Amount must be greater than 0</string>
     <string name="error_sqlite_domain">SQLite/Domain error</string>
     <string name="error_record_transaction">Could not record transaction</string>
+    <string name="notif_capture_error_retry">Could not save this item automatically. Open NotePay to check and enter it manually if needed.</string>
     <string name="error_record_debt_payment">Could not record debt payment</string>
     <string name="image_scan_reading_device">Reading image on device…</string>
     <string name="image_scan_read_error">Could not read this image. Try a clearer screenshot.</string>
@@ -424,8 +425,8 @@
     <string name="backup_restore_action">Import</string>
     <string name="backup_file_read_error">Could not read file</string>
     <string name="backup_file_write_error">Could not write file</string>
-    <string name="backup_export_error_format">Backup error: %1$s</string>
-    <string name="backup_import_error_format">Restore error: %1$s</string>
+    <string name="backup_export_error">Could not back up your data. Check the destination and try again.</string>
+    <string name="backup_import_error">Could not restore. Check the backup file, format and version, then try again.</string>
     <string name="backup_version_incompatible">Incompatible backup version: v%1$d</string>
     <string name="backup_invalid_wallet">The backup contains an invalid wallet.</string>
     <string name="backup_empty_wallet_name">Wallet name cannot be empty.</string>

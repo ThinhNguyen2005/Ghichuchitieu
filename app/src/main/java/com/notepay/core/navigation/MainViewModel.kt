@@ -4,6 +4,7 @@ import android.content.Intent
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.notepay.core.common.AppLogger
+import com.notepay.core.common.DiagnosticEvent
 import com.notepay.core.designsystem.component.effect.AppAtmosphericBackgroundConfig
 import com.notepay.core.designsystem.formatter.MoneyFormatConfig
 import com.notepay.core.designsystem.formatter.MoneyFormatter
@@ -174,7 +175,7 @@ class MainViewModel @Inject constructor(
         if (rawRoute in ALLOWED_EXTERNAL_ROUTES) {
             _pendingRoute.value = rawRoute
         } else {
-            AppLogger.w("MainViewModel", "Rejected disallowed external navigation route")
+            AppLogger.record(DiagnosticEvent.NAVIGATION_ROUTE_REJECTED)
         }
     }
 

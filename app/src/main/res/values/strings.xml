@@ -368,6 +368,7 @@
     <string name="error_amount_positive">Số tiền phải lớn hơn 0</string>
     <string name="error_sqlite_domain">Lỗi SQLite/Domain</string>
     <string name="error_record_transaction">Lỗi ghi nhận giao dịch</string>
+    <string name="notif_capture_error_retry">Không thể lưu mục này tự động. Mở NotePay để kiểm tra và nhập tay nếu cần.</string>
     <string name="error_record_debt_payment">Lỗi ghi nhận trả nợ</string>
     <string name="image_scan_reading_device">Đang đọc ảnh trên thiết bị…</string>
     <string name="image_scan_read_error">Không thể đọc ảnh này. Hãy thử ảnh screenshot rõ hơn.</string>
@@ -403,8 +404,8 @@
     <string name="backup_restore_action">Nhập dữ liệu</string>
     <string name="backup_file_read_error">Không thể đọc file</string>
     <string name="backup_file_write_error">Không thể ghi file</string>
-    <string name="backup_export_error_format">Lỗi sao lưu: %1$s</string>
-    <string name="backup_import_error_format">Lỗi khôi phục: %1$s</string>
+    <string name="backup_export_error">Không thể sao lưu. Kiểm tra nơi lưu rồi thử lại.</string>
+    <string name="backup_import_error">Không thể khôi phục. Kiểm tra tệp, định dạng và phiên bản sao lưu rồi thử lại.</string>
     <string name="backup_version_incompatible">Phiên bản backup không tương thích: v%1$d</string>
     <string name="backup_invalid_wallet">Ví trong bản sao lưu không hợp lệ.</string>
     <string name="backup_empty_wallet_name">Tên ví không được để trống.</string>

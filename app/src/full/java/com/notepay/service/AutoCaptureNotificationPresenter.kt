@@ -5,6 +5,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import androidx.annotation.StringRes
 import androidx.core.app.NotificationCompat
 import com.notepay.R
 import com.notepay.core.designsystem.formatter.MoneyFormatter
@@ -364,15 +365,14 @@ internal fun NotePayNotificationListenerService.createNotificationChannel() {
     manager.createNotificationChannel(budgetChannel)
 }
 
-internal fun NotePayNotificationListenerService.showErrorNotification(
-    title: String,
-    message: String,
+internal fun NotePayNotificationListenerService.showCaptureErrorNotification(
+    @StringRes title: Int,
 ) {
     val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
     val notification = NotificationCompat.Builder(this, NotePayNotificationListenerService.CHANNEL_ID)
-        .setContentTitle(title)
-        .setContentText(message)
+        .setContentTitle(getString(title))
+        .setContentText(getString(R.string.notif_capture_error_retry))
         .setSmallIcon(R.drawable.ic_notification)
         .setPriority(NotificationCompat.PRIORITY_HIGH)
         .setDefaults(NotificationCompat.DEFAULT_ALL)

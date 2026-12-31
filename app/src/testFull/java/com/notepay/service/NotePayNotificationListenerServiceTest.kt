@@ -1,9 +1,13 @@
 package com.notepay.service
 
 import android.app.Notification
+import android.app.NotificationManager
 import android.os.Bundle
 import android.service.notification.StatusBarNotification
 import com.google.common.truth.Truth.assertThat
+import com.notepay.R
+import com.notepay.core.common.AppLogger
+import com.notepay.core.common.DiagnosticEvent
 import com.notepay.domain.model.Category
 import com.notepay.domain.model.Transaction
 import com.notepay.domain.model.TransactionType
@@ -27,6 +31,9 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.shadows.ShadowLog
+import java.io.IOException
 
 import org.junit.Rule
 import com.notepay.MainDispatcherRule
@@ -144,18 +151,18 @@ class NotePayNotificationListenerServiceTest {
     }
 
     @Test
-    fun `onNotificationPosted parses real TPBank screenshot notification`() = runTest {
+    fun `onNotificationPosted parses synthetic TPBank screenshot layout`() = runTest {
         val extras = Bundle().apply {
             putString("android.title", "TPBank Mobile")
             putString("android.text", """
-                (TPBank): 14/06/26;06:25
-                TK: xxxx5539020
-                PS:-30.000VND
-                SD: 410.054VND
-                SD KHA DUNG: 410.054VND
-                ND: NAP TIEN VI MOMO - 0945553902
-                - 133366724699
-                SO GD: 661TTMB261662918
+                (TPBank): 01/08/26;07:13
+                TK: xxxx0000000
+                PS:-31.000VND
+                SD: 420.123VND
+                SD KHA DUNG: 420.123VND
+                ND: NAP TIEN VI MOMO - 000000000001
+                - 000000000001
+                SO GD: FIXTURE0007
             """.trimIndent())
         }
         val notification = Notification().apply {
@@ -185,9 +192,9 @@ class NotePayNotificationListenerServiceTest {
         assertThat(capturedTransactions).hasSize(1)
         
         val tx = capturedTransactions.first()
-        assertThat(tx.amount).isEqualTo(Money(30_000_00)) // 30.000 đ
+        assertThat(tx.amount).isEqualTo(Money(31_000_00)) // 31.000 đ
         assertThat(tx.type).isEqualTo(TransactionType.EXPENSE)
-        assertThat(tx.note).isEqualTo("NAP TIEN VI MOMO - 0945553902")
+        assertThat(tx.note).isEqualTo("NAP TIEN VI MOMO - 000000000001")
         assertThat(tx.walletId).isEqualTo(activeWallet.id)
     }
 
@@ -195,16 +202,16 @@ class NotePayNotificationListenerServiceTest {
     fun `onNotificationPosted parses InboxStyle notification using textLines`() = runTest {
         val extras = Bundle().apply {
             putString("android.title", "TPBank Mobile")
-            putString("android.text", "(TPBank): 14/06/26;06:25...")
+            putString("android.text", "(TPBank): 01/08/26;07:13...")
             putCharSequenceArray("android.textLines", arrayOf(
-                "(TPBank): 14/06/26;06:25",
-                "TK: xxxx5539020",
-                "PS:-30.000VND",
-                "SD: 410.054VND",
-                "SD KHA DUNG: 410.054VND",
-                "ND: NAP TIEN VI MOMO - 0945553902",
-                "- 133366724699",
-                "SO GD: 661TTMB261662918"
+                "(TPBank): 01/08/26;07:13",
+                "TK: xxxx0000000",
+                "PS:-31.000VND",
+                "SD: 420.123VND",
+                "SD KHA DUNG: 420.123VND",
+                "ND: NAP TIEN VI MOMO - 000000000001",
+                "- 000000000001",
+                "SO GD: FIXTURE0007"
             ))
         }
         val notification = Notification().apply {
@@ -234,9 +241,52 @@ class NotePayNotificationListenerServiceTest {
         assertThat(capturedTransactions).hasSize(1)
         
         val tx = capturedTransactions.first()
-        assertThat(tx.amount).isEqualTo(Money(30_000_00)) // 30.000 đ
+        assertThat(tx.amount).isEqualTo(Money(31_000_00)) // 31.000 đ
         assertThat(tx.type).isEqualTo(TransactionType.EXPENSE)
-        assertThat(tx.note).isEqualTo("NAP TIEN VI MOMO - 0945553902")
+        assertThat(tx.note).isEqualTo("NAP TIEN VI MOMO - 000000000001")
+    }
+
+    @Test
+    fun `capture write failure never posts private exception details`() = runTest {
+        val marker = "FAKE_NOTE 76501 FAKE_BALANCE FAKE_NAME FAKE_ACCOUNT FAKE_OCR " +
+            "FAKE_NOTIFICATION marker@example.invalid FAKE_TOKEN"
+        val notification = Notification().apply {
+            extras = Bundle().apply {
+                putString(Notification.EXTRA_TITLE, "TPBank")
+                putString(Notification.EXTRA_TEXT, """
+                    (TPBank): 14/06/26;05:51
+                    TK: xxxx0001
+                    PS: -50,000VND
+                    SD: 2,450,000VND
+                    ND: Synthetic purchase
+                    SO GD: FIXTURE0008
+                """.trimIndent())
+            }
+        }
+        val sbn = StatusBarNotification(
+            "com.tpbank", "com.tpbank", 84, "fixture", 1000, 1000, 0,
+            notification, android.os.Process.myUserHandle(), System.currentTimeMillis(),
+        )
+        coEvery { walletRepository.getById(activeWallet.id) } returns activeWallet
+        coEvery { transactionRepository.upsert(any()) } throws IOException(marker)
+        service.createNotificationChannel()
+
+        service.onNotificationPosted(sbn)
+        testScheduler.advanceUntilIdle()
+
+        coVerify(exactly = 1) { transactionRepository.upsert(any()) }
+        val manager = checkNotNull(service.getSystemService(NotificationManager::class.java))
+        val posted = checkNotNull(shadowOf(manager).getNotification(NotePayNotificationListenerService.NOTIFICATION_ID + 1))
+        assertThat(posted.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+            .isEqualTo(service.getString(R.string.error_record_transaction))
+        assertThat(posted.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+            .isEqualTo(service.getString(R.string.notif_capture_error_retry))
+        assertThat(posted.extras.toString()).doesNotContain(marker)
+        assertThat(posted.publicVersion?.extras.toString()).doesNotContain(marker)
+        val diagnostics = ShadowLog.getLogsForTag(AppLogger.TAG)
+        assertThat(diagnostics.map { it.msg }).contains(DiagnosticEvent.CAPTURE_SAVE_FAILED.name)
+        assertThat(diagnostics.all { entry -> entry.throwable == null && DiagnosticEvent.entries.any { it.name == entry.msg } })
+            .isTrue()
     }
 
     @Test
@@ -271,14 +321,14 @@ class NotePayNotificationListenerServiceTest {
         val extras = Bundle().apply {
             putString("android.title", "TPBank Mobile")
             putString("android.text", """
-                (TPBank): 14/06/26;06:25
-                TK: xxxx5539020
-                PS:-30.000VND
-                SD: 410.054VND
-                SD KHA DUNG: 410.054VND
-                ND: NAP TIEN VI MOMO - 0945553902
-                - 133366724699
-                SO GD: 661TTMB261662918
+                (TPBank): 01/08/26;07:13
+                TK: xxxx0000000
+                PS:-31.000VND
+                SD: 420.123VND
+                SD KHA DUNG: 420.123VND
+                ND: NAP TIEN VI MOMO - 000000000001
+                - 000000000001
+                SO GD: FIXTURE0007
             """.trimIndent())
         }
         val notification = Notification().apply {
@@ -315,7 +365,7 @@ class NotePayNotificationListenerServiceTest {
         
         val extras = Bundle().apply {
             putString("android.title", "TPBank Mobile")
-            putString("android.text", "(TPBank): 14/06/26;06:25\nPS:-30.000VND\nND: NAP TIEN VI MOMO")
+            putString("android.text", "(TPBank): 01/08/26;07:13\nPS:-31.000VND\nND: NAP TIEN VI MOMO")
         }
         val notification = Notification().apply { this.extras = extras }
         val sbn = StatusBarNotification(
@@ -342,7 +392,7 @@ class NotePayNotificationListenerServiceTest {
         
         val extras = Bundle().apply {
             putString("android.title", "TPBank Mobile")
-            putString("android.text", "(TPBank): 14/06/26;06:25\nPS:-30.000VND\nND: NAP TIEN VI MOMO")
+            putString("android.text", "(TPBank): 01/08/26;07:13\nPS:-31.000VND\nND: NAP TIEN VI MOMO")
         }
         val notification = Notification().apply { this.extras = extras }
         val sbn = StatusBarNotification(
@@ -520,7 +570,7 @@ class NotePayNotificationListenerServiceTest {
     private fun validTransactionNotification(packageName: String): StatusBarNotification {
         val extras = Bundle().apply {
             putString("android.title", "TPBank Mobile")
-            putString("android.text", "(TPBank): 14/06/26;06:25\nPS:-30.000VND\nND: TEST")
+            putString("android.text", "(TPBank): 01/08/26;07:13\nPS:-31.000VND\nND: TEST")
         }
         val notification = Notification().apply { this.extras = extras }
         return StatusBarNotification(

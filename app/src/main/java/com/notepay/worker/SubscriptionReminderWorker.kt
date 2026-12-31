@@ -11,6 +11,7 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.notepay.R
 import com.notepay.core.common.AppLogger
+import com.notepay.core.common.DiagnosticEvent
 import com.notepay.core.designsystem.formatter.MoneyFormatter
 import com.notepay.core.platform.notification.NotificationHelper
 import com.notepay.domain.repository.SubscriptionRepository
@@ -121,7 +122,7 @@ class SubscriptionReminderWorker @AssistedInject constructor(
                 )
             } catch (_: Exception) {
                 // WorkManager might not be initialized (e.g., in Robolectric tests or unsupported environments)
-                AppLogger.w(WORK_NAME, "Failed to initialize or schedule WorkManager")
+                AppLogger.record(DiagnosticEvent.SUBSCRIPTION_SCHEDULE_FAILED)
             }
         }
     }

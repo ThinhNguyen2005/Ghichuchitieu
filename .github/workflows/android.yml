@@ -53,6 +53,9 @@ jobs:
       - name: Grant Execute Permission for Gradlew
         run: chmod +x gradlew
 
+      - name: Verify Diagnostic Artifact Redaction
+        run: python3 -m unittest discover -s scripts -p 'test_notepay_ci_diagnostics.py'
+
       - name: Repo Hygiene & Vibe-Code Guard (Fast Fail)
         shell: bash
         run: |
@@ -242,7 +245,7 @@ jobs:
           force-avd-creation: false
           disable-animations: true
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
-          script: bash -c 'FLAVOR="${{ matrix.flavor }}"; FLAVOR_LOWER="$(echo "$FLAVOR" | tr "[:upper:]" "[:lower:]")"; mkdir -p "ci-diagnostics/${FLAVOR_LOWER}"; adb logcat -c || true; if ! ./gradlew ":app:connected${FLAVOR}DebugAndroidTest" --stacktrace; then adb logcat -d > "ci-diagnostics/${FLAVOR_LOWER}/logcat.txt" || true; adb exec-out screencap -p > "ci-diagnostics/${FLAVOR_LOWER}/failure-screen.png" || true; exit 1; fi'
+          script: bash -c 'FLAVOR="${{ matrix.flavor }}"; FLAVOR_LOWER="$(echo "$FLAVOR" | tr "[:upper:]" "[:lower:]")"; mkdir -p "ci-diagnostics/${FLAVOR_LOWER}"; adb logcat -c || true; if ! ./gradlew ":app:connected${FLAVOR}DebugAndroidTest" --stacktrace; then set -o pipefail; if ! adb logcat -d -v brief | python3 scripts/notepay_ci_diagnostics.py "ci-diagnostics/${FLAVOR_LOWER}/diagnostic-events.json"; then rm -f "ci-diagnostics/${FLAVOR_LOWER}/diagnostic-events.json"; fi; adb exec-out screencap -p > "ci-diagnostics/${FLAVOR_LOWER}/failure-screen.png" || true; exit 1; fi'
 
       - name: Verify JUnit Results (Fail on 0 Tests or Any Failure)
         if: ${{ always() }}
@@ -316,12 +319,14 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-      - name: Upload Emulator Logcat & Failure Screenshot
+      - name: Upload Reviewed-Format Diagnostic Counts & Synthetic Screenshot
         if: ${{ failure() }}
         uses: actions/upload-artifact@v7
         with:
           name: android-test-diagnostics-${{ matrix.flavor }}
-          path: ci-diagnostics/
+          path: |
+            ci-diagnostics/*/diagnostic-events.json
+            ci-diagnostics/*/failure-screen.png
           if-no-files-found: warn
           retention-days: 7
 
