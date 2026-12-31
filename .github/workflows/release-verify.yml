@@ -10,21 +10,8 @@ on:
         default: false
   pull_request:
     branches: [ main, master, dev ]
-    paths:
-      - '.github/workflows/release-verify.yml'
-      - '.github/workflows/android-release.yml'
-      - 'app/build.gradle.kts'
-      - 'app/proguard-rules.pro'
-      - 'app/src/main/AndroidManifest.xml'
-      - 'app/src/full/AndroidManifest.xml'
-      - 'app/src/play/AndroidManifest.xml'
-      - 'app/src/main/res/xml/backup_rules.xml'
-      - 'app/src/main/res/xml/data_extraction_rules.xml'
-      - 'app/src/main/res/xml/file_paths.xml'
-      - 'gradle.properties'
-      - 'gradle/libs.versions.toml'
-      - 'scripts/verify_release_security.py'
-      - 'scripts/test_verify_release_security.py'
+    # Static source checks cover all PRs; R8 also depends on Kotlin/resources,
+    # transitive build settings and Gradle logic, so do not filter them out.
 
 concurrency:
   group: release-verify-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -107,6 +94,8 @@ jobs:
           # exclusively for this verification step; artifacts are never signed or published.
           CI: "false"
           NOTEPAY_REQUIRE_RELEASE_SIGNING: "false"
+          NOTEPAY_VERSION_NAME: "1.0"
+          NOTEPAY_VERSION_CODE: "1"
         run: ./gradlew :app:assembleFullRelease :app:assemblePlayRelease :app:bundlePlayRelease --stacktrace
 
       - name: Verify Unsigned Artifacts, R8 Mappings, Sizes & Security Hygiene
@@ -120,48 +109,59 @@ jobs:
             --markdown-out release-artifact-report.md
           cat release-artifact-report.md >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Verify Play APK Flavor Isolation & Non-Debuggable Manifest
+      - name: Verify exact APKs and Play bundle (no signing secrets)
         shell: bash
         run: |
           set -euo pipefail
           android_home="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
-          if [[ -z "$android_home" || ! -d "$android_home" ]]; then
-            echo "ERROR: Android SDK location is unavailable."
-            exit 1
-          fi
-          aapt_path="$(find "$android_home/build-tools" -type f -name aapt -print 2>/dev/null | sort -V | tail -n 1)"
-          if [[ -z "$aapt_path" ]]; then
-            echo "ERROR: aapt was not found."
-            exit 1
-          fi
-
+          aapt_path="$(find "$android_home/build-tools" -type f -name aapt -print | sort -V | tail -n 1)"
+          signer="$(dirname "$aapt_path")/apksigner"
+          test -x "$aapt_path" && test -x "$signer"
+          temp="$(mktemp -d)"
+          trap 'rm -rf "$temp"' EXIT
+          bundletool="$temp/bundletool.jar"
+          # Published checksum: https://github.com/google/bundletool/releases/expanded_assets/1.18.2
+          curl --fail --silent --show-error --location --retry 3 \
+            https://github.com/google/bundletool/releases/download/1.18.2/bundletool-all-1.18.2.jar -o "$bundletool"
+          echo "378b5434cd1378bef6b2bc527b8c7f0ff2584b273830335bce54d6d0813c8584  $bundletool" | sha256sum --check
           play_apk="app/build/outputs/apk/play/release/app-play-release-unsigned.apk"
           full_apk="app/build/outputs/apk/full/release/app-full-release-unsigned.apk"
-          play_manifest="$("$aapt_path" dump xmltree "$play_apk" AndroidManifest.xml)"
-          full_manifest="$("$aapt_path" dump xmltree "$full_apk" AndroidManifest.xml)"
-
-          if grep -Eq 'NotePayNotificationListenerService|BIND_NOTIFICATION_LISTENER_SERVICE' <<< "$play_manifest"; then
-            echo "ERROR: Play unsigned release APK unexpectedly declares notification listener components or permissions."
-            exit 1
-          fi
-          if grep -Eq 'android:debuggable\([^)]*\)=\(type 0x12\)0xffffffff' <<< "$play_manifest"; then
-            echo "ERROR: Play unsigned release APK is marked debuggable."
-            exit 1
-          fi
-          if grep -Eq 'android:debuggable\([^)]*\)=\(type 0x12\)0xffffffff' <<< "$full_manifest"; then
-            echo "ERROR: Full unsigned release APK is marked debuggable."
-            exit 1
-          fi
-
-          echo "OK: Play APK isolates notification listener; neither release APK is debuggable."
+          aab="app/build/outputs/bundle/playRelease/app-play-release.aab"
+          gate=(python3 scripts/verify_compiled_release.py)
+          apk_args=(--aapt "$aapt_path" --apksigner "$signer" --code 1)
+          bundle_args=(--bundletool "$bundletool" --code 1 --name 1.0)
           {
-            echo ""
-            echo "### Compiled Manifest Isolation Check"
-            echo ""
-            echo "- Play APK notification listener absent: **PASS**"
-            echo "- Play APK non-debuggable: **PASS**"
-            echo "- Full APK non-debuggable: **PASS**"
-          } >> "$GITHUB_STEP_SUMMARY"
+            echo "### Compiled artifact checks"
+            echo "bundletool 1.18.2 (published SHA-256 verified)"
+            "${gate[@]}" apk "$full_apk" "${apk_args[@]}" --package com.notepay.full --name 1.0-full
+            "${gate[@]}" apk "$play_apk" "${apk_args[@]}" --package com.notepay --name 1.0 --play
+            "${gate[@]}" aab "$aab" "${bundle_args[@]}" --package com.notepay
+          } | tee -a release-artifact-report.md >> "$GITHUB_STEP_SUMMARY"
+
+          # Negative checks act on temporary copies, using an ephemeral test key
+          # (not the release keystore, never uploaded).
+          keytool -genkeypair -keystore "$temp/test.jks" -storepass fixture-only -keypass fixture-only \
+            -alias fixture -dname CN=Fixture -keyalg RSA -validity 1 -storetype JKS >/dev/null 2>&1
+          "$signer" sign --ks "$temp/test.jks" --ks-pass pass:fixture-only --key-pass pass:fixture-only \
+            --v1-signing-enabled false --v2-signing-enabled true --v3-signing-enabled true \
+            --out "$temp/signed.apk" "$play_apk"
+          "$signer" verify --min-sdk-version 28 "$temp/signed.apk"
+          cp "$aab" "$temp/signed.aab"
+          jarsigner -keystore "$temp/test.jks" -storepass fixture-only -keypass fixture-only \
+            "$temp/signed.aab" fixture >/dev/null 2>&1
+          jarsigner -verify "$temp/signed.aab" >/dev/null
+          printf 'not a bundle' > "$temp/invalid.aab"
+          reject() {
+            if "$@"; then
+              echo "ERROR: compiled gate unexpectedly accepted negative control"
+              exit 1
+            fi
+          }
+          reject "${gate[@]}" apk "$temp/signed.apk" "${apk_args[@]}" --package com.notepay --name 1.0 --play
+          reject "${gate[@]}" aab "$temp/signed.aab" "${bundle_args[@]}" --package com.notepay
+          reject "${gate[@]}" aab "$temp/invalid.aab" "${bundle_args[@]}" --package com.notepay
+          reject "${gate[@]}" aab "$aab" "${bundle_args[@]}" --package com.fixture.wrong
+          echo "PASS: signed APK v2/v3, signed AAB, invalid AAB, wrong identity rejected" | tee -a release-artifact-report.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Sanitized Artifact Verification Report (No APKs or Mappings)
         if: ${{ always() }}

@@ -250,7 +250,7 @@ def check_hardcoded_secrets(root: Path) -> list[Finding]:
                             SEV_WARNING,
                             "network",
                             "cleartext_http_url",
-                            f"Cleartext http:// URL found: {url}",
+                            "Cleartext HTTP URL found (value redacted).",
                             f"{rel}:{lineno}",
                         )
                     )
@@ -345,7 +345,7 @@ def check_logging(root: Path) -> list[Finding]:
                         SEV_BLOCKER,
                         "logging",
                         "sensitive_log_interpolation",
-                        f"Log call interpolates potentially sensitive field(s): {', '.join(sensitive)}",
+                        "Log call interpolates potentially sensitive fields (expressions redacted).",
                         loc,
                     )
                 )
@@ -437,7 +437,7 @@ def check_manifests(root: Path) -> list[Finding]:
         try:
             tree = ET.parse(path)
         except ET.ParseError as exc:
-            findings.append(Finding(SEV_BLOCKER, "manifest", "manifest_parse_error", f"XML parse error: {exc}", rel))
+            findings.append(Finding(SEV_BLOCKER, "manifest", "manifest_parse_error", "Manifest XML parse error (details redacted).", rel))
             manifest_issues += 1
             continue
 
@@ -475,20 +475,20 @@ def check_manifests(root: Path) -> list[Finding]:
                 if exported != "true":
                     continue
                 if comp_tag == "provider" and not permission:
-                    findings.append(Finding(SEV_BLOCKER, "manifest", "exported_provider_unprotected", f"Exported <provider> {name} lacks android:permission.", rel))
+                    findings.append(Finding(SEV_BLOCKER, "manifest", "exported_provider_unprotected", "Exported provider lacks android:permission.", rel))
                     manifest_issues += 1
                 elif comp_tag == "service" and not permission:
-                    findings.append(Finding(SEV_BLOCKER, "manifest", "exported_service_unprotected", f"Exported <service> {name} lacks android:permission.", rel))
+                    findings.append(Finding(SEV_BLOCKER, "manifest", "exported_service_unprotected", "Exported service lacks android:permission.", rel))
                     manifest_issues += 1
                 elif comp_tag == "activity" and _has_intent_action(elem, "android.intent.action.MAIN") and _has_intent_category(elem, "android.intent.category.LAUNCHER"):
-                    findings.append(Finding(SEV_INFO, "manifest", "exported_launcher", f"Launcher activity {name} is exported (expected).", rel))
+                    findings.append(Finding(SEV_INFO, "manifest", "exported_launcher", "Launcher activity is exported (expected).", rel))
                 elif comp_tag == "receiver" and _has_intent_action(elem, "android.appwidget.action.APPWIDGET_UPDATE"):
                     findings.append(
                         Finding(
                             SEV_INFO,
                             "manifest",
                             "exported_widget_receiver",
-                            f"Widget receiver {name} is exported for APPWIDGET_UPDATE (expected; verify no sensitive intent extras/logs).",
+                            "Widget receiver is exported for APPWIDGET_UPDATE (expected; verify no sensitive intent extras/logs).",
                             rel,
                         )
                     )
@@ -498,7 +498,7 @@ def check_manifests(root: Path) -> list[Finding]:
                             SEV_WARNING,
                             "manifest",
                             "exported_component_unprotected",
-                            f"Exported <{comp_tag}> {name} lacks android:permission.",
+                            f"Exported <{comp_tag}> lacks android:permission.",
                             rel,
                         )
                     )
@@ -554,7 +554,7 @@ def check_manifests(root: Path) -> list[Finding]:
                 findings.append(Finding(SEV_BLOCKER, "manifest", "fileprovider_root_path", "FileProvider exposes <root-path>.", fp_rel))
                 manifest_issues += 1
             elif child.attrib.get("path", "").strip() in {"", ".", "/"}:
-                findings.append(Finding(SEV_WARNING, "manifest", "fileprovider_broad_path", f"FileProvider exposes broad <{child.tag} path=\"{child.attrib.get('path', '')}\">.", fp_rel))
+                findings.append(Finding(SEV_WARNING, "manifest", "fileprovider_broad_path", "FileProvider exposes a broad path (value redacted).", fp_rel))
                 manifest_issues += 1
 
     if manifest_issues == 0:
@@ -788,7 +788,7 @@ def check_proguard_rules(root: Path) -> list[Finding]:
                             SEV_INFO,
                             "r8",
                             "duplicate_keepattribute",
-                            f"Duplicate -keepattributes token '{attr}' (harmless, can be consolidated).",
+                            "Duplicate -keepattributes token (harmless; consolidate).",
                             loc,
                         )
                     )
@@ -800,7 +800,7 @@ def check_proguard_rules(root: Path) -> list[Finding]:
                     SEV_INFO,
                     "r8",
                     "dontwarn_suppression",
-                    f"Warning suppression present: {stripped}",
+                    "Warning suppression present (rule value redacted).",
                     loc,
                 )
             )
@@ -813,7 +813,7 @@ def check_proguard_rules(root: Path) -> list[Finding]:
                         SEV_WARNING,
                         "r8",
                         "stale_keep_reference",
-                        f"ProGuard rule references missing package/class '{ref}'.",
+                        "ProGuard rule references a missing package/class.",
                         loc,
                     )
                 )
@@ -823,7 +823,7 @@ def check_proguard_rules(root: Path) -> list[Finding]:
                         SEV_INFO,
                         "r8",
                         "flavor_specific_keep_rule",
-                        f"Keep rule references full-flavor-only class '{ref}' (already covered by NotificationListenerService rule; inert on play flavor).",
+                        "Keep rule references a full-flavor-only class (inert on play flavor).",
                         loc,
                     )
                 )
@@ -871,12 +871,12 @@ def check_built_artifacts(root: Path, expect_unsigned: bool = True) -> list[Find
             with zipfile.ZipFile(apath, "r") as zf:
                 names = zf.namelist()
         except zipfile.BadZipFile as exc:
-            findings.append(Finding(SEV_BLOCKER, "artifacts", "corrupt_artifact", f"Invalid zip archive: {exc}", rel))
+            findings.append(Finding(SEV_BLOCKER, "artifacts", "corrupt_artifact", "Invalid ZIP archive.", rel))
             continue
 
         for name in names:
             if FORBIDDEN_IN_ARCHIVE_RE.search(name):
-                findings.append(Finding(SEV_BLOCKER, "artifacts", "secret_in_artifact", f"Forbidden secret/config file bundled inside archive: {name}", rel))
+                findings.append(Finding(SEV_BLOCKER, "artifacts", "secret_in_artifact", "Forbidden secret/config file bundled inside archive (entry name redacted).", rel))
 
         emu_libs = [n for n in names if "/lib/x86/" in f"/{n}" or "/lib/x86_64/" in f"/{n}"]
         if emu_libs:
@@ -885,7 +885,7 @@ def check_built_artifacts(root: Path, expect_unsigned: bool = True) -> list[Find
                     SEV_WARNING,
                     "artifacts",
                     "emulator_abi_in_artifact",
-                    f"Emulator native libraries found in release artifact ({len(emu_libs)} file(s), e.g. {emu_libs[0]}).",
+                    f"Emulator native libraries found in release artifact ({len(emu_libs)} entries).",
                     rel,
                 )
             )
@@ -894,15 +894,15 @@ def check_built_artifacts(root: Path, expect_unsigned: bool = True) -> list[Find
         if expect_unsigned and sig_files:
             findings.append(
                 Finding(
-                    SEV_WARNING,
+                    SEV_BLOCKER,
                     "artifacts",
                     "unexpected_signature",
-                    f"Expected unsigned verification artifact, found signature entries: {', '.join(sig_files)}",
+                    "Expected unsigned artifact; JAR signature entries found.",
                     rel,
                 )
             )
         elif expect_unsigned:
-            findings.append(Finding(SEV_PASS, "artifacts", "artifact_unsigned", f"{label} confirmed unsigned (no META-INF signature block).", rel))
+            findings.append(Finding(SEV_INFO, "artifacts", "no_jar_signature_entries", f"{label}: no JAR signature entries; compiled artifact gate verifies signing separately.", rel))
 
         license_files = [n for n in names if re.match(r"^META-INF/(LICENSE|NOTICE)", n, re.IGNORECASE)]
         if not license_files:
@@ -969,7 +969,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="NotePay release & security auditor (stdlib only).")
     parser.add_argument("--repo-root", default=".", help="Repository root path (default: .)")
     parser.add_argument("--verify-artifacts", action="store_true", help="Also verify built unsigned release APKs/AAB and R8 mappings.")
-    parser.add_argument("--expect-unsigned", action="store_true", help="Warn if APKs/AAB contain META-INF signature files.")
+    parser.add_argument("--expect-unsigned", action="store_true", help="Fail if APKs/AAB contain META-INF signature files; compiled gate is separate.")
     parser.add_argument("--fail-on-warning", action="store_true", help="Exit 1 on WARNING findings in addition to BLOCKER.")
     parser.add_argument("--json", action="store_true", help="Print JSON output to stdout.")
     parser.add_argument("--markdown-out", default="", help="Optional path to write Markdown report.")

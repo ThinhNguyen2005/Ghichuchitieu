@@ -311,7 +311,19 @@ android {
             warn_rules = {f.rule for f in dirty_findings if f.severity == vrs.SEV_WARNING}
             self.assertIn("secret_in_artifact", blocker_rules)
             self.assertIn("emulator_abi_in_artifact", warn_rules)
-            self.assertIn("unexpected_signature", warn_rules)
+            self.assertIn("unexpected_signature", blocker_rules)
+
+    def test_output_redacts_sensitive_source_values(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _make_clean_repo(root)
+            sentinel = "sensitive-fixture-value"
+            _write(root, "app/src/main/java/com/notepay/Unsafe.kt",
+                   f'val url = "http://example.test/{sentinel}"')
+            findings = vrs.check_hardcoded_secrets(root)
+            self.assertTrue(any(f.rule == "cleartext_http_url" for f in findings))
+            self.assertNotIn(sentinel, vrs.render_markdown(findings))
+            self.assertNotIn(sentinel, json.dumps([vrs.asdict(f) for f in findings]))
 
     def test_cli_json_and_fail_on_warning(self) -> None:
         import contextlib
