@@ -134,6 +134,18 @@ jobs:
             exit 1
           fi
 
+      - name: Verify Room schema history
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./gradlew :app:kspFullDebugKotlin :app:kspPlayDebugKotlin --max-workers=1 --no-build-cache --rerun-tasks --stacktrace
+          schema_changes="$(git status --porcelain --untracked-files=all -- app/schemas)"
+          if [[ -n "$schema_changes" ]]; then
+            echo "ERROR: Room compiler generated missing or changed schema history. Commit the compiler-generated JSON."
+            printf '%s\n' "$schema_changes"
+            exit 1
+          fi
+
       - name: Static Analysis (Detekt & Android Lint)
         run: ./gradlew detekt :app:lintFullDebug :app:lintPlayDebug --stacktrace
 
@@ -147,6 +159,9 @@ jobs:
             app/build/reports/lint-results-*.html
             app/build/reports/lint-results-*.xml
           retention-days: 7
+
+      - name: Set up Robolectric API 34
+        uses: ./.github/actions/setup-robolectric
 
       - name: Run Unit Tests (Full & Play)
         run: ./gradlew :app:testFullDebugUnitTest :app:testPlayDebugUnitTest --stacktrace

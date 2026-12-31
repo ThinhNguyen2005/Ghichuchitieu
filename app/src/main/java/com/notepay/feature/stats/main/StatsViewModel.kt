@@ -17,6 +17,7 @@ import com.notepay.domain.analytics.AdvisorAvailability
 import com.notepay.domain.analytics.AdvisorCategorySummary
 import com.notepay.domain.analytics.AdvisorProvider
 import com.notepay.domain.analytics.BudgetAdvisorInput
+import com.notepay.domain.analytics.BudgetAdvisorResult
 import com.notepay.domain.analytics.CategoryExpenseShare
 import com.notepay.domain.analytics.LongTermTrendAnalyzer
 import com.notepay.domain.analytics.SpendingForecastEngine
@@ -57,6 +58,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -141,18 +143,19 @@ class StatsViewModel internal constructor(
     }.distinctUntilChanged()
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    private val observedTransactions: Flow<List<Transaction>> = combine(
-        _periodSelection.map { it.period }.distinctUntilChanged(),
-        refreshTrigger.map { today }.distinctUntilChanged(),
-    ) { period, anchorToday ->
-        computeStatsQueryRange(period, anchorToday, zone)
-    }.distinctUntilChanged().flatMapLatest { range ->
-        if (range == null) transactionRepo.observeAll() else transactionRepo.observeByRange(range.first, range.second)
-    }
+    private val observedTransactions: Flow<StatsQuerySnapshot> = filterState
+        .map { computeStatsQueryRange(it.period, it.today, zone) }
+        .distinctUntilChanged()
+        .flatMapLatest { range ->
+            val rows = if (range == null) transactionRepo.observeAll() else transactionRepo.observeByRange(range.first, range.second)
+            rows.map { StatsQuerySnapshot(range, it) }
+                .onStart { emit(StatsQuerySnapshot(range, transactions = null)) }
+        }
 
     private val _localAdvisor = MutableStateFlow(LocalAdvisorUiState())
     private val longTermTrendAnalyzer = LongTermTrendAnalyzer()
-    @Volatile private var latestAdvisorRequest: AdvisorRequest? = null
+    private val advisorLock = Any()
+    private var latestAdvisorRequest: AdvisorRequest? = null
 
     init {
         viewModelScope.launch { refreshAdvisorAvailability() }
@@ -167,14 +170,12 @@ class StatsViewModel internal constructor(
         val previousToday = lastKnownToday
         val updatedToday = today
         if (updatedToday != previousToday) {
+            updateAdvisorRequest(null)
             lastKnownToday = updatedToday
             val current = _periodSelection.value.period
             val wasViewingPreviousMonth = current.range == StatsRange.MONTH && current.contains(previousToday)
             if (wasViewingPreviousMonth && !current.contains(updatedToday)) {
-                _periodSelection.value = PeriodSelection(
-                    period = periodFor(LocalDate(updatedToday.year, updatedToday.month.number, 1), StatsRange.MONTH),
-                    selectedCategory = null,
-                )
+                setPeriodSelection(periodFor(LocalDate(updatedToday.year, updatedToday.month.number, 1), StatsRange.MONTH))
             }
         }
         refreshTrigger.update { it + 1 }
@@ -192,9 +193,18 @@ class StatsViewModel internal constructor(
         subscriptionRepo.observeAll(),
         advisorFeedbackStore.feedbacks,
         filterState,
-    ) { allTransactions, wallets, subscriptions, feedbacks, filters ->
+    ) { querySnapshot, wallets, subscriptions, feedbacks, filters ->
         val period = filters.period
         val currentToday = filters.today
+        // A period and its query result must belong to the same range. Until a
+        // wider query emits, never report old partial totals under the new label.
+        if (querySnapshot.range != computeStatsQueryRange(period, currentToday, zone) ||
+            querySnapshot.transactions == null
+        ) {
+            updateAdvisorRequest(null)
+            return@combine StatsUiState(currentPeriod = period, trendWindow = filters.trendWindow)
+        }
+        val allTransactions = querySnapshot.transactions
         val activeWallet = wallets.find { it.isActive } ?: wallets.firstOrNull()
         val resolvedWalletId: Long? = activeWallet?.id
         val walletCurrencyById = wallets.associate { it.id to it.currencyCode }
@@ -328,6 +338,8 @@ class StatsViewModel internal constructor(
         updateAdvisorRequest(
             prediction?.let { value ->
                 AdvisorRequest(
+                    period = period,
+                    anchorToday = currentToday,
                     prediction = value,
                     budgetLimitInCents = limitInCents,
                     incomeInCents = income.amountInCents,
@@ -424,7 +436,15 @@ class StatsViewModel internal constructor(
         _localAdvisor,
         _periodSelection,
     ) { base, advisor, selection ->
-        val effectiveCategory = selection.selectedCategory.takeIf { selection.period == base.currentPeriod }
+        // Selection is also observed on Main; don't expose a completed snapshot
+        // for the previous period while the background calculation catches up.
+        if (base.currentPeriod != selection.period) {
+            return@combine loadingStatsState(selection.period, base.trendWindow, advisor.availability)
+        }
+        if (base.isLoading) {
+            return@combine base.copy(localAdvisor = LocalAdvisorUiState(availability = advisor.availability))
+        }
+        val effectiveCategory = selection.selectedCategory
         if (effectiveCategory == null) {
             base.copy(
                 localAdvisor = advisor,
@@ -461,56 +481,53 @@ class StatsViewModel internal constructor(
     )
 
     fun generateLocalAdvice() {
-        val request = latestAdvisorRequest ?: return
-        if (_localAdvisor.value.status == LocalAdvisorStatus.RUNNING) return
-        _localAdvisor.value = _localAdvisor.value.copy(
-            status = LocalAdvisorStatus.RUNNING,
-            result = null,
-        )
+        val request = synchronized(advisorLock) {
+            val current = latestAdvisorRequest ?: return
+            if (!isCurrentAdvisorRequest(current) || _localAdvisor.value.status == LocalAdvisorStatus.RUNNING) return
+            _localAdvisor.update { it.copy(status = LocalAdvisorStatus.RUNNING, result = null) }
+            current
+        }
         viewModelScope.launch {
             try {
+                if (!synchronized(advisorLock) { isCurrentAdvisorRequest(request) }) return@launch
                 val result = budgetAdvisor.generate(request.toAdvisorInput(context))
-                if (latestAdvisorRequest == request) {
-                    _localAdvisor.value = LocalAdvisorUiState(
-                        status = LocalAdvisorStatus.READY,
-                        result = result,
-                        availability = when (result.provider) {
-                            AdvisorProvider.GEMINI_NANO ->
-                                AdvisorAvailability.GEMINI_NANO
-                            AdvisorProvider.CLOUD_GEMINI ->
-                                AdvisorAvailability.CLOUD_GEMINI
-                            AdvisorProvider.STATISTICAL_FALLBACK ->
-                                _localAdvisor.value.availability
-                        },
-                    )
+                synchronized(advisorLock) {
+                    if (!isCurrentAdvisorRequest(request)) return@synchronized
+                    _localAdvisor.update { current -> result.toUiState(current.availability) }
                 }
             } catch (cancelled: CancellationException) {
                 resetLocalAdviceAfterFailure(request)
                 throw cancelled
             } catch (_: Throwable) {
-                resetLocalAdviceAfterFailure(request)
-                _feedback.tryEmit(
-                    UiFeedback(
-                        message = context.getString(R.string.feedback_advisor_failed),
-                        actionLabel = context.getString(R.string.action_retry),
-                        type = FeedbackType.Error,
-                        duration = FeedbackDuration.Long,
-                        onAction = ::generateLocalAdvice,
-                    ),
-                )
+                if (resetLocalAdviceAfterFailure(request)) {
+                    _feedback.tryEmit(
+                        UiFeedback(
+                            message = context.getString(R.string.feedback_advisor_failed),
+                            actionLabel = context.getString(R.string.action_retry),
+                            type = FeedbackType.Error,
+                            duration = FeedbackDuration.Long,
+                            onAction = ::generateLocalAdvice,
+                        ),
+                    )
+                }
             }
         }
     }
 
-    private fun resetLocalAdviceAfterFailure(request: AdvisorRequest) {
-        if (latestAdvisorRequest == request) {
-            _localAdvisor.update { current ->
-                current.copy(
-                    status = LocalAdvisorStatus.NOT_REQUESTED,
-                    result = null,
-                )
-            }
+    private fun isCurrentAdvisorRequest(request: AdvisorRequest): Boolean =
+        latestAdvisorRequest === request &&
+            request.period == _periodSelection.value.period &&
+            request.anchorToday == today
+
+    private fun resetLocalAdviceAfterFailure(request: AdvisorRequest): Boolean = synchronized(advisorLock) {
+        if (!isCurrentAdvisorRequest(request)) return@synchronized false
+        _localAdvisor.update { current ->
+            current.copy(
+                status = LocalAdvisorStatus.NOT_REQUESTED,
+                result = null,
+            )
         }
+        true
     }
 
     suspend fun refreshAdvisorAvailability() {
@@ -522,8 +539,11 @@ class StatsViewModel internal constructor(
         }
     }
 
-    private fun updateAdvisorRequest(request: AdvisorRequest?) {
-        if (latestAdvisorRequest == request) return
+    private fun updateAdvisorRequest(request: AdvisorRequest?) = synchronized(advisorLock) {
+        if (request != null &&
+            (request.period != _periodSelection.value.period || request.anchorToday != today)
+        ) return@synchronized
+        if (latestAdvisorRequest == request) return@synchronized
         latestAdvisorRequest = request
         // Dữ liệu đã đổi: bỏ kết quả AI cũ nhưng giữ trạng thái khả dụng của model trên máy.
         _localAdvisor.update { current -> LocalAdvisorUiState(availability = current.availability) }
@@ -533,17 +553,22 @@ class StatsViewModel internal constructor(
         _periodSelection.update { it.copy(selectedCategory = category) }
     }
 
+    private fun setPeriodSelection(period: StatsPeriod): Unit = synchronized(advisorLock) {
+        val changed = period != _periodSelection.value.period
+        _periodSelection.value = PeriodSelection(period = period, selectedCategory = null)
+        if (changed) updateAdvisorRequest(null)
+    }
+
     fun previousPeriod() {
-        _periodSelection.update { current ->
-            PeriodSelection(period = current.period.shift(-1) ?: current.period, selectedCategory = null)
-        }
+        val current = _periodSelection.value.period
+        setPeriodSelection(current.shift(-1) ?: current)
     }
 
     fun nextPeriod() {
         val current = _periodSelection.value.period
         val next = current.shift(1) ?: return
         if (next.start != null && next.start > today) return
-        _periodSelection.value = PeriodSelection(period = next, selectedCategory = null)
+        setPeriodSelection(next)
     }
 
     /** Select a historical trend bar without navigating away from the statistics screen. */
@@ -552,15 +577,12 @@ class StatsViewModel internal constructor(
         val latestYear = currentToday.year
         val latestMonth = currentToday.month.number
         if (year > latestYear || (year == latestYear && month > latestMonth)) return
-        _periodSelection.value = PeriodSelection(
-            period = periodFor(LocalDate(year, month, 1), StatsRange.MONTH),
-            selectedCategory = null,
-        )
+        setPeriodSelection(periodFor(LocalDate(year, month, 1), StatsRange.MONTH))
     }
 
     fun selectRange(range: StatsRange) {
         if (range == StatsRange.CUSTOM) return
-        _periodSelection.value = PeriodSelection(period = periodFor(today, range), selectedCategory = null)
+        setPeriodSelection(periodFor(today, range))
     }
 
     /** Đổi số tháng hiển thị trên biểu đồ xu hướng (3T / 6T / 12T). */
@@ -569,10 +591,7 @@ class StatsViewModel internal constructor(
     }
 
     fun selectCustomPeriod(start: LocalDate, endInclusive: LocalDate) {
-        _periodSelection.value = PeriodSelection(
-            period = customPeriod(start, endInclusive),
-            selectedCategory = null,
-        )
+        setPeriodSelection(customPeriod(start, endInclusive))
     }
 
     fun selectTab(index: Int) {
@@ -641,7 +660,14 @@ private data class FilterState(
     val today: LocalDate,
 )
 
+private data class StatsQuerySnapshot(
+    val range: Pair<Long, Long>?,
+    val transactions: List<Transaction>?,
+)
+
 private data class AdvisorRequest(
+    val period: StatsPeriod,
+    val anchorToday: LocalDate,
     val prediction: SpendingPrediction,
     val budgetLimitInCents: Long?,
     val incomeInCents: Long,
@@ -653,6 +679,27 @@ private data class AdvisorRequest(
         val share: Float,
     )
 }
+
+private fun loadingStatsState(
+    period: StatsPeriod,
+    trendWindow: TrendWindow,
+    availability: AdvisorAvailability,
+): StatsUiState = StatsUiState(
+    currentPeriod = period,
+    trendWindow = trendWindow,
+    localAdvisor = LocalAdvisorUiState(availability = availability),
+)
+
+private fun BudgetAdvisorResult.toUiState(availability: AdvisorAvailability): LocalAdvisorUiState =
+    LocalAdvisorUiState(
+        status = LocalAdvisorStatus.READY,
+        result = this,
+        availability = when (provider) {
+            AdvisorProvider.GEMINI_NANO -> AdvisorAvailability.GEMINI_NANO
+            AdvisorProvider.CLOUD_GEMINI -> AdvisorAvailability.CLOUD_GEMINI
+            AdvisorProvider.STATISTICAL_FALLBACK -> availability
+        },
+    )
 
 private fun AdvisorRequest.toAdvisorInput(context: Context): BudgetAdvisorInput = BudgetAdvisorInput(
     prediction = prediction,

@@ -49,6 +49,7 @@ internal fun BillSplitSummaryFooter(
     onContinue: () -> Unit,
     onSaveSplit: (parentTransactionId: Long, entries: List<Pair<String, Long>>) -> Unit,
     onHapticTap: () -> Unit,
+    isSaving: Boolean = false,
 ) {
     val parentCents = selectedTx?.amount?.amountInCents ?: 0L
     val totalCents = enteredTotalCents(debtors)
@@ -136,7 +137,9 @@ internal fun BillSplitSummaryFooter(
                 )
             } else {
                 SheetPrimaryButton(
-                    label = stringResource(R.string.billsplit_save_invoice_split),
+                    label = stringResource(
+                        if (isSaving) R.string.action_saving else R.string.billsplit_save_invoice_split,
+                    ),
                     enabled = canSave,
                     onClick = {
                         selectedTx?.let { transaction ->

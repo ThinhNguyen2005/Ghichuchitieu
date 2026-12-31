@@ -95,6 +95,7 @@ import com.notepay.core.navigation.NotePayStaggeredEntrance
 import com.notepay.domain.money.Money
 import com.notepay.feature.billsplit.main.sheet.BillSplitCreateSheet
 import com.notepay.feature.billsplit.main.sheet.VietQrConfigFullScreenDialog
+import java.util.UUID
 import kotlinx.coroutines.launch
 
 /** Clearance below list items so the extended FAB never obscures the last card. */
@@ -122,11 +123,23 @@ fun BillSplitScreen(
         }
     }
 
-    var showCreateDialog by rememberSaveable { mutableStateOf(false) }
+    var createDraftId by rememberSaveable { mutableStateOf<String?>(null) }
     var createDialogTransactionId by rememberSaveable { mutableStateOf<Long?>(null) }
     var showPaidHistory by rememberSaveable { mutableStateOf(false) }
     var qrConfigWalletId by remember { mutableStateOf<Long?>(null) }
     var pendingDeleteBill by remember { mutableStateOf<BillSplitItemState?>(null) }
+
+    fun openCreateDraft(transactionId: Long? = null) {
+        if (createDraftId == null) {
+            createDialogTransactionId = transactionId
+            createDraftId = UUID.randomUUID().toString()
+        }
+    }
+
+    fun closeCreateDraft() {
+        createDraftId = null
+        createDialogTransactionId = null
+    }
 
     BackHandler(enabled = showPaidHistory) {
         showPaidHistory = false
@@ -134,8 +147,7 @@ fun BillSplitScreen(
 
     LaunchedEffect(initialShowCreate, initialTransactionId) {
         if (initialShowCreate) {
-            createDialogTransactionId = initialTransactionId
-            showCreateDialog = true
+            openCreateDraft(initialTransactionId)
             onClearShowCreate()
         }
     }
@@ -247,10 +259,7 @@ fun BillSplitScreen(
                                         title = emptyTitle,
                                         icon = Icons.AutoMirrored.Outlined.ReceiptLong,
                                         actionLabel = createCta,
-                                        onClick = {
-                                            createDialogTransactionId = null
-                                            showCreateDialog = true
-                                        },
+                                        onClick = { openCreateDraft() },
                                         modifier = Modifier.fillMaxWidth(),
                                     )
                                 }
@@ -325,10 +334,7 @@ fun BillSplitScreen(
 
         if (!showPaidHistory && unpaidGroups.isNotEmpty()) {
             ExtendedFloatingActionButton(
-                onClick = {
-                    createDialogTransactionId = null
-                    showCreateDialog = true
-                },
+                onClick = { openCreateDraft() },
                 icon = { Icon(Icons.Rounded.Add, contentDescription = null) },
                 text = {
                     Text(
@@ -362,7 +368,16 @@ fun BillSplitScreen(
         )
     }
 
-    if (showCreateDialog) {
+    createDraftId?.let { draftId ->
+        val submission by viewModel.createSubmission.collectAsStateWithLifecycle()
+        val status = submission?.takeIf { it.requestId == draftId }?.status
+        val createdFeedback = stringResource(R.string.feedback_bill_split_created)
+        LaunchedEffect(draftId, status) {
+            if (status == BillSplitCreateStatus.Saved) {
+                closeCreateDraft()
+                coroutineScope.launch { onFeedback(UiFeedback(createdFeedback, type = FeedbackType.Success)) }
+            }
+        }
         val allDebtorNames = remember(state.unpaidSplits, state.paidSplits) {
             (state.unpaidSplits.map { it.split.debtorName } +
                 state.paidSplits.map { it.split.debtorName })
@@ -374,20 +389,20 @@ fun BillSplitScreen(
             recentTransactions = state.recentTransactions,
             allDebtorNames = allDebtorNames,
             initialTransactionId = createDialogTransactionId,
+            isSaving = status == BillSplitCreateStatus.Saving || status == BillSplitCreateStatus.Saved,
+            saveError = when (status) {
+                BillSplitCreateStatus.Failed -> R.string.feedback_bill_split_create_failed
+                BillSplitCreateStatus.ChangedAfterSave -> R.string.feedback_bill_split_create_conflict
+                else -> null
+            },
             onAddExpense = {
-                showCreateDialog = false
-                createDialogTransactionId = null
+                closeCreateDraft()
                 onAddExpense()
             },
             onConfirm = { parentTransactionId, entries ->
-                viewModel.createBillSplits(parentTransactionId, entries)
-                showCreateDialog = false
-                createDialogTransactionId = null
+                viewModel.createBillSplits(draftId, parentTransactionId, entries)
             },
-            onDismiss = {
-                showCreateDialog = false
-                createDialogTransactionId = null
-            },
+            onDismiss = ::closeCreateDraft,
         )
     }
 

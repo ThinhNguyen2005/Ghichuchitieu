@@ -93,6 +93,23 @@ class SyncOutboxDaoTest {
     }
 
     @Test
+    fun backlogIncludesBlockedAndExhaustedButDoesNotRetryThem() = runTest {
+        val pending = sampleOutbox(operationId = "pending", status = SyncOutboxEntity.STATUS_PENDING)
+        val transient = sampleOutbox(operationId = "transient", status = SyncOutboxEntity.STATUS_FAILED, retryCount = 1)
+        val exhausted = transient.copy(operationId = "exhausted", retryCount = 3)
+        val denied = transient.copy(operationId = "denied", lastError = SyncOutboxEntity.ERROR_PERMISSION_DENIED)
+        val unknown = pending.copy(operationId = "unknown", entityType = "UNSUPPORTED")
+        val synced = pending.copy(operationId = "synced", status = SyncOutboxEntity.STATUS_SYNCED)
+        listOf(pending, transient, exhausted, denied, unknown, synced).forEach { outboxDao.upsert(it) }
+
+        assertThat(outboxDao.getBacklog(maxRetries = 3).pendingCount).isEqualTo(5)
+        assertThat(outboxDao.getBacklog(maxRetries = 3).retryableCount).isEqualTo(2)
+        assertThat(outboxDao.getRetryable(maxRetries = 3).map { it.operationId })
+            .containsExactly("pending", "transient", "unknown")
+        assertThat(outboxDao.observePendingCount().first()).isEqualTo(5)
+    }
+
+    @Test
     fun updateStatus_enforcesOptimisticGuardsOnUpdatedAtPayloadAndStatus() = runTest {
         val payload = """{"amount":50000}"""
         outboxDao.upsert(
