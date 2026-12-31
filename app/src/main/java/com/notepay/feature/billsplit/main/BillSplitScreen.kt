@@ -4,15 +4,19 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
@@ -37,6 +41,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -44,6 +49,7 @@ import com.notepay.R
 import com.notepay.core.designsystem.component.dialog.ConfirmDeleteDialog
 import com.notepay.core.designsystem.component.effect.AppAtmosphericBackground
 import com.notepay.core.designsystem.component.feedback.EmptyStateWithAction
+import com.notepay.core.designsystem.component.surface.AppSurfaceCard
 import com.notepay.core.designsystem.feedback.FeedbackType
 import com.notepay.core.designsystem.feedback.UiFeedback
 import com.notepay.core.designsystem.formatter.MoneyFormatter
@@ -59,8 +65,103 @@ import com.notepay.feature.billsplit.main.sheet.VietQrConfigFullScreenDialog
 import java.util.UUID
 import kotlinx.coroutines.launch
 
-/** Clearance below list items so the extended FAB never obscures the last card. */
+/** Clearance below list items for the regular-width floating action. */
 private val FabClearance = 104.dp
+
+/**
+ * The actual bill-list frame owns the create action's placement. At compact
+ * widths or larger system fonts it reserves a footer instead of overlaying
+ * the list's actionable debtor cards. Regular widths keep the floating CTA.
+ */
+@Composable
+internal fun BillSplitActionFrame(
+    showCreate: Boolean,
+    createLabel: String,
+    onCreate: () -> Unit,
+    header: @Composable () -> Unit,
+    content: @Composable ColumnScope.(Dp) -> Unit,
+) {
+    val stacked = useAdaptiveBillSplitActions()
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val bottomPadding = if (showCreate && stacked) 16.dp else navBottom + FabClearance
+    Box(modifier = Modifier.fillMaxSize()) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            header()
+            content(bottomPadding)
+            if (showCreate && stacked) {
+                BillSplitCreateAction(
+                    label = createLabel,
+                    onClick = onCreate,
+                    stacked = true,
+                    modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(16.dp),
+                )
+            }
+        }
+        if (showCreate && !stacked) {
+            BillSplitCreateAction(
+                label = createLabel,
+                onClick = onCreate,
+                stacked = false,
+                modifier = Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(16.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun BillSplitCreateAction(
+    label: String,
+    onClick: () -> Unit,
+    stacked: Boolean,
+    modifier: Modifier,
+) {
+    if (stacked) {
+        AppSurfaceCard(
+            modifier = modifier,
+            onClick = onClick,
+            shape = AppTheme.shapes.capsule,
+            containerColor = AppTheme.colors.ink,
+            contentColor = AppTheme.colors.onInk,
+            border = null,
+            elevated = true,
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 56.dp)
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+            ) {
+                Icon(Icons.Rounded.Add, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = label,
+                    modifier = Modifier.weight(1f, fill = false),
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+        }
+    } else {
+        ExtendedFloatingActionButton(
+            onClick = onClick,
+            icon = { Icon(Icons.Rounded.Add, contentDescription = null) },
+            text = {
+                Text(
+                    text = label,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            },
+            shape = AppTheme.shapes.capsule,
+            containerColor = AppTheme.colors.ink,
+            contentColor = AppTheme.colors.onInk,
+            elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 4.dp),
+            modifier = modifier,
+        )
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -144,8 +245,6 @@ fun BillSplitScreen(
         }
     }
 
-    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val bottomPadding = navBottom + FabClearance
     val unpaidGroups = remember(state.unpaidSplits) {
         state.unpaidSplits.groupBy { it.split.debtorName }.entries.toList()
     }
@@ -156,16 +255,21 @@ fun BillSplitScreen(
             forceSoftBlurOnPhoto = true,
         )
 
-        Column(modifier = Modifier.fillMaxSize()) {
-            BillSplitHeader(
-                title = if (showPaidHistory) historyTitle else title,
-                showPaidHistory = showPaidHistory,
-                onBackClick = {
-                    if (showPaidHistory) showPaidHistory = false else onBack()
-                },
-                onToggleHistory = { showPaidHistory = !showPaidHistory },
-            )
-
+        BillSplitActionFrame(
+            showCreate = !showPaidHistory && unpaidGroups.isNotEmpty(),
+            createLabel = createCta,
+            onCreate = { openCreateDraft() },
+            header = {
+                BillSplitHeader(
+                    title = if (showPaidHistory) historyTitle else title,
+                    showPaidHistory = showPaidHistory,
+                    onBackClick = {
+                        if (showPaidHistory) showPaidHistory = false else onBack()
+                    },
+                    onToggleHistory = { showPaidHistory = !showPaidHistory },
+                )
+            },
+        ) { bottomPadding ->
             NotePayAnimatedContent(
                 targetState = showPaidHistory,
                 modifier = Modifier
@@ -291,29 +395,6 @@ fun BillSplitScreen(
                     }
                 }
             }
-        }
-
-        if (!showPaidHistory && unpaidGroups.isNotEmpty()) {
-            ExtendedFloatingActionButton(
-                onClick = { openCreateDraft() },
-                icon = { Icon(Icons.Rounded.Add, contentDescription = null) },
-                text = {
-                    Text(
-                        text = createCta,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                },
-                shape = AppTheme.shapes.capsule,
-                containerColor = AppTheme.colors.ink,
-                contentColor = AppTheme.colors.onInk,
-                elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 4.dp),
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .navigationBarsPadding()
-                    .padding(16.dp),
-            )
         }
     }
 

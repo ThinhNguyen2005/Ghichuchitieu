@@ -162,19 +162,23 @@ cases = [
     case for path in pathlib.Path(sys.argv[1]).rglob("*.xml")
     for case in ET.parse(path).getroot().iter("testcase")
 ]
-expected = "productionDialog_keepsMoneyStatusAndSaveReachableAtActualViewport"
+expected = {
+    "productionDialog_keepsMoneyStatusAndSaveReachableAtActualViewport",
+    "productionDebtorActions_keepCardQrAndCreateDistinctAtActualViewport",
+}
 names = [(case.get("classname", ""), case.get("name", "")) for case in cases]
 assert cases, "No executed tests"
 assert not any(case.find(tag) is not None for case in cases for tag in ("failure", "error", "skipped")), names
 if sys.argv[2] == "standard":
-    assert len(cases) >= 51, f"Expected prior 50 baseline tests plus #139 save/retry regression, got {len(cases)}"
+    assert len(cases) >= 52, f"Expected prior 51 baseline tests plus adaptive debtor actions, got {len(cases)}"
     matrix = {name for cls, name in names if cls.endswith(".AdaptiveLargeFontMatrixTest")}
     assert len(matrix) == 7, f"Missing adaptive matrix methods: {matrix}"
-    assert any(cls.endswith(".BillSplitFlowUiTest") and name == expected for cls, name in names), names
+    assert expected <= {name for cls, name in names if cls.endswith(".BillSplitFlowUiTest")}, names
     assert any(cls.endswith(".BillSplitFlowUiTest") and name == "intentionallyEllipsizedText_isRejectedByLayoutAssertion" for cls, name in names), names
     assert any(cls.endswith(".BillSplitFlowUiTest") and name == "saveFailureKeepsEnteredAmountsAndAllowsRetry" for cls, name in names), names
 else:
-    assert len(cases) == 1 and names[0][1] == expected and names[0][0].endswith(".BillSplitFlowUiTest"), names
+    assert len(cases) == len(expected), names
+    assert {name for cls, name in names if cls.endswith(".BillSplitFlowUiTest")} == expected, names
 print("Executed and passed:", len(cases), sys.argv[2])
 PYTHON
 }
@@ -204,7 +208,7 @@ PYTHON
 verify_reducer_control
 configure 864x1728 1.0
 execute_suite standard
-target='com.notepay.feature.billsplit.BillSplitFlowUiTest#productionDialog_keepsMoneyStatusAndSaveReachableAtActualViewport'
+target='com.notepay.feature.billsplit.BillSplitFlowUiTest#productionDialog_keepsMoneyStatusAndSaveReachableAtActualViewport,com.notepay.feature.billsplit.BillSplitFlowUiTest#productionDebtorActions_keepCardQrAndCreateDistinctAtActualViewport'
 for width in 320 840; do
     height=640
     if [[ "$width" == "840" ]]; then height=1180; fi

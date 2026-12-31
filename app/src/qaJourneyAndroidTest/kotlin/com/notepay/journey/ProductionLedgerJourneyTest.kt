@@ -1148,6 +1148,33 @@ class ProductionLedgerJourneyTest {
         }
     }
 
+    private fun verifyActualDebtorQrControl() {
+        val beforeWallets = readTable("wallets")
+        val qr = scrollTo(clickDescription(R.string.billsplit_setup_vietqr_short)).assertIsEnabled()
+        val qrNode = qr.fetchSemanticsNode()
+        val qrBounds = qrNode.boundsInRoot
+        val minPx = with(compose.density) { 48.dp.toPx() }
+        assertTrue("QR target must be a real fully visible 48dp action",
+            qrBounds.width >= minPx && qrBounds.height >= minPx &&
+                qrBounds.width >= qrNode.size.width - 2f && qrBounds.height >= qrNode.size.height - 2f)
+        val create = compose.onAllNodes(historyCreateAction(), useUnmergedTree = true)
+        val createBounds = create.fetchSemanticsNodes().mapIndexedNotNull { index, node ->
+            node.boundsInRoot.takeIf { create[index].isDisplayed() }
+        }
+        assertEquals("One independent visible create action while inspecting QR", 1, createBounds.size)
+        assertTrue("QR must not overlap the create action", createBounds.none { it.overlaps(qrBounds) })
+        qr.performTouchInput { click() }
+        val close = awaitDisplayed(clickDescription(R.string.billsplit_close_config) and hasAnyAncestor(isDialog()))
+            .assertIsEnabled()
+        val closeNode = close.fetchSemanticsNode()
+        assertTrue("QR close must retain its visible 48dp target",
+            closeNode.boundsInRoot.width >= minPx - 2f && closeNode.boundsInRoot.height >= minPx - 2f)
+        close.performTouchInput { click() }
+        compose.waitUntil(TIMEOUT) { displayedIndices(isDialog()).isEmpty() }
+        awaitDisplayed(hasText(label(R.string.bill_split_title)))
+        assertEquals("Opening and closing QR configuration must not change wallets", beforeWallets, readTable("wallets"))
+    }
+
     private fun dialogAction(@StringRes id: Int): SemanticsMatcher =
         SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button) and clickText(id)
 
@@ -1233,6 +1260,10 @@ class ProductionLedgerJourneyTest {
             scrollTo(hasText(label(R.string.feedback_reconciliation_locked))).assertIsDisplayed()
             assertEquals("Linked row must not offer Delete", 0, count(locked))
             tapRouteBack(R.string.action_back, hasText(label(R.string.bill_split_title)))
+            verifyActualDebtorQrControl()
+            assertEquals("QR configuration changed a split", before, historyRows())
+            assertEquals(transactionsBefore, readTable("transactions"))
+            assertEquals(receiptsBefore, readTable("bill_split_create_receipts"))
             openHistoryRoute()
 
             // After route entry no touch or SemanticsAction used at all.
