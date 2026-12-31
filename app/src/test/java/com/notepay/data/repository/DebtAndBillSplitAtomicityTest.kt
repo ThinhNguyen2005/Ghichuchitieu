@@ -31,6 +31,7 @@ import com.notepay.domain.usecase.billsplit.SettleBillSplitsUseCase
 import com.notepay.domain.usecase.debt.CreateDebtUseCase
 import com.notepay.domain.usecase.debt.RecordDebtPaymentUseCase
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Before
@@ -615,6 +616,57 @@ class DebtAndBillSplitAtomicityTest {
         )
         assertThat(database.billSplitDao().getById(202L)?.isPaid).isTrue()
         assertThat(database.billSplitDao().getById(202L)?.reconciliationTxId).isNull()
+    }
+
+    @Test
+    fun concurrentPaymentsRespectRemainingPrincipalAndRollbackWallet() = runTest {
+        seedWallet(1L, false)
+        val id = debtRepository.upsertDebt(sampleDebt(walletId = 1L, amountCents = 100L))
+        val debt = sampleDebt(id, 1L, 100L)
+        val attempts = List(2) {
+            async(Dispatchers.IO) { recordDebtPaymentUseCase(debt, samplePayment(id, 1L, 60L), true) }
+        }
+        assertThat(attempts.map { it.await() }.count { it.isSuccess }).isEqualTo(1)
+        for (amount in listOf(0L, -1L, 41L)) {
+            assertThat(recordDebtPaymentUseCase(debt, samplePayment(id, 1L, amount), true).isFailure).isTrue()
+        }
+        assertThat(database.transactionDao().getAll()).hasSize(1)
+        assertThat(database.debtDao().getAllPayments().single().amountCents).isEqualTo(60L)
+        recordDebtPaymentUseCase(debt, samplePayment(id, 1L, 40L), true).getOrThrow()
+        assertThat(recordDebtPaymentUseCase(debt, samplePayment(id, 1L, 1L), true).isFailure).isTrue()
+        assertThat(database.transactionDao().getAll()).hasSize(2)
+        assertThat(requireNotNull(database.debtDao().getById(id)).isSettled).isTrue()
+    }
+
+    @Test
+    fun requestedSyncNeverSilentlyFallsBackToUnlinkedWrite() = runTest {
+        val id = createDebtUseCase(sampleDebt(walletId = null), false).getOrThrow()
+        val debt = sampleDebt(id, null)
+        for (invalid in listOf(null, 0L, -1L, 999L)) {
+            assertThat(createDebtUseCase(sampleDebt(walletId = invalid), true).isFailure).isTrue()
+            assertThat(recordDebtPaymentUseCase(debt, samplePayment(id, invalid, 10L), true).isFailure).isTrue()
+        }
+        assertThat(database.debtDao().getAllDebts()).hasSize(1)
+        assertThat(database.debtDao().getAllPayments()).isEmpty()
+        assertThat(database.transactionDao().getAll()).isEmpty()
+        recordDebtPaymentUseCase(debt, samplePayment(id, null, 10L), false).getOrThrow()
+        assertThat(database.debtDao().getAllPayments()).hasSize(1)
+    }
+
+    @Test
+    fun incompatiblePaymentCurrencyFailsBeforeWalletWrite() = runTest {
+        seedWallet(1L, false)
+        seedWallet(2L, false)
+        val wallet = requireNotNull(database.walletDao().getById(2L))
+        database.walletDao().upsert(wallet.copy(currencyCode = "USD"))
+        val id = debtRepository.upsertDebt(sampleDebt(walletId = 1L))
+        val debt = sampleDebt(id, 1L)
+        assertThat(recordDebtPaymentUseCase(debt, samplePayment(id, 2L, 10L), true).isFailure).isTrue()
+        assertThat(database.debtDao().getAllPayments()).isEmpty()
+        assertThat(database.transactionDao().getAll()).isEmpty()
+        database.walletDao().upsert(wallet)
+        recordDebtPaymentUseCase(debt, samplePayment(id, 2L, 10L), true).getOrThrow()
+        assertThat(database.transactionDao().getAll()).hasSize(1)
     }
 
     private suspend fun seedWallet(

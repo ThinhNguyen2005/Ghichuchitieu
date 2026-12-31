@@ -29,7 +29,7 @@ class CreateDebtUseCase @Inject constructor(
         transactionNote: String = "",
     ): Result<Long> = try {
         withContext(ioDispatcher) {
-            val walletId = debt.walletId?.takeIf { syncWithWallet && it > 0L }
+            val walletId = if (syncWithWallet) requireNotNull(debt.walletId).also { require(it > 0L) } else null
             if (walletId != null) {
                 val isLend = debt.type == DebtType.LEND
                 val txType = if (isLend) TransactionType.EXPENSE else TransactionType.INCOME

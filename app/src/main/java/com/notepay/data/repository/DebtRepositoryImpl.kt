@@ -88,6 +88,7 @@ class DebtRepositoryImpl @Inject constructor(
 
     override suspend fun recordPayment(payment: DebtPayment): Long = withContext(ioDispatcher) {
         database.withTransaction {
+            validatePayment(payment)
             recordPaymentInTx(payment)
         }
     }
@@ -97,6 +98,8 @@ class DebtRepositoryImpl @Inject constructor(
         createLinkedTransaction: suspend () -> Long,
     ): Long = withContext(ioDispatcher) {
         database.withTransaction {
+            requireNotNull(payment.walletId)
+            validatePayment(payment)
             val txId = createLinkedTransaction()
             recordPaymentInTx(payment.copy(transactionId = txId))
         }
@@ -142,6 +145,23 @@ class DebtRepositoryImpl @Inject constructor(
         } else {
             dao.updateDebt(entity)
             entity.id
+        }
+    }
+
+    // Called inside the same Room transaction as the wallet write and payment insert.
+    private suspend fun validatePayment(payment: DebtPayment) {
+        val debt = requireNotNull(dao.getById(payment.debtId))
+        require(!debt.isSettled && payment.id == 0L)
+        var remaining = debt.originalAmountCents
+        for (row in dao.getPaymentsByDebtId(debt.id)) {
+            require(row.amountCents in 1L..remaining)
+            remaining -= row.amountCents
+        }
+        require(payment.amount.amountInCents in 1L..remaining)
+        payment.walletId?.let { id ->
+            val currency = debt.walletId?.let { requireNotNull(walletDao.getById(it)).currencyCode } ?: "VND"
+            val target = requireNotNull(walletDao.getById(id))
+            require(!target.isArchived && target.currencyCode.equals(currency, ignoreCase = true))
         }
     }
 

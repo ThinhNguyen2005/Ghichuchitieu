@@ -358,8 +358,8 @@ class BackupExportImportTest {
             remoteId = "w-remote-1", isShared = true, syncStatus = "SYNCED", sharedRole = "OWNER",
         )
         val tx = TransactionEntity(
-            id = 10L, amountCents = 200_000_00L, type = "EXPENSE", category = "OTHER",
-            note = "Cho Minh vay", occurredAt = 2_000L, walletId = 1L, createdAt = 2_000L,
+            id = 10L, amountCents = 50_000_00L, type = "INCOME", category = "INCOME_OTHER",
+            note = "Minh trả nợ", occurredAt = 2_000L, walletId = 1L, createdAt = 2_000L,
             remoteId = "tx-remote-10", operationId = "op-10", syncStatus = "SYNCED",
         )
         val debt = DebtEntity(

@@ -59,6 +59,7 @@ class DataImporter @Inject constructor(
         require(version in 1..BACKUP_VERSION) { context.getString(R.string.backup_version_incompatible, version) }
 
         val data = root.getJSONObject("data")
+        requireUniquePositiveIds(data)
         validateBackupData(data)
         val customCategories = parseCustomCategories(data)
 
@@ -245,6 +246,67 @@ class DataImporter @Inject constructor(
         }
     }
 
+    private fun JSONObject.strictLong(key: String): Long = when (val value = get(key)) {
+        is Int -> value.toLong()
+        is Long -> value
+        else -> throw IllegalArgumentException("Invalid integer in backup")
+    }
+
+    private fun requireUniquePositiveIds(data: JSONObject) {
+        for (name in listOf("wallets", "transactions", "billSplits", "debts", "debtPayments", "subscriptions")) {
+            if (!data.has(name)) continue
+            val rows = data.getJSONArray(name)
+            val ids = hashSetOf<Long>()
+            for (index in 0 until rows.length()) {
+                val id = rows.getJSONObject(index).strictLong("id")
+                require(id > 0 && ids.add(id))
+            }
+        }
+    }
+
+    private fun validateDebtPaymentLinks(data: JSONObject) {
+        val payments = data.getJSONArray("debtPayments")
+        if (payments.length() == 0) return
+        val debts = data.getJSONArray("debts")
+        val transactions = data.getJSONArray("transactions")
+        val wallets = data.getJSONArray("wallets")
+        val debtById = (0 until debts.length()).map(debts::getJSONObject).associateBy { it.strictLong("id") }
+        val txById = (0 until transactions.length()).map(transactions::getJSONObject).associateBy { it.strictLong("id") }
+        val currencies = (0 until wallets.length()).map(wallets::getJSONObject)
+            .associate { it.strictLong("id") to it.optString("currencyCode", "VND") }
+        val splits = data.optJSONArray("billSplits") ?: JSONArray()
+        val reserved = buildSet {
+            for (index in 0 until splits.length()) {
+                val split = splits.getJSONObject(index)
+                add(split.strictLong("transactionId"))
+                if (!split.isNull("reconciliationTxId")) add(split.strictLong("reconciliationTxId"))
+            }
+        }.toMutableSet()
+        for (index in 0 until payments.length()) {
+            val payment = payments.getJSONObject(index)
+            val debt = requireNotNull(debtById[payment.strictLong("debtId")])
+            val debtCurrency = if (debt.isNull("walletId")) "VND" else currencies[debt.strictLong("walletId")]
+            if (!payment.isNull("walletId")) require(currencies[payment.strictLong("walletId")] == debtCurrency)
+            if (!payment.isNull("transactionId")) {
+                val txId = payment.strictLong("transactionId")
+                require(reserved.add(txId)) { context.getString(R.string.backup_invalid_transaction) }
+                validateDebtPaymentTransaction(payment, debt, requireNotNull(txById[txId]))
+            }
+        }
+    }
+
+    private fun validateDebtPaymentTransaction(payment: JSONObject, debt: JSONObject, tx: JSONObject) {
+        val type = when (DebtType.valueOf(debt.getString("type"))) {
+            DebtType.LEND -> TransactionType.INCOME
+            DebtType.BORROW -> TransactionType.EXPENSE
+        }
+        require(!payment.isNull("walletId") && payment.strictLong("walletId") == tx.strictLong("walletId"))
+        require(isNonTransferType(tx, type) && tx.isNull("transferGroupId"))
+        require(tx.strictLong("amountCents") == payment.strictLong("amountCents")) {
+            context.getString(R.string.backup_invalid_amount)
+        }
+    }
+
     private fun validateBackupData(data: JSONObject) {
         val walletIds = validateWallets(data.getJSONArray("wallets"))
         val transactionIds = validateTransactions(data.getJSONArray("transactions"), walletIds)
@@ -256,6 +318,7 @@ class DataImporter @Inject constructor(
         val debtIds = if (data.has("debts")) validateDebts(data.getJSONArray("debts"), walletIds) else emptySet()
         if (data.has("debtPayments")) {
             validateDebtPayments(data.getJSONArray("debtPayments"), debtIds, transactionIds, walletIds)
+            validateDebtPaymentLinks(data)
         }
         if (data.has("customCategories")) data.getJSONArray("customCategories")
         if (data.has("preferences")) data.getJSONObject("preferences")

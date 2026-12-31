@@ -292,6 +292,49 @@ class BackupResilienceTest {
         assertRoundTripState(seeded, preExportStats)
     }
 
+    @Test
+    fun repeatedIdentityInAnyFinancialTablePreservesLiveState() = runTest {
+        val before = seedLiveSnapshot()
+        for (table in listOf("wallets", "transactions", "billSplits", "subscriptions", "debts", "debtPayments")) {
+            val payload = mutateValidPayload { data ->
+                val rows = data.getJSONArray(table)
+                rows.put(JSONObject(rows.getJSONObject(0).toString()))
+            }
+            assertFailsWith<IllegalArgumentException> { importer.importFromJson(payload) }
+            assertSnapshotMatches(before, expectOutboxPresent = true)
+        }
+    }
+
+    @Test
+    fun invalidPaymentEconomicsCannotReplaceLiveLedger() = runTest {
+        val before = seedLiveSnapshot()
+        val original = exporter.exportToJson()
+        fun linked(data: JSONObject): JSONObject {
+            val rows = data.getJSONArray("transactions")
+            return (0 until rows.length()).map(rows::getJSONObject).single { it.getLong("id") == 10L }
+        }
+        val changes = listOf<(JSONObject) -> Unit>(
+            { linked(it).put("type", "EXPENSE") },
+            { linked(it).put("amountCents", 200_000_00L) },
+            { it.getJSONArray("debtPayments").getJSONObject(0).put("walletId", 2L) },
+            { it.getJSONArray("billSplits").getJSONObject(0).put("transactionId", 10L) },
+            { data ->
+                val rows = data.getJSONArray("debtPayments")
+                rows.put(JSONObject(rows.getJSONObject(0).toString()).put("id", 51L))
+            },
+            { data ->
+                linked(data).put("type", "EXPENSE").put("amountCents", 200_000_00L)
+                data.getJSONArray("debtPayments").getJSONObject(0).put("amountCents", 50_000_00L)
+            },
+        )
+        for (change in changes) {
+            val root = JSONObject(original)
+            change(root.getJSONObject("data"))
+            assertFailsWith<IllegalArgumentException> { importer.importFromJson(root.toString()) }
+            assertSnapshotMatches(before, expectOutboxPresent = true)
+        }
+    }
+
     private fun openDatabaseAndBindHandlers() {
         database = Room.databaseBuilder(context, NotePayDatabase::class.java, dbName)
             .allowMainThreadQueries()
@@ -346,7 +389,7 @@ class BackupResilienceTest {
                 personName = "Synthetic User B",
                 phoneNumber = "0900000001",
                 type = "LEND",
-                originalAmountCents = 250_000L,
+                originalAmountCents = 750_000L,
                 walletId = 1L,
                 createdAt = 2_400L,
             ),
@@ -355,7 +398,7 @@ class BackupResilienceTest {
             DebtPaymentEntity(
                 id = 50L,
                 debtId = 40L,
-                amountCents = 50_000L,
+                amountCents = 500_000L,
                 walletId = 1L,
                 paidAt = 2_500L,
                 transactionId = 10L,
@@ -638,7 +681,7 @@ class BackupResilienceTest {
         .put("walletId", 101L)
         .put("paidAt", 5_500L)
         .put("note", "partial")
-        .put("transactionId", 201L)
+        .put("transactionId", JSONObject.NULL)
 
     private fun targetCategoryJson(): JSONObject = JSONObject()
         .put("id", TARGET_CATEGORY.id)
