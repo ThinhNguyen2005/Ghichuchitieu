@@ -1,0 +1,136 @@
+name: Macrobenchmark lab pilot
+
+on:
+  pull_request:
+    branches: [main, master, dev]
+    types: [opened, synchronize, reopened, labeled]
+    paths:
+      - 'macrobenchmark/**'
+      - 'app/src/benchmark/**'
+      - '.github/qa/check_benchmark_manifest.py'
+      - '.github/workflows/macrobenchmark.yml'
+  workflow_dispatch:
+    inputs:
+      flavor:
+        description: Lab flavor
+        type: choice
+        options: [Full, Play]
+        default: Full
+      smoke:
+        description: Run synthetic API 34 emulator smoke (not performance evidence)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macrobenchmark-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compile:
+    # Other label events do not allocate a runner.
+    if: ${{ github.event.action != 'labeled' || (github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name == 'benchmark-smoke' && github.repository == 'ThinhNguyen2005/Ghichuchitieu' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'test/91-macrobenchmark-lab' && github.event.pull_request.base.ref == 'main') }}
+    name: Compile lab target, test APK & manifest gates
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      FLAVOR: ${{ inputs.flavor || 'Full' }}
+      RUN_SMOKE: ${{ (github.event_name == 'workflow_dispatch' && inputs.smoke) || (github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name == 'benchmark-smoke' && github.repository == 'ThinhNguyen2005/Ghichuchitieu' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'test/91-macrobenchmark-lab' && github.event.pull_request.base.ref == 'main') }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-read-only: true
+      - name: Compile isolated lab target and test module
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$FLAVOR" in Full|Play) ;; *) exit 2 ;; esac
+          chmod +x gradlew
+          ./gradlew -Pnotepay.benchmark=true ":app:assemble${FLAVOR}Benchmark" \
+            ":macrobenchmark:assemble${FLAVOR}Benchmark" \
+            :app:processFullDebugMainManifest :app:processPlayDebugMainManifest \
+            :app:processFullReleaseMainManifest :app:processPlayReleaseMainManifest \
+            --max-workers=1 --stacktrace
+      - name: Verify real APK manifest, signature and ordinary target exclusion
+        shell: bash
+        run: |
+          set -euo pipefail
+          lower="${FLAVOR,,}"
+          apk="app/build/outputs/apk/$lower/benchmark/app-$lower-benchmark.apk"
+          test -s "$apk"
+          analyzer="$(find "$ANDROID_HOME/cmdline-tools" -type f -name apkanalyzer | sort -V | tail -1)"
+          signer="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -1)"
+          test -n "$analyzer" && test -n "$signer"
+          "$analyzer" manifest print "$apk" > "$RUNNER_TEMP/benchmark-manifest.xml"
+          regular=()
+          for variant in fullDebug playDebug fullRelease playRelease; do
+            mapfile -t found < <(find app/build/intermediates/merged_manifest* -name AndroidManifest.xml -path "*/$variant/*")
+            test "${#found[@]}" -gt 0
+            regular+=("${found[@]}")
+          done
+          package=com.notepay.benchmark
+          if [[ "$FLAVOR" == "Full" ]]; then package=com.notepay.full.benchmark; fi
+          python3 .github/qa/check_benchmark_manifest.py --lab "$RUNNER_TEMP/benchmark-manifest.xml" --package "$package" --regular "${regular[@]}"
+          "$signer" verify "$apk"
+          actual="$("$signer" verify --print-certs "$apk" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')"
+          expected="$(keytool -list -v -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey | sed -n 's/.*SHA256: //p' | tr -d ':' | tr '[:upper:]' '[:lower:]')"
+          test -n "$actual" && test "$actual" = "$expected"
+          echo "PASS APK signed only with the generated lab debug key"
+      - name: Enable emulator acceleration (manual smoke only)
+        if: env.RUN_SMOKE == 'true'
+        run: |
+          test -e /dev/kvm
+          sudo chmod 666 /dev/kvm
+      - name: "Emulator smoke: fixture gate and one cold start"
+        if: env.RUN_SMOKE == 'true'
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: false
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          script: |
+            ./gradlew -Pnotepay.benchmark=true ":macrobenchmark:connected${FLAVOR}BenchmarkAndroidTest" -Pandroid.testInstrumentationRunnerArguments.class=com.notepay.macrobenchmark.NotePayMacrobenchmark#fixtureEntryRejectsOrdinaryCaller,com.notepay.macrobenchmark.NotePayMacrobenchmark#coldStartup -Pandroid.testInstrumentationRunnerArguments.notepay.iterations=1 -Pandroid.testInstrumentationRunnerArguments.androidx.benchmark.suppressErrors=EMULATOR --stacktrace
+      - name: Check smoke test execution (not a latency baseline)
+        if: env.RUN_SMOKE == 'true'
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import pathlib, xml.etree.ElementTree as ET
+          cases = []
+          for xml in pathlib.Path("macrobenchmark/build/outputs/androidTest-results/connected").rglob("*.xml"):
+              cases.extend(ET.parse(xml).getroot().iter("testcase"))
+          expected = {"fixtureEntryRejectsOrdinaryCaller", "coldStartup"}
+          assert {c.get("name") for c in cases} == expected, [c.get("name") for c in cases]
+          assert len(cases) == 2 and all(c.find("skipped") is None and c.find("failure") is None and c.find("error") is None for c in cases)
+          print("PASS 2/2 actual emulator smoke tests; do not use this timing as a baseline")
+          # Check evidence exists, but do not publish raw trace data or benchmark values from an emulator.
+          import hashlib, json
+          output = pathlib.Path("macrobenchmark/build/outputs")
+          runs = []
+          for report in output.rglob("*benchmarkData.json"):
+              runs.extend(
+                  entry for entry in json.loads(report.read_text()).get("benchmarks", [])
+                  if entry.get("name") == "coldStartup"
+              )
+          assert len(runs) == 1, "Missing/duplicate measured cold startup"
+          metrics = runs[0]["metrics"]
+          for name in ("timeToInitialDisplayMs", "timeToFullDisplayMs"):
+              assert len(metrics[name]["runs"]) == 1, "Missing or extra measured sample: " + name
+              print(name + " sample present (emulator smoke only)")
+          traces = list(output.rglob("*.perfetto-trace"))
+          assert traces and all(trace.stat().st_size > 0 for trace in traces), "Missing Perfetto trace"
+          for trace in traces:
+              print("Nonempty smoke trace SHA256: " + hashlib.sha256(trace.read_bytes()).hexdigest())
+          PY

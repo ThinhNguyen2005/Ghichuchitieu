@@ -12,6 +12,11 @@ plugins {
     alias(libs.plugins.detekt)
 }
 
+val benchmarkEnabled = providers.gradleProperty("notepay.benchmark").orNull == "true"
+if (benchmarkEnabled && (file("google-services.json").exists() || file("signing.properties").exists())) {
+    throw GradleException("Use an isolated checkout without Firebase or release signing configuration for benchmarks.")
+}
+
 // Áp dụng google-services plugin có điều kiện: chỉ kích hoạt khi có file google-services.json
 // để đảm bảo project luôn build thành công trên máy chưa cấu hình Firebase.
 if (file("google-services.json").exists()) {
@@ -147,6 +152,21 @@ android {
             // CI / release mode fails fast if the release keystore is missing.
             if (signingConfigs.findByName("release")?.storeFile?.exists() == true) {
                 signingConfig = signingConfigs.getByName("release")
+            }
+        }
+        if (benchmarkEnabled) {
+            create("benchmark") {
+                initWith(getByName("release"))
+                // Only an isolated, non-debuggable, signed lab target; not the production package.
+                applicationIdSuffix = ".benchmark"
+                versionNameSuffix = "-benchmark"
+                signingConfig = signingConfigs.getByName("debug")
+                isDebuggable = false
+                matchingFallbacks += listOf("release")
+                ndk.abiFilters.clear()
+                buildConfigField("String", "SUPABASE_URL", "\"\"")
+                buildConfigField("String", "SUPABASE_ANON_KEY", "\"\"")
+                buildConfigField("String", "WEB_CLIENT_ID", "\"\"")
             }
         }
     }
