@@ -7,6 +7,8 @@ import com.notepay.domain.model.SyncSummary
 import com.notepay.domain.model.Wallet
 import kotlinx.coroutines.flow.Flow
 
+class SharedWalletCurrencyConflictException : IllegalStateException("Shared wallet currency conflict")
+
 /**
  * Contract for shared wallets management, offline-first outbox synchronization,
  * and Supabase Realtime subscription.

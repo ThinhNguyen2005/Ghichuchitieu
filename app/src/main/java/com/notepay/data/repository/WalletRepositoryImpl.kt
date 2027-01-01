@@ -12,6 +12,7 @@ import com.notepay.domain.model.Wallet
 import com.notepay.domain.model.WalletType
 import com.notepay.domain.money.Money
 import com.notepay.domain.model.ReconciledTransactionException
+import com.notepay.domain.repository.SharedWalletCurrencyConflictException
 import com.notepay.domain.repository.WalletReferencedByDebtException
 import com.notepay.domain.repository.WalletRepository
 import com.notepay.domain.shared.SharedWalletPermissionDeniedException
@@ -47,6 +48,9 @@ class WalletRepositoryImpl @Inject constructor(
 
     override suspend fun upsert(wallet: Wallet): Long = database.withTransaction {
         val existing = dao.getById(wallet.id)
+        if (existing?.isShared == true && existing.syncStatus == SyncStatus.FAILED.name) {
+            throw SharedWalletCurrencyConflictException()
+        }
         if (existing != null && changesReconciliationScope(mapper.toDomain(existing), wallet) &&
             database.billSplitDao().hasReconciliationForWallet(wallet.id)
         ) {
@@ -101,15 +105,19 @@ class WalletRepositoryImpl @Inject constructor(
             if (wallet != null && !SharedWalletPermissionGuard.canDeleteWallet(wallet)) {
                 throw SharedWalletPermissionDeniedException("Only shared wallet OWNER can delete it")
             }
-            require(!transactionDao.hasInternalTransfer(id)) {
-                "Cannot delete a wallet containing internal transfer entries"
-            }
-            if (database.billSplitDao().hasReconciliationForWallet(id)) {
-                throw ReconciledTransactionException()
-            }
-            if (dao.hasDebtReferences(id)) throw WalletReferencedByDebtException()
+            requireNoFinancialLinks(id)
             dao.delete(id)
         }
+    }
+
+    private suspend fun requireNoFinancialLinks(id: Long) {
+        require(!transactionDao.hasInternalTransfer(id)) {
+            "Cannot delete a wallet containing internal transfer entries"
+        }
+        if (database.billSplitDao().hasReconciliationForWallet(id)) {
+            throw ReconciledTransactionException()
+        }
+        if (dao.hasDebtReferences(id)) throw WalletReferencedByDebtException()
     }
 
     override suspend fun setArchived(id: Long, isArchived: Boolean) {
