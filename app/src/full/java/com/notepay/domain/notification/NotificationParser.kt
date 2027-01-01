@@ -1,8 +1,19 @@
 package com.notepay.domain.notification
 
+import com.notepay.core.common.util.StringUtils
+import com.notepay.data.datastore.KnownBankApps
 import com.notepay.domain.money.Money
 import com.notepay.domain.model.TransactionType
 import com.notepay.domain.model.TransactionNotePolicy
+
+internal const val NOTIFICATION_HORIZONTAL_SPACE = """[ \t\u00A0\u202F]"""
+internal val optionalBankSenderPrefix = (KnownBankApps.displayApps.map { it.label } + listOf("VCB", "TCB", "MB"))
+    .joinToString(
+        separator = "|",
+        prefix = "(?:(?:",
+        postfix = ")$NOTIFICATION_HORIZONTAL_SPACE*:$NOTIFICATION_HORIZONTAL_SPACE*)?",
+        transform = { Regex.escape(it) },
+    )
 
 enum class NotificationAmountSource {
     BANK_POSTED_TRANSACTION,
@@ -23,10 +34,27 @@ data class ParsedNotification(
 
 object NotificationParser {
 
+    private const val POSTED_AMOUNT_LABEL =
+        """(?:Số$NOTIFICATION_HORIZONTAL_SPACE+tiền$NOTIFICATION_HORIZONTAL_SPACE*(?:GD|giao$NOTIFICATION_HORIZONTAL_SPACE+dịch)|Giao$NOTIFICATION_HORIZONTAL_SPACE+dịch|GD|PS)"""
     // Chỉ nhận số tiền sau trường giao dịch. Không nhận số sau SD/Số dư/Phí.
-    private val BANK_TRANSACTION_REGEX = Regex(
-        """(?:^|[\n|:])\s*(?:Số\s+tiền\s*(?:GD|giao\s+dịch)|Giao\s+dịch|GD|PS)\s*:?\s*([+-])?\s*([0-9.,\s]+)\s*(?:VND|đ)""",
+    private val BANK_TRANSACTION_FIELD = Regex(
+        """(?:^|[\r\n|])$NOTIFICATION_HORIZONTAL_SPACE*$optionalBankSenderPrefix$POSTED_AMOUNT_LABEL$NOTIFICATION_HORIZONTAL_SPACE*(?::$NOTIFICATION_HORIZONTAL_SPACE*|(?=[+-]?$NOTIFICATION_HORIZONTAL_SPACE*[0-9]))""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val BANK_TRANSACTION_VALUE = Regex(
+        """([+-])?$NOTIFICATION_HORIZONTAL_SPACE*([0-9](?:(?:[0-9.,]|$NOTIFICATION_HORIZONTAL_SPACE)*[0-9])?)$NOTIFICATION_HORIZONTAL_SPACE*(?:VND|đ)(?=$|$NOTIFICATION_HORIZONTAL_SPACE|[\r\n|.,;:])""",
         RegexOption.IGNORE_CASE
+    )
+    private val BANK_AMOUNT_FORMAT = Regex(
+        """[0-9]+|[0-9]{1,3}(?:$NOTIFICATION_HORIZONTAL_SPACE+[0-9]{3})+|[0-9]{1,3}([.,])[0-9]{3}(?:\1[0-9]{3})*""",
+    )
+    private val AMOUNT_SEPARATORS = Regex("""[\s.,]|$NOTIFICATION_HORIZONTAL_SPACE""")
+    private const val INCOME_VALUE = """(?:ghi$NOTIFICATION_HORIZONTAL_SPACE+co|tien$NOTIFICATION_HORIZONTAL_SPACE+vao|nhan|credit(?:ed)?)"""
+    private const val EXPENSE_VALUE =
+        """(?:ghi$NOTIFICATION_HORIZONTAL_SPACE+no|tien$NOTIFICATION_HORIZONTAL_SPACE+ra|chuyen$NOTIFICATION_HORIZONTAL_SPACE+khoan|thanh$NOTIFICATION_HORIZONTAL_SPACE+toan|debit(?:ed)?)"""
+    private val BANK_DIRECTION_FIELD = Regex(
+        """(?:^|[\r\n|])$NOTIFICATION_HORIZONTAL_SPACE*(?:loai$NOTIFICATION_HORIZONTAL_SPACE+(?:giao$NOTIFICATION_HORIZONTAL_SPACE+dich|gd)|transaction$NOTIFICATION_HORIZONTAL_SPACE+type|direction)$NOTIFICATION_HORIZONTAL_SPACE*:$NOTIFICATION_HORIZONTAL_SPACE*(?:($INCOME_VALUE)|$EXPENSE_VALUE)\b""",
+        RegexOption.IGNORE_CASE,
     )
 
     // Regex Momo thanh toán / chuyển tiền / nhận tiền
@@ -51,14 +79,19 @@ object NotificationParser {
         val normalizedBody = body.trim()
 
         // 1. Phân tích thông báo ngân hàng dạng chung (GD +100.000 VND hoặc GD -50.000 đ)
-        val bankMatch = BANK_TRANSACTION_REGEX.find(normalizedBody)
-        if (bankMatch != null) {
+        val bankField = BANK_TRANSACTION_FIELD.find(normalizedBody)
+        if (bankField != null) {
+            val amountStart = bankField.range.last + 1
+            if (BANK_TRANSACTION_FIELD.find(normalizedBody, amountStart) != null) return null
+            val bankMatch = BANK_TRANSACTION_VALUE.matchAt(normalizedBody, amountStart) ?: return null
             val sign = bankMatch.groupValues[1].takeIf { it.isNotBlank() }
             val amountStr = bankMatch.groupValues[2]
+            if (!BANK_AMOUNT_FORMAT.matches(amountStr)) return null
             val amount = parseAmount(amountStr) ?: return null
-            val type = sign?.let {
-                if (it == "+") TransactionType.INCOME else TransactionType.EXPENSE
-            } ?: inferType(normalizedBody) ?: return null
+            val directions = postedDirections(normalizedBody)
+            val signedType = sign?.let { if (it == "+") TransactionType.INCOME else TransactionType.EXPENSE }
+            if (signedType != null && directions.any { it != signedType }) return null
+            val type = signedType ?: directions.singleOrNull() ?: return null
             val note = extractNote(normalizedBody) ?: title ?: "Giao dịch ngân hàng"
             return ParsedNotification(
                 amount = amount,
@@ -107,12 +140,12 @@ object NotificationParser {
 
     private fun parseAmount(text: String): Money? {
         // Loại bỏ khoảng trắng, dấu chấm, dấu phẩy phân cách hàng nghìn
-        val cleanText = text.replace(Regex("""[\s.,]"""), "")
+        val cleanText = text.replace(AMOUNT_SEPARATORS, "")
         val majorUnits = cleanText.toLongOrNull() ?: return null
         // Chặn trên trước khi nhân 100, nếu không phép nhân sẽ wrap sang số âm. Dùng cùng
         // ngưỡng với đường nhập tay ở AmountParser để hai đường vào không lệch validation.
         if (majorUnits <= 0 || majorUnits > Money.MAX_MAJOR_UNITS) return null
-        return Money(majorUnits * 100) // Đổi sang cents
+        return Money.fromMajorUnit(majorUnits)
     }
 
     private fun extractNote(body: String): String? {
@@ -137,16 +170,10 @@ object NotificationParser {
         return null
     }
 
-    private fun inferType(body: String): TransactionType? {
-        val lower = body.lowercase()
-        return when {
-            listOf("nhận", "nhan", "ghi có", "ghi co", "tiền vào", "tien vao").any(lower::contains) ->
-                TransactionType.INCOME
-            listOf("chuyển", "chuyen", "thanh toán", "thanh toan", "ghi nợ", "ghi no", "tiền ra", "tien ra")
-                .any(lower::contains) -> TransactionType.EXPENSE
-            else -> null
-        }
-    }
+    private fun postedDirections(body: String): Set<TransactionType> =
+        BANK_DIRECTION_FIELD.findAll(StringUtils.removeVietnameseAccents(body))
+            .map { if (it.groupValues[1].isNotEmpty()) TransactionType.INCOME else TransactionType.EXPENSE }
+            .toSet()
 
     private fun hasTransactionContext(title: String?, body: String): Boolean {
         val source = listOfNotNull(title, body).joinToString(" ")
