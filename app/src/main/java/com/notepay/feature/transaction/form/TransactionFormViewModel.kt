@@ -92,6 +92,8 @@ class TransactionFormViewModel @Inject constructor(
         imageScanner = imageScanner,
         state = _state,
         emitFeedback = { _feedback.emit(it) },
+        selectionGeneration = { selectionGeneration },
+        onDraftChanged = draftStore::sync,
         onSavedResult = {
             draftStore.sync(null)
             _savedTransaction.value = it
@@ -320,6 +322,7 @@ class TransactionFormViewModel @Inject constructor(
     }
 
     private fun commitCalcState(calc: CalculatorState) {
+        persistenceDelegate.onAmountEdited()
         val majorUnits = CalculatorEngine.previewMajorUnits(calc)
         val amountInCents = if (majorUnits != null && majorUnits > 0L) majorUnits * 100L else 0L
         val money = if (amountInCents > 0L) Money(amountInCents) else null
@@ -398,6 +401,7 @@ class TransactionFormViewModel @Inject constructor(
     }
 
     private fun updateNote(note: String) {
+        persistenceDelegate.onNoteEdited()
         val cleanNote = note.take(Transaction.MAX_NOTE_LENGTH)
         val isIncome = _state.value.type == TransactionType.INCOME
         val suggestion = suggestCategoryUseCase.suggestDetailed(cleanNote, isIncome)

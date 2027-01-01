@@ -4,6 +4,7 @@ import com.notepay.domain.model.ReconciledTransactionException
 import android.content.Context
 import android.net.Uri
 import com.notepay.R
+import com.notepay.ai.LocalImageScanResult
 import com.notepay.ai.LocalTransactionImageScanner
 import com.notepay.core.designsystem.feedback.FeedbackDuration
 import com.notepay.core.designsystem.feedback.FeedbackType
@@ -22,8 +23,10 @@ import com.notepay.feature.transaction.form.validation.TransactionFormValidator
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.LocalDateTime
@@ -49,11 +52,28 @@ internal class TransactionFormPersistenceDelegate(
     private val imageScanner: LocalTransactionImageScanner,
     private val state: MutableStateFlow<TransactionFormUiState>,
     private val emitFeedback: suspend (UiFeedback) -> Unit,
+    private val selectionGeneration: () -> Long,
+    private val onDraftChanged: (TransactionFormUiState) -> Unit,
     private val onSavedResult: (TransactionFormSaveResult) -> Unit,
 ) {
+    // Form input and scan completion both run in the ViewModel's main scope.
+    private var amountEditedDuringScan = false
+    private var noteEditedDuringScan = false
+
+    fun onAmountEdited() {
+        amountEditedDuringScan = true
+    }
+
+    fun onNoteEdited() {
+        noteEditedDuringScan = true
+    }
+
     fun scanImage(uri: Uri, isEditMode: Boolean) {
-        if (state.value.isImageScanning) return
+        if (state.value.isImageScanning || state.value.isSaving) return
         val startedFromCategoryStep = !isEditMode && state.value.step == TransactionFormStep.SELECT_CATEGORY
+        val initialSelection = selectionGeneration()
+        amountEditedDuringScan = false
+        noteEditedDuringScan = false
         state.update {
             it.copy(
                 isImageScanning = true,
@@ -61,52 +81,70 @@ internal class TransactionFormPersistenceDelegate(
                 step = if (startedFromCategoryStep) TransactionFormStep.DETAILS else it.step,
             )
         }
-        scope.launch(ioDispatcher) {
-            try {
+        scope.launch {
+            val scanFeedback = try {
                 val result = imageScanner.scan(uri)
-                val parsed = result.amountInput?.let(AmountParser::parse)
-                state.update { current ->
-                    val updatedErrors = parsed?.let { TransactionFormValidator.amountErrors(current.errors, it) } ?: current.errors
-                    val scannedLong = parsed?.amount?.amountInCents?.div(100L) ?: 0L
-                    val newCalcState = if (scannedLong > 0) CalculatorState(currentOperand = scannedLong.toString()) else current.calcState
-                    val resolvedNote = if (current.note.isBlank() && !result.note.isNullOrBlank()) result.note else current.note
-                    val resolvedSuggestion = if (!current.isCategoryExplicitlySelected && resolvedNote.isNotBlank()) {
-                        suggestCategoryUseCase.suggestDetailed(resolvedNote, current.type == TransactionType.INCOME)
+                ensureActive()
+
+                if (state.value.isSaving || selectionGeneration() != initialSelection) {
+                    state.update { it.copy(isImageScanning = false, imageScanMessage = null) }
+                    return@launch
+                }
+
+                val acceptedAmount = result.amountInput
+                    ?.takeUnless { amountEditedDuringScan }
+                    ?.let(AmountParser::parse)
+                    ?.takeIf { it.amount != null }
+                val feedback = feedbackForScan(result, amountAccepted = acceptedAmount != null)
+                val scanNote = result.note?.takeIf { it.isNotBlank() }?.take(Transaction.MAX_NOTE_LENGTH)
+                val draft = state.updateAndGet { current ->
+                    val note = if (current.note.isBlank() && !noteEditedDuringScan) scanNote ?: current.note else current.note
+                    val suggestion = if (!current.isCategoryExplicitlySelected && note != current.note) {
+                        suggestCategoryUseCase.suggestDetailed(note, current.type == TransactionType.INCOME)
                     } else {
                         null
                     }
-                    val shouldAutoConfirmCategory = startedFromCategoryStep && !current.isCategoryExplicitlySelected
                     current.copy(
-                        amountInput = parsed?.input ?: current.amountInput,
-                        amount = parsed?.amount ?: current.amount,
-                        note = resolvedNote,
-                        category = resolvedSuggestion?.category ?: current.category,
-                        isCategoryExplicitlySelected = current.isCategoryExplicitlySelected || shouldAutoConfirmCategory,
-                        suggestedCategory = resolvedSuggestion?.category ?: current.suggestedCategory,
-                        errors = updatedErrors,
+                        amountInput = acceptedAmount?.input ?: current.amountInput,
+                        amount = acceptedAmount?.amount ?: current.amount,
+                        note = note,
+                        category = suggestion?.category ?: current.category,
+                        isCategoryExplicitlySelected = current.isCategoryExplicitlySelected || startedFromCategoryStep,
+                        suggestedCategory = suggestion?.category ?: current.suggestedCategory,
+                        errors = acceptedAmount?.let { TransactionFormValidator.amountErrors(current.errors, it) } ?: current.errors,
                         isImageScanning = false,
-                        imageScanMessage = result.message,
-                        calcState = newCalcState,
+                        imageScanMessage = feedback?.message,
+                        calcState = acceptedAmount?.let { CalculatorState(currentOperand = it.input) } ?: current.calcState,
                     )
                 }
-                val scanFeedback = when {
-                    parsed?.amount != null -> UiFeedback(message = result.message, type = FeedbackType.Success)
-                    result.isAiKeyOrQuotaError -> UiFeedback(
-                        message = result.message,
-                        type = FeedbackType.Error,
-                        actionLabel = context.getString(R.string.action_open_ai_settings),
-                        duration = FeedbackDuration.Long,
-                    )
-                    else -> UiFeedback(message = result.message, type = FeedbackType.Warning)
-                }
-                emitFeedback(scanFeedback)
-            } catch (e: Exception) {
-                if (e is CancellationException) throw e
+                onDraftChanged(draft)
+                feedback
+            } catch (e: CancellationException) {
+                state.update { it.copy(isImageScanning = false, imageScanMessage = null) }
+                throw e
+            } catch (_: Exception) {
                 val readError = context.getString(R.string.image_scan_read_error)
                 state.update { it.copy(isImageScanning = false, imageScanMessage = readError) }
-                emitFeedback(UiFeedback(message = readError, type = FeedbackType.Error))
+                UiFeedback(message = readError, type = FeedbackType.Error)
             }
+            scanFeedback?.let { emitFeedback(it) }
         }
+    }
+
+    private fun feedbackForScan(result: LocalImageScanResult, amountAccepted: Boolean): UiFeedback? = when {
+        amountAccepted -> UiFeedback(message = result.message, type = FeedbackType.Success)
+        result.isAiKeyOrQuotaError -> UiFeedback(
+            message = result.message,
+            type = FeedbackType.Error,
+            actionLabel = context.getString(R.string.action_open_ai_settings),
+            duration = FeedbackDuration.Long,
+        )
+        result.amountInput == null -> UiFeedback(message = result.message, type = FeedbackType.Warning)
+        amountEditedDuringScan -> null
+        else -> UiFeedback(
+            message = context.getString(R.string.image_scan_amount_not_found),
+            type = FeedbackType.Warning,
+        )
     }
 
     fun saveNew(

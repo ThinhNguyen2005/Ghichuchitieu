@@ -83,6 +83,7 @@ class TransactionFormViewModelStepFlowTest {
             every { getString(R.string.budget_followup_exceeded_format, any(), any()) } returns "Exceeded 110% budget"
             every { getString(R.string.image_scan_reading_device) } returns "Scanning..."
             every { getString(R.string.image_scan_read_error) } returns "Read error"
+            every { getString(R.string.image_scan_amount_not_found) } returns "No clear amount"
         }
         val savedStateHandle = SavedStateHandle(
             buildMap {
@@ -327,6 +328,62 @@ class TransactionFormViewModelStepFlowTest {
     }
 
     @Test
+    fun `delayed receipt scan preserves a manual calculation and an intentionally cleared note`() = runTest {
+        val scanGate = CompletableDeferred<LocalImageScanResult>()
+        val imageScanner = mockk<LocalTransactionImageScanner>()
+        coEvery { imageScanner.scan(any()) } coAnswers { scanGate.await() }
+        val vm = createViewModel(imageScanner = imageScanner)
+        vm.onEvent(TransactionFormUiEvent.CategorySelected(Category.COFFEE))
+        vm.onEvent(TransactionFormUiEvent.ImagePicked(mockk<Uri>(relaxed = true)))
+
+        enterNumber(vm, "120")
+        vm.onEvent(TransactionFormUiEvent.CalcKeyPressed(CalcKey.Operator('/')))
+        vm.onEvent(TransactionFormUiEvent.CalcKeyPressed(CalcKey.Digit(0)))
+        vm.onEvent(TransactionFormUiEvent.CalcKeyPressed(CalcKey.Equals))
+        vm.onEvent(TransactionFormUiEvent.NoteChanged("Manual note"))
+        vm.onEvent(TransactionFormUiEvent.NoteChanged(""))
+        val manual = vm.state.value
+        assertThat(manual.calcState.error).isNotNull()
+
+        vm.feedback.test {
+            scanGate.complete(LocalImageScanResult(amountInput = "85000", note = "Synthetic merchant", message = "Scanned"))
+            testScheduler.runCurrent()
+            expectNoEvents()
+        }
+
+        val completed = vm.state.value
+        assertThat(completed.isImageScanning).isFalse()
+        assertThat(completed.imageScanMessage).isNull()
+        assertThat(completed.calcState).isEqualTo(manual.calcState)
+        assertThat(completed.displayExpression).isEqualTo(manual.displayExpression)
+        assertThat(completed.amountInput).isEqualTo(manual.amountInput)
+        assertThat(completed.amount).isEqualTo(manual.amount)
+        assertThat(completed.errors).isEqualTo(manual.errors)
+        assertThat(completed.note).isEmpty()
+        assertThat(completed.category).isEqualTo(Category.COFFEE)
+    }
+
+    @Test
+    fun `late scan fills an untouched note without reporting a manual amount as scanned`() = runTest {
+        val scanGate = CompletableDeferred<LocalImageScanResult>()
+        val imageScanner = mockk<LocalTransactionImageScanner>()
+        coEvery { imageScanner.scan(any()) } coAnswers { scanGate.await() }
+        val vm = createViewModel(imageScanner = imageScanner)
+        vm.onEvent(TransactionFormUiEvent.ImagePicked(mockk<Uri>(relaxed = true)))
+        enterNumber(vm, "120")
+
+        vm.feedback.test {
+            scanGate.complete(LocalImageScanResult(amountInput = "85000", note = "Merchant", message = "Filled"))
+            testScheduler.runCurrent()
+            expectNoEvents()
+        }
+
+        assertThat(vm.state.value.imageScanMessage).isNull()
+        assertThat(vm.state.value.amount).isEqualTo(Money.fromMajorUnit(120L))
+        assertThat(vm.state.value.note).isEqualTo("Merchant")
+    }
+
+    @Test
     fun `scanImage launched from SELECT_CATEGORY moves to DETAILS and auto-confirms suggested category`() = runTest {
         val imageScanner = mockk<LocalTransactionImageScanner>()
         coEvery { imageScanner.scan(any()) } returns LocalImageScanResult(
@@ -344,7 +401,13 @@ class TransactionFormViewModelStepFlowTest {
         val vm = createViewModel(suggestCategoryUseCase = suggestUseCase, imageScanner = imageScanner)
         assertThat(vm.state.value.step).isEqualTo(TransactionFormStep.SELECT_CATEGORY)
 
-        vm.onEvent(TransactionFormUiEvent.ImagePicked(mockk<Uri>(relaxed = true)))
+        vm.feedback.test {
+            vm.onEvent(TransactionFormUiEvent.ImagePicked(mockk<Uri>(relaxed = true)))
+            val success = awaitItem()
+            assertThat(success.type).isEqualTo(FeedbackType.Success)
+            assertThat(success.message).isEqualTo("Đã đọc ảnh")
+            assertThat(vm.state.value.imageScanMessage).isEqualTo(success.message)
+        }
 
         val state = vm.state.value
         assertThat(state.step).isEqualTo(TransactionFormStep.DETAILS)
@@ -387,6 +450,7 @@ class TransactionFormViewModelStepFlowTest {
         val imageScanner = mockk<LocalTransactionImageScanner>()
         coEvery { imageScanner.scan(any()) } returnsMany listOf(
             LocalImageScanResult(amountInput = null, note = null, message = "No amount"),
+            LocalImageScanResult(amountInput = "1000000000000", message = "Filled"),
         )
         val vm = createViewModel(imageScanner = imageScanner)
 
@@ -395,6 +459,13 @@ class TransactionFormViewModelStepFlowTest {
             val warn = awaitItem()
             assertThat(warn.type).isEqualTo(FeedbackType.Warning)
             assertThat(warn.message).isEqualTo("No amount")
+
+            vm.onEvent(TransactionFormUiEvent.ImagePicked(mockk<Uri>(relaxed = true)))
+            val invalid = awaitItem()
+            assertThat(invalid.type).isEqualTo(FeedbackType.Warning)
+            assertThat(invalid.message).isEqualTo("No clear amount")
+            assertThat(vm.state.value.imageScanMessage).isEqualTo(invalid.message)
+            assertThat(vm.state.value.amount).isNull()
 
             coEvery { imageScanner.scan(any()) } throws IllegalStateException("decode failed")
             vm.onEvent(TransactionFormUiEvent.ImagePicked(mockk<Uri>(relaxed = true)))
