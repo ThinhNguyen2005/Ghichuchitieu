@@ -60,8 +60,8 @@ internal fun BankQrSection(
         ),
     ) {
         Column(
-            modifier = Modifier.padding(dimensions.paddingMedium),
-            verticalArrangement = Arrangement.spacedBy(dimensions.spaceSmall + dimensions.spaceExtraSmall),
+            modifier = Modifier.padding(dimensions.spaceLarge),
+            verticalArrangement = Arrangement.spacedBy(dimensions.spaceMedium),
         ) {
             Text(
                 text = stringResource(R.string.wallet_field_vietqr),

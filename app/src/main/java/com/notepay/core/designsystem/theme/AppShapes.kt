@@ -19,11 +19,8 @@ data class AppShapes(
     val corner28: Shape,
     val capsule: Shape,
     val circle: Shape,
-    val card: Shape = RoundedCornerShape(28.dp),
-    val cardAlt: Shape = RoundedCornerShape(24.dp),
-    val chip: Shape = capsule,
-    val input: Shape = RoundedCornerShape(16.dp),
-    val row: Shape = RoundedCornerShape(16.dp),
+    val input: Shape = corner16,
+    val row: Shape = corner16,
     val sheetTop: Shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
 )
 
@@ -35,12 +32,6 @@ val DefaultAppShapes = AppShapes(
     corner28 = RoundedCornerShape(28.dp),
     capsule = RoundedCornerShape(50),
     circle = CircleShape,
-    card = RoundedCornerShape(28.dp),
-    cardAlt = RoundedCornerShape(24.dp),
-    chip = RoundedCornerShape(50),
-    input = RoundedCornerShape(16.dp),
-    row = RoundedCornerShape(16.dp),
-    sheetTop = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
 )
 
 val NotePayShapes = Shapes(
