@@ -857,6 +857,7 @@ Would you like to add it to recurring bills so NotePay can track it automaticall
     <string name="notif_subscription_renew_format">Renew %1$s on %2$s</string>
     <string name="wallet_updated">Wallet updated</string>
     <string name="wallet_created">Wallet created</string>
+    <string name="wallet_referenced_by_debt">You cannot delete this wallet or change its currency while it is linked to a debt or repayment.</string>
     <string name="wallet_update_failed">Could not update wallet</string>
     <string name="wallet_create_failed">Could not create wallet</string>
     <string name="home_month_label_format">Month %1$d/%2$d</string>
@@ -1578,6 +1579,7 @@ Would you like to add it to recurring bills so NotePay can track it automaticall
     <string name="shared_wallet_join_success">Joined shared wallet \"%1$s\"</string>
     <string name="shared_wallet_action_failed">Shared wallet sync failed: %1$s</string>
     <string name="shared_wallet_sync_incomplete">Some changes have not synced. Your data is still saved on this device.</string>
+    <string name="shared_wallet_sync_currency_conflict">Sync is paused for a shared wallet with a currency mismatch. Its changes are still saved on this device.</string>
     <string name="shared_wallet_sync_sign_in_required">Your shared wallet session has ended. Sign in again to sync.</string>
     <string name="shared_wallet_sync_permission_denied">You no longer have permission to sync this shared wallet. Your data is still saved on this device.</string>
     <string name="shared_wallet_sync_try_again">Could not sync shared wallets. Check your connection and try again.</string>
@@ -1715,6 +1717,7 @@ Would you like to add it to recurring bills so NotePay can track it automaticall
     <string name="cd_clear_due_date">Clear due date</string>
     <string name="action_retry">Retry</string>
     <string name="action_view_debt">View</string>
+    <string name="debt_draft_already_saved">This draft was saved earlier. Check your debts before creating a new one.</string>
     <string name="debt_create_failed">Couldn\'t create debt. Please try again.</string>
     <string name="debt_payment_failed">Couldn\'t record repayment. Please try again.</string>
     <string name="debt_delete_failed">Couldn\'t delete debt. Please try again.</string>

@@ -5,6 +5,8 @@ import androidx.room.Query
 import androidx.room.Transaction
 import androidx.room.Upsert
 import com.notepay.data.local.entity.WalletEntity
+import com.notepay.domain.model.SyncStatus
+import com.notepay.domain.repository.WalletReferencedByDebtException
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -36,8 +38,28 @@ interface WalletDao {
     @Query("SELECT * FROM wallets WHERE is_shared = 1 ORDER BY created_at ASC")
     fun observeSharedWallets(): Flow<List<WalletEntity>>
 
+    @Query(
+        "SELECT EXISTS(SELECT 1 FROM debts WHERE wallet_id = :id) " +
+            "OR EXISTS(SELECT 1 FROM debt_payments WHERE wallet_id = :id)",
+    )
+    suspend fun hasDebtReferences(id: Long): Boolean
+
+    // Both local edits and shared wallet metadata updates must preserve the debt currency.
+    @Transaction
+    suspend fun upsert(entity: WalletEntity): Long {
+        val current = if (entity.id == 0L) null else getById(entity.id)
+        if (current != null && !current.currencyCode.equals(entity.currencyCode, ignoreCase = true)) {
+            val syncPaused = current.isShared && current.syncStatus == SyncStatus.FAILED.name
+            if (syncPaused || hasDebtReferences(entity.id)) throw WalletReferencedByDebtException()
+        }
+        return upsertRow(entity)
+    }
+
     @Upsert
-    suspend fun upsert(entity: WalletEntity): Long
+    suspend fun upsertRow(entity: WalletEntity): Long
+
+    @Query("UPDATE wallets SET is_shared = 1, sync_status = 'FAILED', shared_role = :role WHERE id = :id")
+    suspend fun markSharedCurrencyConflict(id: Long, role: String)
 
     @Query("UPDATE wallets SET initial_balance_cents = :initialBalanceCents WHERE id = :walletId")
     suspend fun updateInitialBalance(walletId: Long, initialBalanceCents: Long): Int

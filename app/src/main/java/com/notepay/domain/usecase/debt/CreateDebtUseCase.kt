@@ -25,11 +25,12 @@ class CreateDebtUseCase @Inject constructor(
      */
     suspend operator fun invoke(
         debt: Debt,
+        draftId: String,
         syncWithWallet: Boolean = false,
         transactionNote: String = "",
     ): Result<Long> = try {
         withContext(ioDispatcher) {
-            val walletId = debt.walletId?.takeIf { syncWithWallet && it > 0L }
+            val walletId = if (syncWithWallet) requireNotNull(debt.walletId).also { require(it > 0L) } else null
             if (walletId != null) {
                 val isLend = debt.type == DebtType.LEND
                 val txType = if (isLend) TransactionType.EXPENSE else TransactionType.INCOME
@@ -45,18 +46,26 @@ class CreateDebtUseCase @Inject constructor(
                     walletId = walletId,
                     createdAt = Clock.System.now(),
                 )
-                val debtId = debtRepository.createDebtAtomically(debt) {
-                    addTransactionUseCase.invokeInTransaction(transaction)
+                val result = debtRepository.createDebtAtomically(debt, draftId) {
+                    addTransactionUseCase.invokeInTransaction(transaction, deferWidgetRefresh = true)
                 }
-                addTransactionUseCase.afterTransactionCommitted(transaction)
-                Result.success(debtId)
+                if (result.created) {
+                    try {
+                        addTransactionUseCase.afterTransactionCommitted(transaction)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        // Room committed the debt and any outbox entry. Periodic sync can drain pending work.
+                    }
+                }
+                Result.success(result.debtId)
             } else {
-                Result.success(debtRepository.upsertDebt(debt))
+                Result.success(debtRepository.createDebtAtomically(debt, draftId).debtId)
             }
         }
     } catch (cancellation: CancellationException) {
         throw cancellation
-    } catch (error: Throwable) {
+    } catch (error: Exception) {
         Result.failure(error)
     }
 }

@@ -2,6 +2,7 @@ package com.notepay.data.backup
 
 import android.content.Context
 import android.net.Uri
+import androidx.room.withTransaction
 import com.notepay.R
 import com.notepay.data.local.NotePayDatabase
 import com.notepay.data.local.entity.BillSplitEntity
@@ -31,32 +32,29 @@ class DataExporter @Inject constructor(
     @param:ApplicationContext private val context: Context,
 ) {
     suspend fun exportToJson(): String {
-        val wallets = database.walletDao().getAll()
-        val transactions = database.transactionDao().getAll()
-        val billSplits = database.billSplitDao().getAll()
-        val subscriptions = database.subscriptionDao().getAll()
-        val debts = database.debtDao().getAllDebts()
-        val debtPayments = database.debtDao().getAllPayments()
-        val categories = categoryRepository.getCategories().filter { it.isCustom }
+        val categories = categoryRepository.getCategories().filter { it.isCustom }.map {
+            CustomCategoryDto(it.id, it.displayName, it.colorArgb, it.iconId, it.isIncome)
+        }
         val preferences = preferencesStore.exportPreferences()
+        val data = database.withTransaction {
+            BackupData(
+                wallets = database.walletDao().getAll(),
+                transactions = database.transactionDao().getAll(),
+                billSplits = database.billSplitDao().getAll(),
+                subscriptions = database.subscriptionDao().getAll(),
+                debts = database.debtDao().getAllDebts(),
+                debtPayments = database.debtDao().getAllPayments(),
+                customCategories = categories,
+                preferences = preferences,
+            )
+        }
 
         val dateFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
             timeZone = TimeZone.getTimeZone("UTC")
         }
         val backup = BackupPackage(
             exportedAt = dateFormat.format(Date()),
-            data = BackupData(
-                wallets = wallets,
-                transactions = transactions,
-                billSplits = billSplits,
-                subscriptions = subscriptions,
-                debts = debts,
-                debtPayments = debtPayments,
-                customCategories = categories.map {
-                    CustomCategoryDto(it.id, it.displayName, it.colorArgb, it.iconId, it.isIncome)
-                },
-                preferences = preferences,
-            ),
+            data = data,
         )
         return backupToJson(backup)
     }
@@ -79,6 +77,8 @@ class DataExporter @Inject constructor(
             put("customCategories", serializeCategories(backup.data.customCategories))
             put("preferences", preferencesStore.serializePreferences(backup.data.preferences))
         }
+        requireUniquePositiveIds(data)
+        validateBackupDebts(data, backup.data.wallets.map { it.id }.toSet(), context)
         return JSONObject().apply {
             put("version", backup.version)
             put("exportedAt", backup.exportedAt)

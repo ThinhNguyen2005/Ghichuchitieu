@@ -1,0 +1,25 @@
+name: Internal Distribution Rehearsal (Synthetic Only)
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/distribution-rehearsal.yml'
+      - 'scripts/rehearse_distribution.py'
+      - 'scripts/test_rehearse_distribution.py'
+      - 'docs/release/INTERNAL_DISTRIBUTION.md'
+
+permissions:
+  contents: read
+
+jobs:
+  synthetic-rehearsal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Exercise offline fixture controls
+        run: python3 -B -m unittest discover -s scripts -p 'test_rehearse_distribution.py' -v
+      - name: Rehearse simulated promotion, halt and schema-aware hotfix
+        run: python3 -B scripts/rehearse_distribution.py

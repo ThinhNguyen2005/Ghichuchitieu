@@ -1,12 +1,12 @@
 package com.notepay.data.local.dao
 
 import androidx.room.Dao
-import androidx.room.Delete
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Transaction
 import androidx.room.Update
+import com.notepay.data.local.entity.DebtCreateReceiptEntity
 import com.notepay.data.local.entity.DebtEntity
 import com.notepay.data.local.entity.DebtPaymentEntity
 import com.notepay.data.local.entity.DebtWithPayments
@@ -37,20 +37,20 @@ interface DebtDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertDebt(debt: DebtEntity): Long
 
+    @Query("SELECT * FROM debt_create_receipts WHERE draft_id = :draftId")
+    suspend fun getCreateReceipt(draftId: String): DebtCreateReceiptEntity?
+
+    @Insert
+    suspend fun insertCreateReceipt(receipt: DebtCreateReceiptEntity)
+
     @Update
     suspend fun updateDebt(debt: DebtEntity)
-
-    @Delete
-    suspend fun deleteDebt(debt: DebtEntity)
 
     @Query("DELETE FROM debts WHERE id = :id")
     suspend fun deleteDebtById(id: Long)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertPayment(payment: DebtPaymentEntity): Long
-
-    @Delete
-    suspend fun deletePayment(payment: DebtPaymentEntity)
 
     @Query("DELETE FROM debt_payments WHERE id = :id")
     suspend fun deletePaymentById(id: Long)

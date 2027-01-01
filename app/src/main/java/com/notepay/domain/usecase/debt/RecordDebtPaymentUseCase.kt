@@ -31,7 +31,8 @@ class RecordDebtPaymentUseCase @Inject constructor(
         transactionNote: String = "",
     ): Result<Long> = try {
         withContext(ioDispatcher) {
-            val walletId = payment.walletId?.takeIf { syncWithWallet && it > 0L }
+            require(payment.debtId == debt.id)
+            val walletId = if (syncWithWallet) requireNotNull(payment.walletId).also { require(it > 0L) } else null
             if (walletId != null) {
                 val isLend = debt.type == DebtType.LEND
                 val txType = if (isLend) TransactionType.INCOME else TransactionType.EXPENSE
@@ -48,7 +49,7 @@ class RecordDebtPaymentUseCase @Inject constructor(
                     createdAt = Clock.System.now(),
                 )
                 val paymentId = debtRepository.recordPaymentAtomically(payment) {
-                    addTransactionUseCase.invokeInTransaction(transaction)
+                    addTransactionUseCase.invokeInTransaction(transaction, deferWidgetRefresh = true)
                 }
                 addTransactionUseCase.afterTransactionCommitted(transaction)
                 Result.success(paymentId)

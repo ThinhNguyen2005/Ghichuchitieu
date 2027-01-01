@@ -5,9 +5,16 @@ import android.net.Uri
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.edit
 import com.google.common.truth.Truth.assertThat
+import com.notepay.BuildConfig
 import com.notepay.R
 import com.notepay.data.datastore.AiSettingsDataStore
 import com.notepay.data.security.JvmAesGcmSecretCipher
+import com.notepay.domain.ingestion.ParsedTransactionResult
+import com.notepay.domain.ingestion.RawTransactionPayload
+import com.notepay.domain.ingestion.TransactionAnalyzer
+import com.notepay.domain.ingestion.TransactionInputSource
+import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
@@ -17,6 +24,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Rule
@@ -38,6 +46,55 @@ import org.robolectric.annotation.GraphicsMode
 class ReceiptScanConsentTest {
     @get:Rule
     val files = TemporaryFolder()
+
+    @Test
+    fun `OCR keeps extracted amount but drops the full receipt note fallback`() = runBlocking {
+        val advisor = mockk<CloudGeminiAdvisor>()
+        coEvery { advisor.captureReceiptConsentRevision() } returns null
+        val scanner = LocalTransactionImageScanner(RuntimeEnvironment.getApplication(), advisor, Dispatchers.Default)
+        val uri = receiptImageUri()
+        val accountLine = "Số tài khoản 123456789"
+
+        val withoutNote = scanner.scan(uri) { listOf(accountLine, "mua 500") }
+        assertThat(withoutNote.source).isEqualTo(LocalImageScanResult.Source.OCR)
+        assertThat(withoutNote.amountInput).isEqualTo("500")
+        assertThat(withoutNote.note).isNull()
+
+        val withNote = scanner.scan(uri) { listOf(accountLine, "mua 500 Cà phê") }
+        assertThat(withNote.source).isEqualTo(LocalImageScanResult.Source.OCR)
+        assertThat(withNote.amountInput).isEqualTo("500")
+        assertThat(withNote.note).isEqualTo("Cà phê")
+        coVerify(exactly = 0) { advisor.extractReceiptInfo(any(), any()) }
+    }
+
+    @Test
+    fun `cloud receipt note drops raw and redacted echoes but keeps legitimate fields`() = runBlocking {
+        val advisor = mockk<CloudGeminiAdvisor>()
+        coEvery { advisor.captureReceiptConsentRevision() } returns 1L
+        val scanner = LocalTransactionImageScanner(RuntimeEnvironment.getApplication(), advisor, Dispatchers.Default)
+        val uri = receiptImageUri()
+        val source = listOf("TRACE QZXCVBNM", "Synthetic receipt")
+        val rawText = source.joinToString("\n")
+        val payload = RawTransactionPayload(rawText = rawText, source = TransactionInputSource.OCR_SCREENSHOT)
+        assertThat(TransactionAnalyzer.analyze(payload)).isInstanceOf(ParsedTransactionResult.Unrecognized::class.java)
+        val redactedText = ReceiptOcrPiiRedactor.redact(rawText)
+        assertThat(redactedText).doesNotContain("QZXCVBNM")
+        val redactedEcho = redactedText.replace("\n", "   ")
+
+        val expectedNote = "Cửa hàng mẫu"
+        for ((merchant, note) in listOf(expectedNote to rawText, redactedEcho to expectedNote)) {
+            coEvery { advisor.extractReceiptInfo(rawText, 1L) } returns SmartReceiptExtractionResult(
+                amountInCents = 50_000L,
+                merchant = merchant,
+                note = note,
+            )
+            val result = scanner.scan(uri) { source }
+            assertThat(result.source).isEqualTo(LocalImageScanResult.Source.CLOUD_AI)
+            assertThat(result.amountInput).isEqualTo("500")
+            assertThat(result.note).isEqualTo(expectedNote)
+        }
+        coVerify(exactly = 2) { advisor.extractReceiptInfo(rawText, 1L) }
+    }
 
     @Test
     fun `revoking and regranting during OCR cannot revive a scan`() = runBlocking {
@@ -106,18 +163,23 @@ class ReceiptScanConsentTest {
         }
     }
 
-    private suspend fun verifyScanConsent(initiallyGranted: Boolean) = withTimeout(30_000L) {
+    @Test
+    fun `build gate controls receipt fallback without changing saved consent or local OCR`() = runBlocking {
+        verifyScanConsent(initiallyGranted = true, useBuildGate = true)
+    }
+
+    private suspend fun verifyScanConsent(
+        initiallyGranted: Boolean,
+        useBuildGate: Boolean = false,
+    ) = withTimeout(30_000L) {
         val storeJob = SupervisorJob()
         try {
             val preferences = PreferenceDataStoreFactory.create(
                 scope = CoroutineScope(storeJob + Dispatchers.IO),
                 produceFile = { files.root.resolve("receipt.preferences_pb") },
             )
-            val settings = AiSettingsDataStore(
-                secretCipher = JvmAesGcmSecretCipher(),
-                dataStore = preferences,
-                smartReceiptFallbackAllowed = true,
-            )
+            val cipher = JvmAesGcmSecretCipher()
+            val settings = AiSettingsDataStore(cipher, preferences, smartReceiptFallbackAllowed = true)
             settings.setGeminiApiKey("test-only-key")
             settings.setCloudAiEnabled(true)
             settings.setSmartReceiptAiEnabled(initiallyGranted)
@@ -137,23 +199,13 @@ class ReceiptScanConsentTest {
             } returns """{"amount":12345}"""
             val advisor = CloudGeminiAdvisor(
                 context = context,
-                aiSettings = settings,
+                aiSettings = if (useBuildGate) AiSettingsDataStore(cipher, preferences) else settings,
                 geminiNanoAdvisor = mockk(),
                 ioDispatcher = Dispatchers.IO,
                 restClient = transport,
             )
             val scanner = LocalTransactionImageScanner(context, advisor, Dispatchers.Default)
-            val image = files.newFile("receipt.png")
-            Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888).let { bitmap ->
-                try {
-                    image.outputStream().use { stream ->
-                        check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream))
-                    }
-                } finally {
-                    bitmap.recycle()
-                }
-            }
-            val uri = Uri.fromFile(image)
+            val uri = receiptImageUri()
             val ocrStarted = CompletableDeferred<Unit>()
             val releaseOcr = CompletableDeferred<Unit>()
             val oldScan = async {
@@ -180,21 +232,47 @@ class ReceiptScanConsentTest {
             }
 
             val fresh = scanner.scan(uri) { listOf("Synthetic receipt") }
-            assertThat(fresh.source).isEqualTo(LocalImageScanResult.Source.CLOUD_AI)
-            assertThat(fresh.amountInput).isEqualTo("12345")
-            verify(exactly = 1) {
+            val allowed = !useBuildGate || BuildConfig.ALLOW_SMART_RECEIPT_FALLBACK
+            if (allowed) {
+                assertThat(fresh.source).isEqualTo(LocalImageScanResult.Source.CLOUD_AI)
+                assertThat(fresh.amountInput).isEqualTo("12345")
+            } else {
+                assertThat(fresh.source).isNull()
+                assertThat(fresh.amountInput).isNull()
+                assertThat(fresh.message).isEqualTo(context.getString(R.string.image_scan_amount_not_found))
+            }
+            val expectedCalls = if (allowed) 1 else 0
+            verify(exactly = expectedCalls) {
                 transport.generateContent(any(), any(), any(), any(), any(), any(), any(), any())
             }
 
-            settings.setSmartReceiptAiEnabled(false)
+            if (!useBuildGate) settings.setSmartReceiptAiEnabled(false)
             val local = scanner.scan(uri) { listOf("GD -50,000 VND") }
             assertThat(local.source).isEqualTo(LocalImageScanResult.Source.OCR)
             assertThat(local.amountInput).isEqualTo("50000")
-            verify(exactly = 1) {
+            if (useBuildGate) {
+                assertThat(settings.cloudAiEnabled.first()).isTrue()
+                assertThat(settings.smartReceiptAiEnabled.first()).isTrue()
+                assertThat(settings.geminiApiKey.first()).isEqualTo("test-only-key")
+            }
+            verify(exactly = expectedCalls) {
                 transport.generateContent(any(), any(), any(), any(), any(), any(), any(), any())
             }
         } finally {
             storeJob.cancelAndJoin()
         }
+    }
+
+    private fun receiptImageUri(): Uri {
+        val image = files.newFile("receipt.png")
+        val bitmap = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888)
+        try {
+            image.outputStream().use { stream ->
+                check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream))
+            }
+        } finally {
+            bitmap.recycle()
+        }
+        return Uri.fromFile(image)
     }
 }

@@ -549,8 +549,40 @@ class DatabaseMigrationTest {
     }
 
     @Test
-    fun testMigration1To14FullChain() = runTest {
-        val dbName = "migration_1_to_14_full.db"
+    fun migration14To15_keepsReceiptAfterDebtDeletionAndIdReuse() {
+        val dbName = "migration_14_15.db"
+        val insertDebt = "INSERT INTO debts (id, person_name, type, original_amount_cents, created_at, note, is_settled) " +
+            "VALUES (1, 'Synthetic debt', 'LEND', 10000, 1000, '', 0)"
+        helper.createDatabase(dbName, 14).use { db ->
+            db.execSQL(insertDebt)
+        }
+
+        helper.runMigrationsAndValidate(dbName, 15, true, NotePayDatabase.MIGRATION_14_15).use { db ->
+            db.execSQL("PRAGMA foreign_keys = ON")
+            db.query("SELECT draft_id FROM debt_create_receipts").use { cursor ->
+                assertThat(cursor.count).isEqualTo(0)
+            }
+            db.execSQL("INSERT INTO debt_create_receipts VALUES ('draft-1', 1, 'synthetic-hash')")
+            assertFailsWith<SQLiteConstraintException> {
+                db.execSQL("INSERT INTO debt_create_receipts VALUES ('missing-debt', 99, 'synthetic-hash')")
+            }
+            db.execSQL("DELETE FROM debts WHERE id = 1")
+            db.execSQL(insertDebt)
+
+            db.query("SELECT debt_id, payload_hash FROM debt_create_receipts WHERE draft_id = 'draft-1'").use { cursor ->
+                assertThat(cursor.moveToFirst()).isTrue()
+                assertThat(cursor.isNull(0)).isTrue()
+                assertThat(cursor.getString(1)).isEqualTo("synthetic-hash")
+            }
+            assertFailsWith<SQLiteConstraintException> {
+                db.execSQL("INSERT INTO debt_create_receipts VALUES ('draft-1', 1, 'new-hash')")
+            }
+        }
+    }
+
+    @Test
+    fun testMigration1To15FullChain() = runTest {
+        val dbName = "migration_1_to_15_full.db"
         helper.createDatabase(dbName, 1).use { db ->
             db.execSQL(
                 """
@@ -566,7 +598,7 @@ class DatabaseMigrationTest {
             )
         }
 
-        helper.runMigrationsAndValidate(dbName, 14, true, *ALL_MIGRATIONS).close()
+        helper.runMigrationsAndValidate(dbName, 15, true, *ALL_MIGRATIONS).close()
 
         val roomDb = Room.databaseBuilder(
             RuntimeEnvironment.getApplication(),
@@ -662,6 +694,7 @@ class DatabaseMigrationTest {
             NotePayDatabase.MIGRATION_11_12,
             NotePayDatabase.MIGRATION_12_13,
             NotePayDatabase.MIGRATION_13_14,
+            NotePayDatabase.MIGRATION_14_15,
         )
     }
 

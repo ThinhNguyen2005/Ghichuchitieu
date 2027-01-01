@@ -14,6 +14,7 @@ import com.notepay.data.datastore.BudgetSettingsStore
 import com.notepay.data.datastore.CategoryLearningStoreImpl
 import com.notepay.data.local.NotePayDatabase
 import com.notepay.data.local.entity.BillSplitEntity
+import com.notepay.data.local.entity.DebtCreateReceiptEntity
 import com.notepay.data.local.entity.DebtEntity
 import com.notepay.data.local.entity.DebtPaymentEntity
 import com.notepay.data.local.entity.SubscriptionEntity
@@ -246,7 +247,11 @@ class BackupResilienceTest {
     @Test
     fun fullRoundTripWithTransfersDebtsSplitsAndOutbox_persistsConsistentBalancesAcrossReopen() = runTest {
         val seeded = seedLiveSnapshot()
+        val receipt = DebtCreateReceiptEntity("local-draft", seeded.debts.single().id, "local-hash")
+        database.debtDao().insertCreateReceipt(receipt)
         val exportedJson = exporter.exportToJson()
+        assertThat(exportedJson).doesNotContain(receipt.draftId)
+        assertThat(exportedJson).doesNotContain(receipt.payloadHash)
         val backup = JSONObject(exportedJson)
         assertThat(backup.getInt("version")).isEqualTo(BACKUP_VERSION)
         val portableData = backup.getJSONObject("data")
@@ -290,6 +295,188 @@ class BackupResilienceTest {
 
         reopenDatabase()
         assertRoundTripState(seeded, preExportStats)
+        // Reusing the same debt ID during restore must not revive a pre-restore draft.
+        assertThat(database.debtDao().getCreateReceipt(receipt.draftId)).isEqualTo(receipt.copy(debtId = null))
+    }
+
+    @Test
+    fun incompatibleLiveDebtHistoryCannotBeExportedAndIsPreserved() = runTest {
+        val before = seedLiveSnapshot()
+        val debt = before.debts.single()
+        val payment = before.debtPayments.single()
+        val linked = before.transactions.single { it.id == payment.transactionId }
+        val split = before.billSplits.single()
+        val scenarios = listOf(
+            "edited payment transaction amount" to before.copy(
+                transactions = before.transactions.map {
+                    if (it == linked) it.copy(amountCents = it.amountCents + 1) else it
+                },
+            ),
+            "total payments above principal" to before.copy(
+                debts = listOf(debt.copy(originalAmountCents = payment.amountCents - 1)),
+            ),
+            "repayment wallet currency drift" to before.copy(
+                transactions = before.transactions.map { if (it == linked) it.copy(walletId = 2L) else it },
+                debtPayments = listOf(payment.copy(walletId = 2L)),
+            ),
+            "borrowing repayment also used as bill parent" to before.copy(
+                transactions = before.transactions.map {
+                    if (it == linked) it.copy(type = "EXPENSE", category = "BILL") else it
+                },
+                debts = listOf(debt.copy(type = "BORROW")),
+                billSplits = listOf(split.copy(transactionId = linked.id)),
+            ),
+        )
+        for ((case, snapshot) in scenarios) {
+            insertLiveSnapshot(snapshot)
+            assertFailsWith<IllegalArgumentException>(case) { exporter.exportToJson() }
+            assertSnapshotMatches(snapshot, expectOutboxPresent = true)
+            assertLivePreferencesAndCategories()
+        }
+    }
+
+    @Test
+    fun debtPaymentCannotShareBillReconciliationButDistinctLinksRoundTrip() = runTest {
+        val before = seedLiveSnapshot()
+        val payment = before.debtPayments.single()
+        val linked = before.transactions.single { it.id == payment.transactionId }
+        val parent = linked.copy(id = 13L, type = "EXPENSE", category = "FOOD")
+        val split = before.billSplits.single().copy(
+            transactionId = parent.id,
+            amountCents = linked.amountCents,
+            isPaid = true,
+            paidAt = 2_600L,
+            reconciliationTxId = linked.id,
+        )
+        val collision = before.copy(transactions = before.transactions + parent, billSplits = listOf(split))
+        insertLiveSnapshot(collision)
+
+        assertFailsWith<IllegalArgumentException> { exporter.exportToJson() }
+        assertSnapshotMatches(collision, expectOutboxPresent = true)
+
+        val reimbursement = linked.copy(id = 14L)
+        val separateSplit = split.copy(reconciliationTxId = reimbursement.id)
+        database.transactionDao().upsert(reimbursement)
+        database.billSplitDao().upsert(separateSplit)
+        val json = exporter.exportToJson()
+        importer.importFromJson(json)
+        assertThat(database.debtDao().getAllPayments()).containsExactly(payment)
+        assertThat(database.billSplitDao().getAll()).containsExactly(separateSplit)
+    }
+
+    @Test
+    fun repeatedIdentityInAnyFinancialTablePreservesLiveState() = runTest {
+        val before = seedLiveSnapshot()
+        for (table in listOf("wallets", "transactions", "billSplits", "subscriptions", "debts", "debtPayments")) {
+            val payload = mutateValidPayload { data ->
+                val rows = data.getJSONArray(table)
+                rows.put(JSONObject(rows.getJSONObject(0).toString()))
+            }
+            assertFailsWith<IllegalArgumentException> { importer.importFromJson(payload) }
+            assertSnapshotMatches(before, expectOutboxPresent = true)
+        }
+    }
+
+    @Test
+    fun invalidPaymentEconomicsCannotReplaceLiveLedger() = runTest {
+        val before = seedLiveSnapshot()
+        val original = exporter.exportToJson()
+        fun linkedTransaction(data: JSONObject): JSONObject {
+            val rows = data.getJSONArray("transactions")
+            return (0 until rows.length()).map(rows::getJSONObject).single { it.getLong("id") == 10L }
+        }
+        val changes = listOf<Pair<String, (JSONObject) -> Unit>>(
+            "wrong direction" to { linkedTransaction(it).put("type", "EXPENSE") },
+            "amount mismatch" to { linkedTransaction(it).put("amountCents", 500_001L) },
+            "currency mismatch" to { data ->
+                data.getJSONArray("debtPayments").getJSONObject(0).put("walletId", 2L)
+                linkedTransaction(data).put("walletId", 2L)
+            },
+            "different wallet with matching currency" to { data ->
+                alternateWallet(data).put("currencyCode", "VND")
+                data.getJSONArray("debtPayments").getJSONObject(0).put("walletId", 2L)
+            },
+            "internal transfer marker" to { linkedTransaction(it).put("isInternalTransfer", true) },
+            "transfer group" to { linkedTransaction(it).put("transferGroupId", "other-transfer") },
+            "payment transaction used as bill parent" to { data ->
+                data.getJSONArray("debts").getJSONObject(0).put("type", "BORROW")
+                linkedTransaction(data).put("type", "EXPENSE")
+                data.getJSONArray("billSplits").getJSONObject(0).put("transactionId", 10L)
+            },
+            "payment transaction claimed by distinct debts" to { data ->
+                val debts = data.getJSONArray("debts")
+                debts.put(JSONObject(debts.getJSONObject(0).toString()).put("id", 41L))
+                val rows = data.getJSONArray("debtPayments")
+                rows.put(JSONObject(rows.getJSONObject(0).toString()).put("id", 51L).put("debtId", 41L))
+            },
+        )
+        for ((case, change) in changes) {
+            val root = JSONObject(original)
+            change(root.getJSONObject("data"))
+            assertFailsWith<IllegalArgumentException>(case) { importer.importFromJson(root.toString()) }
+            assertSnapshotMatches(before, expectOutboxPresent = true)
+        }
+    }
+
+    @Test
+    fun restoresBorrowPaymentsAtExactPrincipalWithMatchingCurrencyIgnoringCase() = runTest {
+        seedLiveSnapshot()
+        val root = JSONObject(exporter.exportToJson())
+        val data = root.getJSONObject("data")
+        alternateWallet(data).put("currencyCode", "vnd")
+        data.getJSONArray("debts").getJSONObject(0).put("type", "BORROW").put("isSettled", true)
+        val transactions = data.getJSONArray("transactions")
+        val transaction = (0 until transactions.length()).map(transactions::getJSONObject)
+            .single { it.getLong("id") == 10L }
+        transaction.put("type", "EXPENSE").put("walletId", 2L)
+        val payments = data.getJSONArray("debtPayments")
+        payments.getJSONObject(0).put("walletId", 2L)
+        appendUnlinkedPayment(payments, 250_000L)
+
+        importer.importFromJson(root.toString())
+
+        val debt = database.debtDao().getAllDebts().single()
+        assertThat(debt.type).isEqualTo("BORROW")
+        assertThat(debt.isSettled).isTrue()
+        val restored = database.debtDao().getAllPayments()
+        assertThat(restored.sumOf { it.amountCents }).isEqualTo(debt.originalAmountCents)
+        assertThat(restored.single { it.id == 50L }.transactionId).isEqualTo(10L)
+        assertThat(restored.single { it.id == 51L }.transactionId).isNull()
+    }
+
+    @Test
+    fun paymentsAbovePrincipalOrWithNonIntegerAmountsPreserveLiveState() = runTest {
+        val before = seedLiveSnapshot()
+        val original = exporter.exportToJson()
+        val cases = listOf(
+            Triple("one over principal", 750_000L, 250_001L),
+            Triple("overflowing sum", Long.MAX_VALUE, Long.MAX_VALUE),
+            Triple("fractional payment", 750_000L, 1.5),
+            Triple("fractional principal", 750_000.5, 1L),
+        )
+        for ((case, principal, payment) in cases) {
+            val root = JSONObject(original)
+            val data = root.getJSONObject("data")
+            data.getJSONArray("debts").getJSONObject(0).put("originalAmountCents", principal)
+            appendUnlinkedPayment(data.getJSONArray("debtPayments"), payment)
+            assertFailsWith<IllegalArgumentException>(case) { importer.importFromJson(root.toString()) }
+            assertSnapshotMatches(before, expectOutboxPresent = true)
+            assertLivePreferencesAndCategories()
+        }
+    }
+
+    private fun alternateWallet(data: JSONObject): JSONObject {
+        val wallets = data.getJSONArray("wallets")
+        return (0 until wallets.length()).map(wallets::getJSONObject).single { it.getLong("id") == 2L }
+    }
+
+    private fun appendUnlinkedPayment(payments: JSONArray, amount: Number) {
+        val payment = JSONObject(payments.getJSONObject(0).toString())
+            .put("id", 51L)
+            .put("amountCents", amount)
+            .put("walletId", JSONObject.NULL)
+            .put("transactionId", JSONObject.NULL)
+        payments.put(payment)
     }
 
     private fun openDatabaseAndBindHandlers() {
@@ -346,7 +533,7 @@ class BackupResilienceTest {
                 personName = "Synthetic User B",
                 phoneNumber = "0900000001",
                 type = "LEND",
-                originalAmountCents = 250_000L,
+                originalAmountCents = 750_000L,
                 walletId = 1L,
                 createdAt = 2_400L,
             ),
@@ -355,7 +542,7 @@ class BackupResilienceTest {
             DebtPaymentEntity(
                 id = 50L,
                 debtId = 40L,
-                amountCents = 50_000L,
+                amountCents = 500_000L,
                 walletId = 1L,
                 paidAt = 2_500L,
                 transactionId = 10L,
@@ -528,6 +715,7 @@ class BackupResilienceTest {
         mutateValidPayload { it.getJSONArray("transactions").getJSONObject(0).put("walletId", 999L) },
         mutateValidPayload { it.getJSONArray("billSplits").getJSONObject(0).put("transactionId", 999L) },
         mutateValidPayload { it.getJSONArray("debts").getJSONObject(0).put("walletId", 999L) },
+        mutateValidPayload { it.getJSONArray("debts").getJSONObject(0).put("walletId", 101.5) },
         mutateValidPayload { it.getJSONArray("debtPayments").getJSONObject(0).put("debtId", 999L) },
         mutateValidPayload { it.getJSONArray("debtPayments").getJSONObject(0).put("transactionId", 999L) },
         mutateValidPayload { it.getJSONArray("debtPayments").getJSONObject(0).put("walletId", 999L) },
@@ -638,7 +826,7 @@ class BackupResilienceTest {
         .put("walletId", 101L)
         .put("paidAt", 5_500L)
         .put("note", "partial")
-        .put("transactionId", 201L)
+        .put("transactionId", JSONObject.NULL)
 
     private fun targetCategoryJson(): JSONObject = JSONObject()
         .put("id", TARGET_CATEGORY.id)

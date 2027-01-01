@@ -10,6 +10,7 @@ import com.notepay.core.designsystem.feedback.FeedbackType
 import com.notepay.core.designsystem.feedback.UiFeedback
 import com.notepay.domain.money.Money
 import com.notepay.domain.model.Debt
+import com.notepay.domain.model.DebtDraftConflictException
 import com.notepay.domain.model.DebtPayment
 import com.notepay.domain.model.DebtType
 import com.notepay.domain.repository.WalletRepository
@@ -29,7 +30,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlin.time.Clock
@@ -37,7 +41,7 @@ import kotlin.time.Instant
 import javax.inject.Inject
 
 sealed interface DebtUiEvent {
-    data class DebtCreated(val debtId: Long) : DebtUiEvent
+    data class DebtCreated(val debtId: Long, val draftId: String? = null) : DebtUiEvent
 }
 
 @HiltViewModel
@@ -57,14 +61,43 @@ class DebtViewModel @Inject constructor(
     private val _searchQuery = MutableStateFlow("")
     private val _isSubmitting = MutableStateFlow(false)
 
-    private val _events = MutableSharedFlow<DebtUiEvent>()
-    val events = _events.asSharedFlow()
+    // A committed creation is state, not a disposable snackbar. Keep its outcome
+    // across collector detachment until the visible UI has dismissed the draft.
+    private val pendingCreated = MutableStateFlow<DebtUiEvent.DebtCreated?>(null)
+    val events = pendingCreated.filterNotNull()
+
+    fun acknowledgeDebtCreated(debtId: Long): Boolean {
+        val outcome = pendingCreated.value ?: return false
+        if (outcome.debtId != debtId || !pendingCreated.compareAndSet(outcome, null)) return false
+        _lockedCreationDraftId.compareAndSet(outcome.draftId, null)
+        return true
+    }
 
     private val _feedback = MutableSharedFlow<UiFeedback>(extraBufferCapacity = 1)
     val feedback = _feedback.asSharedFlow()
 
-    private val _createSheetFeedback = MutableSharedFlow<UiFeedback>(extraBufferCapacity = 1)
-    val createSheetFeedback = _createSheetFeedback.asSharedFlow()
+    // A new attempt supersedes even an earlier retry from the same draft.
+    private class CreationAttempt(val draftId: String)
+    private var creationAttempt: CreationAttempt? = null
+    private val creationError = MutableStateFlow<UiFeedback?>(null)
+    private val _lockedCreationDraftId = MutableStateFlow<String?>(null)
+    val lockedCreationDraftId = _lockedCreationDraftId.asStateFlow()
+
+    fun createSheetFeedback(draftId: String) =
+        creationError.filterNotNull().filter { creationAttempt?.draftId == draftId }
+
+    fun dismissCreationDraft(draftId: String) {
+        if (creationAttempt?.draftId == draftId) {
+            creationAttempt = null
+            creationError.value = null
+        }
+    }
+
+    fun editCreationDraft(draftId: String): Boolean {
+        if (_lockedCreationDraftId.value == draftId) return false
+        dismissCreationDraft(draftId)
+        return true
+    }
 
     private val debtsFlow = combine(
         _selectedTab,
@@ -129,8 +162,13 @@ class DebtViewModel @Inject constructor(
         dueDate: Instant?,
         note: String,
         syncWithWallet: Boolean,
+        draftId: String,
     ) {
-        if (!_isSubmitting.compareAndSet(false, true)) return
+        if (pendingCreated.value != null || !_isSubmitting.compareAndSet(false, true)) return
+        val attempt = CreationAttempt(draftId)
+        creationAttempt = attempt
+        creationError.value = null
+        _lockedCreationDraftId.value = draftId
         viewModelScope.launch {
             try {
                 val trimmedName = personName.trim()
@@ -151,33 +189,43 @@ class DebtViewModel @Inject constructor(
                     context.debtCreationTransactionNote(type, trimmedName, trimmedNote)
                 } else ""
 
-                val result = createDebtUseCase(debt, syncWithWallet, transactionNote)
-                _isSubmitting.value = false
+                val result = createDebtUseCase(debt, draftId, syncWithWallet, transactionNote)
                 result.onSuccess { debtId ->
-                    _events.emit(DebtUiEvent.DebtCreated(debtId))
+                    creationAttempt = null
+                    pendingCreated.value = DebtUiEvent.DebtCreated(debtId, draftId)
                 }.onFailure {
-                    _createSheetFeedback.emit(
-                        UiFeedback(
-                            message = context.getString(R.string.debt_create_failed),
-                            actionLabel = context.getString(R.string.action_retry),
+                    if (creationAttempt !== attempt) return@onFailure
+                    if (it is DebtDraftConflictException) {
+                        creationError.value = UiFeedback(
+                            message = context.getString(R.string.debt_draft_already_saved),
                             type = FeedbackType.Error,
                             duration = FeedbackDuration.Long,
-                            onAction = {
-                                createDebt(
-                                    personName = personName,
-                                    phoneNumber = phoneNumber,
-                                    type = type,
-                                    amount = amount,
-                                    walletId = walletId,
-                                    dueDate = dueDate,
-                                    note = note,
-                                    syncWithWallet = syncWithWallet,
-                                )
-                            },
-                        ),
+                        )
+                        return@onFailure
+                    }
+                    creationError.value = UiFeedback(
+                        message = context.getString(R.string.debt_create_failed),
+                        actionLabel = context.getString(R.string.action_retry),
+                        type = FeedbackType.Error,
+                        duration = FeedbackDuration.Long,
+                        onAction = retry@{
+                            if (creationAttempt !== attempt) return@retry
+                            createDebt(
+                                personName = personName,
+                                phoneNumber = phoneNumber,
+                                type = type,
+                                amount = amount,
+                                walletId = walletId,
+                                dueDate = dueDate,
+                                note = note,
+                                syncWithWallet = syncWithWallet,
+                                draftId = draftId,
+                            )
+                        },
                     )
                 }
             } finally {
+                if (pendingCreated.value?.draftId != draftId) _lockedCreationDraftId.compareAndSet(draftId, null)
                 _isSubmitting.value = false
             }
         }

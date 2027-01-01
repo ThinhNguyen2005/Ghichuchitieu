@@ -163,19 +163,23 @@ class SyncOutboxProcessor internal constructor(
         return opId
     }
 
-    suspend fun processPending(maxRetries: Int = DEFAULT_MAX_RETRIES): SyncProcessResult = syncMutex.withLock {
+    suspend fun processPending(
+        maxRetries: Int = DEFAULT_MAX_RETRIES,
+        verifiedWalletIds: Set<String>? = null,
+    ): SyncProcessResult = syncMutex.withLock {
+        val items = outboxDao.getRetryable(maxRetries)
         if (!remoteGateway.isAvailable) {
-            val pending = outboxDao.getRetryable(maxRetries).size
-            return@withLock SyncProcessResult(skippedCount = pending)
+            return@withLock SyncProcessResult(skippedCount = items.size)
         }
 
-        val items = outboxDao.getRetryable(maxRetries)
         var synced = 0
         var failed = 0
         var skipped = 0
 
         for (item in items) {
-            if (item.entityType != SyncOutboxEntity.ENTITY_TYPE_TRANSACTION) {
+            if (item.entityType != SyncOutboxEntity.ENTITY_TYPE_TRANSACTION ||
+                (verifiedWalletIds != null && item.walletRemoteId !in verifiedWalletIds)
+            ) {
                 skipped++
                 continue
             }
@@ -183,41 +187,45 @@ class SyncOutboxProcessor internal constructor(
             var decodedPayload: OutboxTransactionPayload? = null
             try {
                 val payload = json.decodeFromString(OutboxTransactionPayload.serializer(), item.payloadJson)
-                decodedPayload = payload
-                val remoteDto = RemoteSharedTransactionDto(
-                    operationId = payload.operationId,
-                    walletId = payload.walletRemoteId,
-                    createdByName = payload.createdByName,
-                    type = payload.type,
-                    amountMinor = payload.amountMinor,
-                    categoryId = payload.categoryId,
-                    note = payload.note,
-                    occurredAt = Instant.fromEpochMilliseconds(payload.occurredAtEpochMs).toString(),
-                    updatedAt = Instant.fromEpochMilliseconds(payload.updatedAtEpochMs).toString(),
-                    deletedAt = payload.deletedAtEpochMs?.let { Instant.fromEpochMilliseconds(it).toString() },
-                )
-                val savedRemote = remoteGateway.upsertTransaction(remoteDto)
-                transactionDao.markSyncSynced(
-                    id = payload.localTransactionId,
-                    operationId = payload.operationId,
-                    expectedUpdatedAt = payload.updatedAtEpochMs,
-                    expectedDeletedAt = payload.deletedAtEpochMs,
-                    remoteId = savedRemote.id,
-                    createdByUserId = savedRemote.createdBy,
-                    createdByName = savedRemote.createdByName.ifBlank { null },
-                    remoteUpdatedAt = parseEpochMsOrZero(savedRemote.updatedAt),
-                )
-                outboxDao.updateStatus(
-                    operationId = item.operationId,
-                    expectedUpdatedAt = item.updatedAtEpochMs,
-                    expectedPayloadJson = item.payloadJson,
-                    expectedStatus = item.status,
-                    status = SyncOutboxEntity.STATUS_SYNCED,
-                    retryCount = item.retryCount,
-                    lastError = null,
-                    updatedAt = now,
-                )
-                synced++
+                if (payload.walletRemoteId != item.walletRemoteId) {
+                    skipped++
+                } else {
+                    decodedPayload = payload
+                    val remoteDto = RemoteSharedTransactionDto(
+                        operationId = payload.operationId,
+                        walletId = payload.walletRemoteId,
+                        createdByName = payload.createdByName,
+                        type = payload.type,
+                        amountMinor = payload.amountMinor,
+                        categoryId = payload.categoryId,
+                        note = payload.note,
+                        occurredAt = Instant.fromEpochMilliseconds(payload.occurredAtEpochMs).toString(),
+                        updatedAt = Instant.fromEpochMilliseconds(payload.updatedAtEpochMs).toString(),
+                        deletedAt = payload.deletedAtEpochMs?.let { Instant.fromEpochMilliseconds(it).toString() },
+                    )
+                    val savedRemote = remoteGateway.upsertTransaction(remoteDto)
+                    transactionDao.markSyncSynced(
+                        id = payload.localTransactionId,
+                        operationId = payload.operationId,
+                        expectedUpdatedAt = payload.updatedAtEpochMs,
+                        expectedDeletedAt = payload.deletedAtEpochMs,
+                        remoteId = savedRemote.id,
+                        createdByUserId = savedRemote.createdBy,
+                        createdByName = savedRemote.createdByName.ifBlank { null },
+                        remoteUpdatedAt = parseEpochMsOrZero(savedRemote.updatedAt),
+                    )
+                    outboxDao.updateStatus(
+                        operationId = item.operationId,
+                        expectedUpdatedAt = item.updatedAtEpochMs,
+                        expectedPayloadJson = item.payloadJson,
+                        expectedStatus = item.status,
+                        status = SyncOutboxEntity.STATUS_SYNCED,
+                        retryCount = item.retryCount,
+                        lastError = null,
+                        updatedAt = now,
+                    )
+                    synced++
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {

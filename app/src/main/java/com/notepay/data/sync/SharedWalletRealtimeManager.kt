@@ -6,6 +6,7 @@ import com.notepay.data.local.dao.WalletDao
 import com.notepay.data.remote.supabase.SupabaseClientProvider
 import com.notepay.data.remote.supabase.dto.RemoteSharedTransactionDto
 import com.notepay.di.IoDispatcher
+import com.notepay.domain.model.SyncStatus
 import io.github.jan.supabase.realtime.PostgresAction
 import io.github.jan.supabase.realtime.RealtimeChannel
 import io.github.jan.supabase.realtime.channel
@@ -17,6 +18,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -47,12 +49,11 @@ class SharedWalletRealtimeManager @Inject constructor(
 
     suspend fun startForJoinedWallets() {
         val client = clientProvider.client ?: return
-        val sharedWallets = walletDao.getSharedWallets()
-        val desiredIds = sharedWallets.mapNotNull { w ->
-            w.remoteId?.takeIf { it.isNotBlank() }?.let { it to w.id }
-        }.toMap()
-
         mutex.withLock {
+            val desiredIds = walletDao.getSharedWallets()
+                .filter { it.syncStatus != SyncStatus.FAILED.name }
+                .mapNotNull { w -> w.remoteId?.takeIf { it.isNotBlank() }?.let { it to w.id } }
+                .toMap()
             val toRemove = channels.keys.filter { it !in desiredIds.keys }
             for (remoteId in toRemove) {
                 unsubscribeLocked(remoteId)
@@ -114,6 +115,8 @@ class SharedWalletRealtimeManager @Inject constructor(
     }
 
     private suspend fun handlePostgresAction(action: PostgresAction, localWalletId: Long) {
+        val wallet = walletDao.getById(localWalletId) ?: return
+        if (!wallet.isShared || wallet.syncStatus == SyncStatus.FAILED.name) return
         when (action) {
             is PostgresAction.Insert -> {
                 val dto = runCatching {
@@ -142,7 +145,7 @@ class SharedWalletRealtimeManager @Inject constructor(
     }
 
     private suspend fun unsubscribeLocked(walletRemoteId: String) {
-        collectorJobs.remove(walletRemoteId)?.cancel()
+        collectorJobs.remove(walletRemoteId)?.cancelAndJoin()
         val channel = channels.remove(walletRemoteId) ?: return
         val client = clientProvider.client ?: return
         suspendRunCatching { client.realtime.removeChannel(channel) }

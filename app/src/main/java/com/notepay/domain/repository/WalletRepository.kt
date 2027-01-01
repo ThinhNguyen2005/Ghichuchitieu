@@ -4,6 +4,8 @@ import com.notepay.domain.model.Wallet
 import com.notepay.domain.money.Money
 import kotlinx.coroutines.flow.Flow
 
+class WalletReferencedByDebtException : IllegalStateException()
+
 interface WalletRepository {
     fun observeAll(): Flow<List<Wallet>>
     fun observeNonArchived(): Flow<List<Wallet>>

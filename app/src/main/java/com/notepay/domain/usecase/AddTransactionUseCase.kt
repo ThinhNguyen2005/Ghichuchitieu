@@ -97,7 +97,7 @@ class AddTransactionUseCase internal constructor(
         Result.failure(error)
     }
 
-    suspend fun invokeInTransaction(transaction: Transaction): Long {
+    suspend fun invokeInTransaction(transaction: Transaction, deferWidgetRefresh: Boolean = false): Long {
         val wallet = walletRepo.getById(transaction.walletId)
             ?: error("Wallet ${transaction.walletId} not found")
         val prepared = sharedWalletCoordinator?.prepareTransactionForUpsert(
@@ -105,7 +105,11 @@ class AddTransactionUseCase internal constructor(
             incoming = transaction,
             existing = null,
         ) ?: transaction
-        val insertedId = transactionRepo.upsert(prepared)
+        val insertedId = if (deferWidgetRefresh) {
+            transactionRepo.upsertInTransaction(prepared)
+        } else {
+            transactionRepo.upsert(prepared)
+        }
         val savedId = prepared.id.takeIf { it > 0L } ?: insertedId
         if (wallet.isShared && sharedWalletCoordinator != null) {
             sharedWalletCoordinator.enqueueSharedTransactionInTransaction(wallet, savedId)

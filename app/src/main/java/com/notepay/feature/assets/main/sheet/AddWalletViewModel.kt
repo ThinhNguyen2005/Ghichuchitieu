@@ -19,6 +19,7 @@ import com.notepay.domain.model.WalletType
 import com.notepay.domain.money.CurrencyAmountParser
 import com.notepay.domain.money.Money
 import com.notepay.domain.repository.TransactionRepository
+import com.notepay.domain.repository.WalletReferencedByDebtException
 import com.notepay.domain.repository.WalletRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -378,7 +379,11 @@ class AddWalletViewModel @Inject constructor(
             } catch (e: Exception) {
                 _feedback.emit(
                     UiFeedback(
-                        e.message ?: context.getString(R.string.wallet_update_failed),
+                        if (e is WalletReferencedByDebtException) {
+                            context.getString(R.string.wallet_referenced_by_debt)
+                        } else {
+                            e.message ?: context.getString(R.string.wallet_update_failed)
+                        },
                         type = FeedbackType.Error,
                     ),
                 )
@@ -481,9 +486,13 @@ class AddWalletViewModel @Inject constructor(
                 )
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (e: Exception) {
                 val message = context.getString(
-                    if (current.isEditMode) R.string.wallet_update_failed else R.string.wallet_create_failed,
+                    when {
+                        e is WalletReferencedByDebtException -> R.string.wallet_referenced_by_debt
+                        current.isEditMode -> R.string.wallet_update_failed
+                        else -> R.string.wallet_create_failed
+                    },
                 )
                 _state.update { it.copy(isSaving = false) }
                 _feedback.emit(UiFeedback(message, type = FeedbackType.Error))
