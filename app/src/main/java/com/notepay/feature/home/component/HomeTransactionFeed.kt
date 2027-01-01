@@ -30,16 +30,17 @@ import com.notepay.core.designsystem.component.surface.AppSurfaceCard
 import com.notepay.core.designsystem.formatter.MoneyFormatter
 import com.notepay.core.designsystem.theme.AppTheme
 import com.notepay.core.designsystem.util.localizedName
+import com.notepay.core.designsystem.util.readableOn
 import com.notepay.domain.model.Transaction
 import com.notepay.domain.model.TransactionType
 import com.notepay.domain.model.Wallet
 import com.notepay.domain.shared.SharedWalletPermissionGuard
 import com.notepay.feature.category.mapper.CategoryAvatar
 import com.notepay.feature.transaction.component.SwipeableTransactionItem
+import kotlin.time.Clock
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.number
 import kotlinx.datetime.toLocalDateTime
-import kotlin.time.Clock
 
 /** Một nhóm giao dịch theo ngày trên trang Home, kèm tiêu đề đã bản địa hoá. */
 @Immutable
@@ -104,9 +105,11 @@ internal fun HomeDaySection(
         Text(
             text = group.header,
             style = AppTheme.typography.eyebrow,
-            color = AppTheme.colors.textSecondary,
+            color = AppTheme.colors.textSecondary.readableOn(AppTheme.colors.surface),
             modifier = Modifier
                 .padding(start = 4.dp, top = 20.dp, bottom = 8.dp)
+                .background(AppTheme.colors.surface, AppTheme.shapes.corner16)
+                .padding(horizontal = 8.dp, vertical = 4.dp)
                 .semantics { heading() },
         )
 

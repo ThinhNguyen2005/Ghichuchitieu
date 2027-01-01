@@ -2,7 +2,6 @@ package com.notepay.feature.category.mapper
 
 import com.notepay.core.designsystem.theme.AppTheme
 import com.notepay.core.designsystem.theme.CategoryIconDarkInk
-
 import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -58,6 +57,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.notepay.R
 import com.notepay.domain.model.Category
+import androidx.compose.ui.graphics.compositeOver
+import com.notepay.core.designsystem.util.CONTROL_ICON_CONTRAST
+import com.notepay.core.designsystem.util.readableOn
 
 /** Icon có thể chọn khi tạo danh mục tuỳ chỉnh. ID được lưu cùng danh mục, không phụ thuộc tên. */
 data class CategoryIconOption(
@@ -137,10 +139,6 @@ fun categoryIcon(category: Category): ImageVector {
 }
 
 
-private fun Color.preferredContentColor(): Color {
-    val luminance = 0.2126f * red + 0.7152f * green + 0.0722f * blue
-    return if (luminance > 0.52f) CategoryIconDarkInk else Color.White
-}
 @Composable
 fun CategoryAvatar(
     category: Category,
@@ -148,17 +146,18 @@ fun CategoryAvatar(
     size: Dp = 40.dp,
     iconSize: Dp = 18.dp
 ) {
+    val fill = Color(category.colorArgb).compositeOver(AppTheme.colors.surface)
     Box(
         modifier = modifier
             .size(size)
             .clip(AppTheme.shapes.circle)
-            .background(Color(category.colorArgb)),
+            .background(fill),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
             imageVector = categoryIcon(category),
             contentDescription = null,
-            tint = Color(category.colorArgb).preferredContentColor(),
+            tint = CategoryIconDarkInk.readableOn(fill, CONTROL_ICON_CONTRAST),
             modifier = Modifier.size(iconSize),
         )
     }

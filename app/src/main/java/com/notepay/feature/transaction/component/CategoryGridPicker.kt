@@ -1,7 +1,5 @@
 package com.notepay.feature.transaction.component
 
-import com.notepay.core.designsystem.theme.CategoryIconDarkInk
-
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -72,9 +70,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -96,7 +94,11 @@ import androidx.compose.ui.unit.sp
 import com.notepay.R
 import com.notepay.core.designsystem.component.effect.NotePayModalBottomSheet
 import com.notepay.core.designsystem.theme.AppTheme
+import com.notepay.core.designsystem.theme.CategoryIconDarkInk
+import com.notepay.core.designsystem.util.CONTROL_ICON_CONTRAST
 import com.notepay.core.designsystem.util.localizedName
+import com.notepay.core.designsystem.util.readableOn
+import com.notepay.core.designsystem.util.tintOnSurface
 import com.notepay.core.navigation.rememberNotePayHaptic
 import com.notepay.core.navigation.rememberNotePayReducedMotion
 import com.notepay.domain.model.Category
@@ -138,9 +140,6 @@ private fun Category.uiGroup(): CategoryGroup = when (id) {
 @Composable
 private fun Category.accentColor(): Color =
     if (isCustom) Color(colorArgb) else uiGroup().accentColor()
-
-private fun preferredContentOnAccent(accent: Color): Color =
-    if (accent.luminance() > 0.52f) CategoryIconDarkInk else Color.White
 
 // ─── CategoryGridPicker chính ─────────────────────────────────────────────────
 
@@ -523,8 +522,11 @@ private fun CategoryGridCell(
         }
     }
 
-    val bubbleFill = if (isSelected) accent else accent.copy(alpha = 0.14f)
-    val iconTint = if (isSelected) preferredContentOnAccent(accent) else accent
+    val surface = AppTheme.colors.surface
+    val solidAccent = accent.compositeOver(surface)
+    val bubbleFill = if (isSelected) solidAccent else accent.tintOnSurface(surface, 0.14f)
+    val preferredIcon = if (isSelected) CategoryIconDarkInk else accent
+    val iconTint = preferredIcon.readableOn(bubbleFill, CONTROL_ICON_CONTRAST)
 
     Column(
         modifier = modifier
@@ -587,13 +589,13 @@ private fun CategoryGridCell(
                         .size(18.dp)
                         .background(badgeBg, CircleShape)
                         .padding(1.5.dp)
-                        .background(accent, CircleShape),
+                        .background(solidAccent, CircleShape),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Check,
                         contentDescription = null,
-                        tint = preferredContentOnAccent(accent),
+                        tint = CategoryIconDarkInk.readableOn(solidAccent, CONTROL_ICON_CONTRAST),
                         modifier = Modifier.size(11.dp),
                     )
                 }
@@ -607,12 +609,12 @@ private fun CategoryGridCell(
                 lineHeight = 15.sp,
                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
             ),
-            color = if (isSelected) AppTheme.colors.textPrimary else AppTheme.colors.textSecondary,
+            color = (if (isSelected) AppTheme.colors.textPrimary else AppTheme.colors.textSecondary).readableOn(surface),
             textAlign = TextAlign.Center,
             maxLines = 1,
             softWrap = false,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().background(surface, AppTheme.shapes.corner16),
         )
     }
 }
