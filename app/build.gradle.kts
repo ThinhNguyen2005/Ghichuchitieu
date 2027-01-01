@@ -79,6 +79,13 @@ android {
     namespace = "com.notepay"
     compileSdk = 37
 
+    // Explicit lab sources never enter the standard instrumentation APK.
+    if (providers.gradleProperty("notepay.qa.productionJourney").orNull == "true") {
+        sourceSets.named("androidTest") {
+            kotlin.srcDir("src/qaJourneyAndroidTest/kotlin")
+        }
+    }
+
     defaultConfig {
         applicationId = "com.notepay"
         // ML Kit Prompt API (Gemini Nano) yêu cầu Android 8.0 / API 26.

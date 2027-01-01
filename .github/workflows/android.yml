@@ -236,14 +236,12 @@ jobs:
       - name: Enable KVM Acceleration
         shell: bash
         run: |
-          if [[ -e /dev/kvm ]]; then
-            echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-            sudo udevadm control --reload-rules
-            sudo udevadm trigger --name-match=kvm
-            ls -la /dev/kvm
-          else
-            echo "::warning::/dev/kvm is unavailable on this runner; emulator startup may be slow or fail."
-          fi
+          test -e /dev/kvm || { echo '::error::KVM unavailable; instrumentation is unverified'; exit 1; }
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo udevadm settle
+          test -r /dev/kvm && test -w /dev/kvm
 
       - name: Verify Connected Test Task Name
         shell: bash
@@ -260,9 +258,9 @@ jobs:
           target: google_apis
           arch: x86_64
           profile: pixel_6
-          force-avd-creation: false
+          force-avd-creation: true
           disable-animations: true
-          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          emulator-options: -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
           script: bash .github/qa/notepay-adaptive-viewport.sh ${{ matrix.flavor }}
 
       - name: Verify JUnit Results (Fail on 0 Tests or Any Failure)

@@ -281,14 +281,12 @@
     <string name="action_configure_vietqr">Configure VietQR</string>
     <string name="debt_reconciliation_history">Reconciliation history</string>
     <string name="debt_reconciliation_summary_format" tools:ignore="PluralsCandidate">%1$d to collect · %2$d paid</string>
-    <string name="debt_hold_to_delete">Hold to delete</string>
     <string name="debt_transaction_fallback">Split transaction</string>
     <string name="debt_paid">Paid</string>
     <string name="debt_pending_collection">Awaiting collection</string>
     <string name="debt_dates_paid_format">Borrowed: %1$s • Paid: %2$s</string>
     <string name="debt_dates_pending_format">Borrowed: %1$s • Awaiting payment</string>
     <string name="feedback_vietqr_configured">VietQR configured successfully.</string>
-    <string name="debt_delete_message">This individual debt will be permanently deleted and cannot be restored.</string>
     <string name="debt_settled_with_format">Settled with %1$s</string>
     <string name="debt_collect_from_format">Amount to collect from %1$s</string>
     <string name="debt_no_pending">No pending collection</string>
@@ -462,6 +460,8 @@
     <string name="dialog_delete_confirm_format">Are you sure you want to delete "%1$s"? This action cannot be undone.</string>
     <string name="content_description_close_suggestion">Close suggestion</string>
     <string name="content_description_backspace">Delete last character</string>
+    <string name="copy_field_action_format">Copy %1$s</string>
+    <string name="billsplit_history_delete_format">Delete split %1$s, %2$s</string>
     <string name="content_description_copy">Copy</string>
     <string name="content_description_share">Share</string>
     <string name="content_description_clear_text">Clear content</string>

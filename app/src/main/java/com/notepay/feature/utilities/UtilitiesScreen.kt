@@ -59,6 +59,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -306,7 +308,7 @@ fun UtilitiesScreen(
 }
 
 @Composable
-private fun UserProfileHeaderCard(
+internal fun UserProfileHeaderCard(
     user: AuthUser?,
     isLoading: Boolean,
     onCardClick: () -> Unit,
@@ -314,6 +316,9 @@ private fun UserProfileHeaderCard(
 ) {
     val performHaptic = rememberNotePayHaptic()
     val signingInDescription = stringResource(R.string.auth_signing_in)
+    val actionLabel = stringResource(
+        if (user == null) R.string.auth_sign_in_with_google else R.string.auth_details_title,
+    )
 
     AppSurfaceCard(
         modifier = modifier
@@ -321,6 +326,8 @@ private fun UserProfileHeaderCard(
             .semantics(mergeDescendants = true) {
                 if (isLoading) {
                     stateDescription = signingInDescription
+                } else {
+                    onClick(label = actionLabel, action = null)
                 }
             },
         shape = AppTheme.shapes.corner24,
@@ -346,7 +353,7 @@ private fun UserProfileHeaderCard(
                     if (!currentUser.photoUrl.isNullOrBlank()) {
                         AsyncImage(
                             model = currentUser.photoUrl,
-                            contentDescription = stringResource(R.string.auth_avatar_description),
+                            contentDescription = null,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
                                 .size(54.dp)
@@ -365,6 +372,7 @@ private fun UserProfileHeaderCard(
                             if (initial != null) {
                                 Text(
                                     text = initial,
+                                    modifier = Modifier.clearAndSetSemantics {},
                                     style = MaterialTheme.typography.titleLarge,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.onPrimaryContainer,

@@ -21,6 +21,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -37,12 +38,60 @@ import com.notepay.core.designsystem.util.VietQrCardData
 import com.notepay.core.designsystem.util.VietQrCardRenderer
 import com.notepay.core.designsystem.util.VietQrGenerator
 import com.notepay.domain.money.Money
-import com.notepay.feature.billsplit.main.BillSplitItemState
 import com.notepay.feature.billsplit.main.BillSplitViewModel
+import com.notepay.feature.billsplit.main.useAdaptiveBillSplitActions
 import com.notepay.feature.billsplit.main.sheet.PaymentReconciliationSheet
 import com.notepay.feature.billsplit.main.sheet.isLocalForReconciliation
 import com.notepay.feature.billsplit.main.sheet.VietQrConfigFullScreenDialog
 import kotlinx.coroutines.launch
+
+/**
+ * At compact widths and large system text, keep the actual payment button
+ * outside the weighted history viewport. Regular layouts keep the old
+ * bottom-aligned footer and clearance.
+ */
+@Composable
+internal fun DebtorHistoryActionFrame(
+    showPayment: Boolean,
+    onPayment: () -> Unit,
+    header: @Composable () -> Unit,
+    content: @Composable ColumnScope.(Dp) -> Unit,
+) {
+    val stacked = useAdaptiveBillSplitActions()
+    val bottomPadding = when {
+        showPayment && stacked -> 16.dp
+        showPayment -> 104.dp
+        else -> 32.dp
+    }
+    Box(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize()) {
+            header()
+            content(bottomPadding)
+            if (showPayment && stacked) {
+                DebtorPaymentFooter(onPayment, Modifier.fillMaxWidth())
+            }
+        }
+        if (showPayment && !stacked) {
+            DebtorPaymentFooter(onPayment, Modifier.align(Alignment.BottomCenter).fillMaxWidth())
+        }
+    }
+}
+
+@Composable
+private fun DebtorPaymentFooter(onPayment: () -> Unit, modifier: Modifier) {
+    Surface(
+        color = AppTheme.colors.surface.copy(alpha = 0.96f),
+        border = BorderStroke(0.5.dp, AppTheme.colors.hairline),
+        modifier = modifier,
+    ) {
+        PrimaryActionButton(
+            text = stringResource(R.string.action_confirm_payment),
+            leadingIcon = Icons.Rounded.Payments,
+            onClick = onPayment,
+            modifier = Modifier.navigationBarsPadding().padding(horizontal = 16.dp, vertical = 12.dp),
+        )
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -98,7 +147,7 @@ fun DebtorDetailScreen(
     val shareQrChooserTitle = stringResource(R.string.billsplit_share_qr_image)
     val shareQrFailedMsg = stringResource(R.string.billsplit_share_qr_failed)
     var qrConfigWalletId by remember { mutableStateOf<Long?>(null) }
-    var pendingDeleteBill by remember { mutableStateOf<BillSplitItemState?>(null) }
+    var pendingDeleteSplitId by remember { mutableStateOf<Long?>(null) }
     var showReconciliationSheet by remember { mutableStateOf(false) }
 
     val qrConfigWallet = qrConfigWalletId?.let { id ->
@@ -163,14 +212,18 @@ fun DebtorDetailScreen(
             forceSoftBlurOnPhoto = true,
         )
 
-        Column(modifier = Modifier.fillMaxSize()) {
-            DebtorDetailHeader(
-                title = stringResource(R.string.debtor_detail_title, debtorName),
-                canShareQr = qrCardData != null,
-                onBack = onBack,
-                onShareQr = shareQrImage,
-            )
-
+        DebtorHistoryActionFrame(
+            showPayment = unpaidDebtorSplits.isNotEmpty(),
+            onPayment = { showReconciliationSheet = true },
+            header = {
+                DebtorDetailHeader(
+                    title = stringResource(R.string.debtor_detail_title, debtorName),
+                    canShareQr = qrCardData != null,
+                    onBack = onBack,
+                    onShareQr = shareQrImage,
+                )
+            },
+        ) { bottomPadding ->
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -204,7 +257,7 @@ fun DebtorDetailScreen(
                             start = 16.dp,
                             top = 8.dp,
                             end = 16.dp,
-                            bottom = if (unpaidDebtorSplits.isNotEmpty()) 104.dp else 32.dp,
+                            bottom = bottomPadding,
                         ),
                         verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
@@ -289,50 +342,36 @@ fun DebtorDetailScreen(
                         }
 
                         item {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text(text = stringResource(R.string.debt_reconciliation_history), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                                    Text(
-                                        text = stringResource(R.string.debt_reconciliation_summary_format, unpaidDebtorSplits.size, paidDebtorSplits.size),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = AppTheme.colors.textSecondary,
-                                    )
-                                }
-                                Text(text = stringResource(R.string.debt_hold_to_delete), style = MaterialTheme.typography.labelSmall, color = AppTheme.colors.textSecondary)
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = stringResource(R.string.debt_reconciliation_history),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Text(
+                                    text = stringResource(
+                                        R.string.debt_reconciliation_summary_format,
+                                        unpaidDebtorSplits.size,
+                                        paidDebtorSplits.size,
+                                    ),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = AppTheme.colors.textSecondary,
+                                )
                             }
                         }
 
                         items(allDebtorSplits, key = { it.split.id }) { item ->
                             DebtorHistoryItemCard(
                                 item = item,
-                                onLongClick = { pendingDeleteBill = item },
+                                onDelete = {
+                                    if (item.split.reconciliationTxId == null) {
+                                        pendingDeleteSplitId = item.split.id
+                                    }
+                                },
                             )
                         }
                     }
                 }
-            }
-        }
-
-        if (unpaidDebtorSplits.isNotEmpty()) {
-            Surface(
-                color = AppTheme.colors.surface.copy(alpha = 0.96f),
-                border = BorderStroke(0.5.dp, AppTheme.colors.hairline),
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth(),
-            ) {
-                PrimaryActionButton(
-                    text = stringResource(R.string.action_confirm_payment),
-                    leadingIcon = Icons.Rounded.Payments,
-                    onClick = { showReconciliationSheet = true },
-                    modifier = Modifier
-                        .navigationBarsPadding()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                )
             }
         }
     }
@@ -349,13 +388,33 @@ fun DebtorDetailScreen(
         )
     }
 
-    pendingDeleteBill?.let { item ->
+    val pendingDeleteItem = allDebtorSplits.firstOrNull { item ->
+        item.split.id == pendingDeleteSplitId && item.split.reconciliationTxId == null
+    }
+    LaunchedEffect(pendingDeleteSplitId, pendingDeleteItem?.split?.id) {
+        if (pendingDeleteSplitId != null && pendingDeleteItem == null) {
+            pendingDeleteSplitId = null
+        }
+    }
+
+    pendingDeleteItem?.let { item ->
+        val note = item.parentTransaction?.note ?: stringResource(R.string.debt_transaction_fallback)
         ConfirmDeleteDialog(
             title = stringResource(R.string.confirm_delete_bill_title),
-            itemName = "${item.split.debtorName} • ${MoneyFormatter.format(item.split.amount)}",
-            message = stringResource(R.string.debt_delete_message),
-            onConfirm = { viewModel.deleteBillSplit(item.split.id) },
-            onDismiss = { pendingDeleteBill = null },
+            itemName = "$note • ${MoneyFormatter.format(item.split.amount)}",
+            onConfirm = {
+                if (pendingDeleteSplitId == item.split.id) {
+                    pendingDeleteSplitId = null
+                    // The repository repeats this check inside its delete transaction.
+                    val stillDeletable = allDebtorSplits.any { current ->
+                        current.split.id == item.split.id && current.split.reconciliationTxId == null
+                    }
+                    if (stillDeletable) viewModel.deleteBillSplit(item.split.id)
+                }
+            },
+            onDismiss = {
+                if (pendingDeleteSplitId == item.split.id) pendingDeleteSplitId = null
+            },
         )
     }
 
@@ -383,7 +442,7 @@ fun DebtorDetailScreen(
 }
 
 @Composable
-private fun DebtorDetailHeader(
+internal fun DebtorDetailHeader(
     title: String,
     canShareQr: Boolean,
     onBack: () -> Unit,

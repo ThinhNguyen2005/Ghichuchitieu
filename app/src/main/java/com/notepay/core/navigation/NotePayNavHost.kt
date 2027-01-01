@@ -21,6 +21,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -39,6 +40,7 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavBackStackEntry
+import androidx.navigation.NavController
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -73,7 +75,6 @@ import com.notepay.core.designsystem.feedback.FeedbackSnackbarHost
 import com.notepay.core.designsystem.feedback.UiFeedback
 import com.notepay.core.designsystem.feedback.feedbackSnackbarInsets
 import com.notepay.core.designsystem.feedback.rememberLatestFeedbackDispatcher
-import com.notepay.core.designsystem.feedback.showFeedback
 import com.notepay.domain.model.AuthUser
 import com.notepay.core.designsystem.util.LocalAuthUser
 import com.notepay.feature.transaction.form.TransactionFormSaveResult
@@ -111,14 +112,37 @@ fun NotePayNavHost(
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
     val isMainTab = isMainTabRoute(currentRoute)
+    val isTransactionForm = isTransactionFormRoute(currentRoute)
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
     val feedbackDispatcher = rememberLatestFeedbackDispatcher(snackbarHostState)
+    val returnFeedbackLifetime = remember(navController, snackbarHostState) {
+        DestinationFeedbackLifetime(snackbarHostState)
+    }
+    DisposableEffect(navController, returnFeedbackLifetime) {
+        val listener = NavController.OnDestinationChangedListener { _, _, _ ->
+            returnFeedbackLifetime.destinationChanged()
+        }
+        navController.addOnDestinationChangedListener(listener)
+        onDispose {
+            navController.removeOnDestinationChangedListener(listener)
+            returnFeedbackLifetime.destinationChanged()
+        }
+    }
     var showQuickAddSheet by rememberSaveable { mutableStateOf(false) }
     var showNaturalEntrySheet by rememberSaveable { mutableStateOf(false) }
     var quickAddAction by remember { mutableStateOf<QuickAddAction?>(null) }
     val quickTransferViewModel: QuickTransferViewModel = hiltViewModel()
     val viewTransactionLabel = stringResource(R.string.action_view_transaction)
+
+    // Transaction forms own their validation/Retry feedback. Do not carry a
+    // previous destination's global snackbar into a form with a bottom Save CTA.
+    // Observe new global data too: an asynchronous old response can arrive after entry.
+    LaunchedEffect(isTransactionForm, snackbarHostState.currentSnackbarData) {
+        if (isTransactionForm && isTransactionFormRoute(navController.currentBackStackEntry?.destination?.route)) {
+            feedbackDispatcher.dismiss()
+        }
+    }
 
     LaunchedEffect(pendingRoute, currentRoute) {
         val target = pendingRoute ?: return@LaunchedEffect
@@ -164,24 +188,38 @@ fun NotePayNavHost(
         if (route != null) navController.navigate(route) { launchSingleTop = true }
     }
 
-    val showFeedback: suspend (UiFeedback) -> Boolean = remember(feedbackDispatcher) {
+    val showFeedback: suspend (UiFeedback) -> Boolean = remember(feedbackDispatcher, navController) {
         { feedback ->
-            feedbackDispatcher.show(feedback)
+            if (!isTransactionFormRoute(navController.currentBackStackEntry?.destination?.route)) {
+                feedbackDispatcher.show(feedback)
+            }
             false
         }
     }
 
-    fun showFeedbackAfterReturn(source: NavBackStackEntry, feedback: UiFeedback) {
+    fun showReturnSequence(source: NavBackStackEntry, primary: UiFeedback, followUp: UiFeedback? = null) {
         if (navController.currentBackStackEntry != source) return
         val destination = navController.previousBackStackEntry ?: return
         if (!navController.popBackStack()) return
-        coroutineScope.launch {
-            val state = destination.lifecycle.currentStateFlow.first {
-                it == Lifecycle.State.RESUMED || it == Lifecycle.State.DESTROYED
-            }
-            if (state != Lifecycle.State.RESUMED) return@launch
-            feedbackDispatcher.show(feedback)
-        }
+        returnFeedbackLifetime.showAfterReturn(
+            scope = coroutineScope,
+            primary = primary,
+            followUp = followUp,
+            awaitDestination = {
+                destination.lifecycle.currentStateFlow.first {
+                    it == Lifecycle.State.RESUMED || it == Lifecycle.State.DESTROYED
+                } == Lifecycle.State.RESUMED
+            },
+            isDestinationCurrent = {
+                navController.currentBackStackEntry == destination &&
+                    destination.lifecycle.currentState == Lifecycle.State.RESUMED
+            },
+            beforeShow = feedbackDispatcher::dismiss,
+        )
+    }
+
+    fun showFeedbackAfterReturn(source: NavBackStackEntry, feedback: UiFeedback) {
+        showReturnSequence(source, feedback)
     }
 
     fun onTransactionSaved(source: NavBackStackEntry, result: TransactionFormSaveResult) {
@@ -193,24 +231,7 @@ fun NotePayNavHost(
                 }
             },
         )
-        val followUp = result.followUpWarning
-        if (followUp == null) {
-            showFeedbackAfterReturn(source, primary)
-            return
-        }
-        if (navController.currentBackStackEntry != source) return
-        val destination = navController.previousBackStackEntry ?: return
-        if (!navController.popBackStack()) return
-        coroutineScope.launch {
-            val state = destination.lifecycle.currentStateFlow.first {
-                it == Lifecycle.State.RESUMED || it == Lifecycle.State.DESTROYED
-            }
-            if (state != Lifecycle.State.RESUMED) return@launch
-            val actionPerformed = snackbarHostState.showFeedback(primary)
-            if (!actionPerformed && destination.lifecycle.currentState == Lifecycle.State.RESUMED) {
-                feedbackDispatcher.show(followUp)
-            }
-        }
+        showReturnSequence(source, primary, result.followUpWarning)
     }
 
     // Quy đổi route gốc -> trang pager. Toạ độ tab chỉ tồn tại trong `rootTabRoutes`
@@ -229,12 +250,16 @@ fun NotePayNavHost(
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         snackbarHost = {
-            FeedbackSnackbarHost(
-                hostState = snackbarHostState,
-                modifier = Modifier.feedbackSnackbarInsets(
-                    bottomPadding = if (isMainTab && !useNavigationRail) 104.dp else 16.dp,
-                ),
-            )
+            // Detach synchronously during navigation, before the effect can
+            // cancel a stale snackbar. The new form is immediately interactive.
+            if (!isTransactionForm) {
+                FeedbackSnackbarHost(
+                    hostState = snackbarHostState,
+                    modifier = Modifier.feedbackSnackbarInsets(
+                        bottomPadding = if (isMainTab && !useNavigationRail) 104.dp else 16.dp,
+                    ),
+                )
+            }
         },
         modifier = Modifier.fillMaxSize()
     ) { padding ->
@@ -415,6 +440,9 @@ fun NotePayNavHost(
         }
     }
 }
+
+private fun isTransactionFormRoute(route: String?): Boolean =
+    route == Route.AddTransaction.ROUTE || route == Route.EditTransaction.ROUTE
 
 @Composable
 private fun QuickTransferSheetHost(

@@ -4,7 +4,6 @@ import android.content.ClipData
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,12 +12,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Payments
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -38,6 +39,7 @@ import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -57,6 +59,7 @@ import com.notepay.core.designsystem.theme.HomeHeroCardLightTop
 import com.notepay.domain.model.Category
 import com.notepay.domain.money.Money
 import com.notepay.feature.billsplit.main.BillSplitItemState
+import com.notepay.feature.billsplit.main.useAdaptiveBillSplitActions
 import com.notepay.feature.category.mapper.CategoryAvatar
 import java.util.Locale
 import kotlinx.coroutines.launch
@@ -64,70 +67,140 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun DebtorHistoryItemCard(
     item: BillSplitItemState,
-    onLongClick: () -> Unit,
+    onDelete: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val parentTx = item.parentTransaction
     val note = parentTx?.note ?: stringResource(R.string.debt_transaction_fallback)
     val isPaid = item.split.isPaid
     val shape = AppTheme.shapes.corner16
+    val category = parentTx?.category ?: Category.OTHER
+    val amount = MoneyFormatter.format(item.split.amount)
+    val createdDate = PresentationDateFormatter.formatDate(item.split.createdAt)
+    val dateSubtext = if (isPaid) {
+        val paidDate = PresentationDateFormatter.formatDate(item.split.paidAt)
+        stringResource(R.string.debt_dates_paid_format, createdDate, paidDate)
+    } else {
+        stringResource(R.string.debt_dates_pending_format, createdDate)
+    }
+    val canDelete = item.split.reconciliationTxId == null
+    val stacked = useAdaptiveBillSplitActions()
 
     AppSurfaceCard(
-        modifier = Modifier
-            .fillMaxWidth()
-            .combinedClickable(onClick = {}, onLongClick = onLongClick),
+        modifier = modifier.fillMaxWidth(),
         containerColor = AppTheme.colors.surface,
         shape = shape,
         useShadow = true,
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            val category = parentTx?.category ?: Category.OTHER
-            CategoryAvatar(category = category)
-
-            Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = note,
-                        style = MaterialTheme.typography.bodyLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        color = AppTheme.colors.textPrimary,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    val badgeFg = if (isPaid) AppTheme.colors.success else AppTheme.colors.warning
-                    val badgeBg = badgeFg.copy(alpha = 0.14f)
-                    Surface(shape = AppTheme.shapes.corner12, color = badgeBg) {
-                        Text(
-                            text = stringResource(if (isPaid) R.string.debt_paid else R.string.debt_pending_collection),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = badgeFg,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                        )
-                    }
+        if (stacked) {
+            // Full-width financial text and an independent action avoid the
+            // zero-width note / clipped amount seen at large system text size.
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    CategoryAvatar(category = category)
+                    DebtorHistoryNote(note, stacked = true, modifier = Modifier.weight(1f))
                 }
-                val muonDate = PresentationDateFormatter.formatDate(item.split.createdAt)
-                val dateSubtext = if (isPaid) {
-                    val tradate = PresentationDateFormatter.formatDate(item.split.paidAt)
-                    stringResource(R.string.debt_dates_paid_format, muonDate, tradate)
-                } else {
-                    stringResource(R.string.debt_dates_pending_format, muonDate)
+                DebtorHistoryBadge(isPaid)
+                DebtorHistoryDate(dateSubtext)
+                DebtorHistoryAmount(amount, isPaid, modifier = Modifier.fillMaxWidth())
+                if (canDelete) {
+                    DebtorHistoryDelete(note, amount, onDelete, Modifier.align(Alignment.End))
                 }
-                Text(text = dateSubtext, style = MaterialTheme.typography.bodySmall, color = AppTheme.colors.textSecondary)
             }
-
+        } else {
+            Row(
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                CategoryAvatar(category = category)
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        DebtorHistoryNote(note, stacked = false, modifier = Modifier.weight(1f, fill = false))
+                        Spacer(Modifier.width(8.dp))
+                        DebtorHistoryBadge(isPaid)
+                    }
+                    DebtorHistoryDate(dateSubtext)
+                }
+                Column(horizontalAlignment = Alignment.End) {
+                    DebtorHistoryAmount(amount, isPaid)
+                    if (canDelete) DebtorHistoryDelete(note, amount, onDelete)
+                }
+            }
+        }
+        if (!canDelete) {
             Text(
-                text = MoneyFormatter.format(item.split.amount),
-                style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
-                fontWeight = FontWeight.Bold,
-                color = if (isPaid) AppTheme.colors.success else AppTheme.colors.warning,
+                text = stringResource(R.string.feedback_reconciliation_locked),
+                style = MaterialTheme.typography.bodySmall,
+                color = AppTheme.colors.textSecondary,
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp),
             )
         }
+    }
+}
+
+@Composable
+private fun DebtorHistoryNote(note: String, stacked: Boolean, modifier: Modifier) {
+    Text(
+        text = note,
+        style = MaterialTheme.typography.bodyLarge,
+        fontWeight = FontWeight.SemiBold,
+        color = AppTheme.colors.textPrimary,
+        maxLines = if (stacked) Int.MAX_VALUE else 2,
+        overflow = if (stacked) TextOverflow.Clip else TextOverflow.Ellipsis,
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun DebtorHistoryBadge(isPaid: Boolean) {
+    val badgeFg = if (isPaid) AppTheme.colors.success else AppTheme.colors.warning
+    val badgeBg = badgeFg.copy(alpha = 0.14f)
+    Surface(shape = AppTheme.shapes.corner12, color = badgeBg) {
+        Text(
+            text = stringResource(if (isPaid) R.string.debt_paid else R.string.debt_pending_collection),
+            style = MaterialTheme.typography.labelSmall,
+            color = badgeFg,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+        )
+    }
+}
+
+@Composable
+private fun DebtorHistoryDate(dateSubtext: String) {
+    Text(text = dateSubtext, style = MaterialTheme.typography.bodySmall, color = AppTheme.colors.textSecondary)
+}
+
+@Composable
+private fun DebtorHistoryAmount(amount: String, isPaid: Boolean, modifier: Modifier = Modifier) {
+    Text(
+        text = amount,
+        style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
+        fontWeight = FontWeight.Bold,
+        color = if (isPaid) AppTheme.colors.success else AppTheme.colors.warning,
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun DebtorHistoryDelete(note: String, amount: String, onDelete: () -> Unit, modifier: Modifier = Modifier) {
+    IconButton(
+        onClick = onDelete,
+        modifier = modifier.size(AppTheme.dimensions.minTouchTarget),
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.DeleteOutline,
+            contentDescription = stringResource(R.string.billsplit_history_delete_format, note, amount),
+            tint = MaterialTheme.colorScheme.error,
+        )
     }
 }
 
@@ -304,10 +377,12 @@ private fun CopyableDetailRow(
     valueColor: Color = MaterialTheme.colorScheme.onSurface,
     onCopy: () -> Unit,
 ) {
+    val copyLabel = stringResource(R.string.copy_field_action_format, label)
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onCopy)
+            .heightIn(min = AppTheme.dimensions.minTouchTarget)
+            .clickable(role = Role.Button, onClickLabel = copyLabel, onClick = onCopy)
             .padding(vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -328,10 +403,13 @@ private fun CopyableDetailRow(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        IconButton(onClick = onCopy, modifier = Modifier.size(AppTheme.dimensions.minTouchTarget)) {
+        Box(
+            modifier = Modifier.size(AppTheme.dimensions.minTouchTarget),
+            contentAlignment = Alignment.Center,
+        ) {
             Icon(
                 imageVector = Icons.Rounded.ContentCopy,
-                contentDescription = stringResource(R.string.content_description_copy),
+                contentDescription = null,
                 tint = MaterialTheme.colorScheme.outline,
                 modifier = Modifier.size(18.dp),
             )

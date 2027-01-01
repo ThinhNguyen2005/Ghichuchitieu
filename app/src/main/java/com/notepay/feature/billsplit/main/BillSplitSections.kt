@@ -38,6 +38,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -349,6 +350,12 @@ private fun HeroStatChip(
 }
 
 @Composable
+internal fun useAdaptiveBillSplitActions(): Boolean =
+    LocalDensity.current.fontScale >= 1.45f || LocalConfiguration.current.screenWidthDp <= 360
+
+private data class DebtorGroupLabels(val name: String, val count: String, val amount: String)
+
+@Composable
 internal fun DebtorGroupRow(
     debtorName: String,
     totalAmountCents: Long,
@@ -356,99 +363,163 @@ internal fun DebtorGroupRow(
     hasQrConfigured: Boolean,
     onClick: () -> Unit,
     onShare: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    val amount = MoneyFormatter.format(Money(totalAmountCents))
-    val totalCountText = pluralStringResource(
-        R.plurals.bill_split_total_count,
-        splitCount,
-        splitCount,
+    val labels = DebtorGroupLabels(
+        name = debtorName,
+        count = pluralStringResource(R.plurals.bill_split_total_count, splitCount, splitCount),
+        amount = MoneyFormatter.format(Money(totalAmountCents)),
     )
-    val initial = debtorName.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "?"
-
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        AppSurfaceCard(
-            onClick = onClick,
-            modifier = Modifier.weight(1f),
-            shape = AppTheme.shapes.corner20,
-            containerColor = AppTheme.colors.surface,
+    val stacked = useAdaptiveBillSplitActions()
+    if (stacked) {
+        // A large-font debtor card needs the full row width. The independent
+        // QR target must not squeeze the name, count or financial amount.
+        Column(
+            modifier = modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            DebtorGroupCard(labels, stacked = true, onClick = onClick, modifier = Modifier.fillMaxWidth())
+            DebtorQrAction(hasQrConfigured, onShare, Modifier.align(Alignment.End))
+        }
+    } else {
+        Row(
+            modifier = modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            DebtorGroupCard(labels, stacked = false, onClick = onClick, modifier = Modifier.weight(1f))
+            DebtorQrAction(hasQrConfigured, onShare)
+        }
+    }
+}
+
+@Composable
+private fun DebtorGroupCard(
+    labels: DebtorGroupLabels,
+    stacked: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier,
+) {
+    AppSurfaceCard(
+        onClick = onClick,
+        modifier = modifier,
+        shape = AppTheme.shapes.corner20,
+        containerColor = AppTheme.colors.surface,
+    ) {
+        if (stacked) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    DebtorGroupAvatar(labels.name)
+                    DebtorGroupIdentity(labels, stacked = true, modifier = Modifier.weight(1f))
+                }
+                DebtorGroupAmount(labels.amount, stacked = true)
+            }
+        } else {
+            // Preserve the original horizontal layout and visual hierarchy
+            // when there is sufficient width and normal system text size.
             Row(
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(CircleShape)
-                        .background(AppTheme.colors.primary.copy(alpha = 0.14f)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = initial,
-                        style = AppTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = AppTheme.colors.primary,
-                    )
-                }
-
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = debtorName,
-                        style = AppTheme.typography.bodyLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        color = AppTheme.colors.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = totalCountText,
-                        style = AppTheme.typography.bodySmall,
-                        color = AppTheme.colors.textSecondary,
-                    )
-                }
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Text(
-                        text = amount,
-                        style = AppTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
-                        fontWeight = FontWeight.Bold,
-                        color = AppTheme.colors.primary,
-                    )
-                    Icon(
-                        imageVector = Icons.Rounded.ChevronRight,
-                        contentDescription = null,
-                        tint = AppTheme.colors.textMuted,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
+                DebtorGroupAvatar(labels.name)
+                DebtorGroupIdentity(labels, stacked = false, modifier = Modifier.weight(1f))
+                DebtorGroupAmount(labels.amount, stacked = false)
             }
         }
+    }
+}
 
-        AppSurfaceCard(
-            onClick = onShare,
-            shape = AppTheme.shapes.corner16,
-            containerColor = if (hasQrConfigured) AppTheme.colors.ink else AppTheme.colors.surface,
-            border = if (hasQrConfigured) null else BorderStroke(0.5.dp, AppTheme.colors.hairline),
-            modifier = Modifier.size(52.dp),
-        ) {
-            Box(modifier = Modifier.size(52.dp), contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = if (hasQrConfigured) Icons.Rounded.Share else Icons.Rounded.QrCode2,
-                    contentDescription = stringResource(
-                        if (hasQrConfigured) R.string.billsplit_share_qr_image else R.string.billsplit_setup_vietqr_short,
-                    ),
-                    tint = if (hasQrConfigured) AppTheme.colors.onInk else AppTheme.colors.primary,
-                    modifier = Modifier.size(22.dp),
-                )
-            }
+@Composable
+private fun DebtorGroupAvatar(name: String) {
+    val initial = name.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "?"
+    Box(
+        modifier = Modifier
+            .size(44.dp)
+            .clip(CircleShape)
+            .background(AppTheme.colors.primary.copy(alpha = 0.14f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = initial,
+            style = AppTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            color = AppTheme.colors.primary,
+        )
+    }
+}
+
+@Composable
+private fun DebtorGroupIdentity(labels: DebtorGroupLabels, stacked: Boolean, modifier: Modifier) {
+    Column(modifier = modifier) {
+        Text(
+            text = labels.name,
+            style = AppTheme.typography.bodyLarge,
+            fontWeight = FontWeight.SemiBold,
+            color = AppTheme.colors.textPrimary,
+            maxLines = if (stacked) Int.MAX_VALUE else 1,
+            overflow = if (stacked) TextOverflow.Clip else TextOverflow.Ellipsis,
+        )
+        Text(
+            text = labels.count,
+            style = AppTheme.typography.bodySmall,
+            color = AppTheme.colors.textSecondary,
+        )
+    }
+}
+
+@Composable
+private fun DebtorGroupAmount(amount: String, stacked: Boolean) {
+    Row(
+        modifier = if (stacked) Modifier.fillMaxWidth() else Modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(
+            text = amount,
+            modifier = if (stacked) Modifier.weight(1f) else Modifier,
+            style = AppTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
+            fontWeight = FontWeight.Bold,
+            color = AppTheme.colors.primary,
+        )
+        Icon(
+            imageVector = Icons.Rounded.ChevronRight,
+            contentDescription = null,
+            tint = AppTheme.colors.textMuted,
+            modifier = Modifier.size(20.dp),
+        )
+    }
+}
+
+@Composable
+private fun DebtorQrAction(
+    hasQrConfigured: Boolean,
+    onShare: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    AppSurfaceCard(
+        onClick = onShare,
+        shape = AppTheme.shapes.corner16,
+        containerColor = if (hasQrConfigured) AppTheme.colors.ink else AppTheme.colors.surface,
+        border = if (hasQrConfigured) null else BorderStroke(0.5.dp, AppTheme.colors.hairline),
+        modifier = modifier.size(52.dp),
+    ) {
+        Box(modifier = Modifier.size(52.dp), contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = if (hasQrConfigured) Icons.Rounded.Share else Icons.Rounded.QrCode2,
+                contentDescription = stringResource(
+                    if (hasQrConfigured) R.string.billsplit_share_qr_image else R.string.billsplit_setup_vietqr_short,
+                ),
+                tint = if (hasQrConfigured) AppTheme.colors.onInk else AppTheme.colors.primary,
+                modifier = Modifier.size(22.dp),
+            )
         }
     }
 }
