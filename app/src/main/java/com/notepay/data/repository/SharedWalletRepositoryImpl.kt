@@ -32,6 +32,7 @@ import com.notepay.domain.model.WalletType
 import com.notepay.domain.money.Money
 import com.notepay.domain.repository.AuthRepository
 import com.notepay.domain.repository.SharedWalletCurrencyConflictException
+import com.notepay.domain.repository.SharedWalletLedgerConflictException
 import com.notepay.domain.repository.SharedWalletRepository
 import com.notepay.domain.repository.WalletReferencedByDebtException
 import com.notepay.domain.shared.SharedWalletPermissionGuard
@@ -58,6 +59,8 @@ internal interface SharedWalletSyncCursorStore {
     fun getCursorEpochMs(walletRemoteId: String): Long?
     fun setCursorEpochMs(walletRemoteId: String, epochMs: Long)
     fun clearCursor(walletRemoteId: String)
+    fun hardDeleteConflicts(walletRemoteId: String): List<String>
+    fun clearHardDeleteConflict(walletRemoteId: String, transactionRemoteId: String)
 }
 
 internal class SharedPrefsSyncCursorStore(
@@ -79,6 +82,19 @@ internal class SharedPrefsSyncCursorStore(
 
     override fun clearCursor(walletRemoteId: String) {
         prefs.edit { remove(walletRemoteId) }
+    }
+
+    fun rememberHardDeleteConflict(walletRemoteId: String, transactionRemoteId: String) {
+        prefs.edit(commit = true) { putBoolean("delete:$walletRemoteId:$transactionRemoteId", true) }
+    }
+
+    override fun hardDeleteConflicts(walletRemoteId: String): List<String> {
+        val prefix = "delete:$walletRemoteId:"
+        return prefs.all.keys.filter { it.startsWith(prefix) }.map { it.removePrefix(prefix) }
+    }
+
+    override fun clearHardDeleteConflict(walletRemoteId: String, transactionRemoteId: String) {
+        prefs.edit { remove("delete:$walletRemoteId:$transactionRemoteId") }
     }
 
     companion object {
@@ -336,19 +352,24 @@ class SharedWalletRepositoryImpl internal constructor(
         }
         cleanupRemovedSharedWallets(roleByWallet.keys)
         val verifiedWallets = mutableListOf<Wallet>()
-        var hasConflict = false
+        var currencyConflict = false
+        var ledgerConflict = false
         for (remoteWallet in remoteWallets) {
             val role = roleByWallet[remoteWallet.id] ?: continue
             try {
-                verifiedWallets += upsertLocalSharedWallet(
+                val wallet = upsertLocalSharedWallet(
                     remoteId = remoteWallet.id,
                     name = remoteWallet.name,
                     currencyCode = remoteWallet.currency,
                     monthlyBudgetMinor = remoteWallet.monthlyBudgetMinor,
                     role = role,
                 )
+                requireNoHardDeleteConflicts(wallet)
+                verifiedWallets += wallet
             } catch (_: SharedWalletCurrencyConflictException) {
-                hasConflict = true
+                currencyConflict = true
+            } catch (_: SharedWalletLedgerConflictException) {
+                ledgerConflict = true
             }
         }
         val pushResult = outboxProcessor.processPending(
@@ -357,9 +378,14 @@ class SharedWalletRepositoryImpl internal constructor(
         )
         var pulledTransactions = 0
         for (wallet in verifiedWallets) {
-            pulledTransactions += pullWalletTransactions(wallet)
+            try {
+                pulledTransactions += pullWalletTransactions(wallet)
+            } catch (_: SharedWalletLedgerConflictException) {
+                ledgerConflict = true
+            }
         }
-        if (hasConflict) throw SharedWalletCurrencyConflictException()
+        if (ledgerConflict) throw SharedWalletLedgerConflictException()
+        if (currencyConflict) throw SharedWalletCurrencyConflictException()
 
         val backlog = syncOutboxDao.getBacklog(SyncOutboxProcessor.DEFAULT_MAX_RETRIES)
         return SyncSummary(
@@ -404,6 +430,7 @@ class SharedWalletRepositoryImpl internal constructor(
     internal suspend fun pullWalletTransactions(wallet: Wallet): Int {
         val remoteId = wallet.remoteId?.takeIf { it.isNotBlank() } ?: return 0
         if (!remoteGateway.isAvailable) return 0
+        requireNoHardDeleteConflicts(wallet)
 
         val savedCursorMs = cursorStore.getCursorEpochMs(remoteId)
         val updatedAfterIso = savedCursorMs?.let { Instant.fromEpochMilliseconds(it).toString() }
@@ -421,11 +448,7 @@ class SharedWalletRepositoryImpl internal constructor(
                 limit = effectivePageSize,
             )
             if (rows.isNotEmpty()) {
-                runInTransaction {
-                    for (row in rows) {
-                        outboxProcessor.applyRemoteTransaction(row, wallet.id)
-                    }
-                }
+                outboxProcessor.applyRemotePage(rows, wallet)
                 for (row in rows) {
                     val rowUpdatedMs = parseEpochMsOrZero(row.updatedAt)
                     if (rowUpdatedMs > maxUpdatedMs) {
@@ -442,6 +465,18 @@ class SharedWalletRepositoryImpl internal constructor(
             cursorStore.setCursorEpochMs(remoteId, maxUpdatedMs)
         }
         return totalPulled
+    }
+
+    private suspend fun requireNoHardDeleteConflicts(wallet: Wallet) {
+        val remoteId = wallet.remoteId ?: return
+        val dao = database?.transactionDao() ?: return
+        for (transactionRemoteId in cursorStore.hardDeleteConflicts(remoteId)) {
+            val local = dao.getByRemoteId(transactionRemoteId)
+            if (local != null && local.walletId == wallet.id && local.deletedAtEpochMs == null) {
+                throw SharedWalletLedgerConflictException()
+            }
+            cursorStore.clearHardDeleteConflict(remoteId, transactionRemoteId)
+        }
     }
 
     private suspend fun <T> runInTransaction(block: suspend () -> T): T =

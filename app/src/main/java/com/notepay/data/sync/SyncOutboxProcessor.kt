@@ -12,6 +12,8 @@ import com.notepay.data.remote.supabase.dto.RemoteSharedTransactionDto
 import com.notepay.domain.model.Category
 import com.notepay.domain.model.SyncStatus
 import com.notepay.domain.model.TransactionType
+import com.notepay.domain.model.Wallet
+import com.notepay.domain.repository.SharedWalletLedgerConflictException
 import com.notepay.domain.shared.SharedWalletPermissionDeniedException
 import com.notepay.domain.shared.SharedWalletSessionRequiredException
 import kotlinx.coroutines.CancellationException
@@ -270,54 +272,136 @@ class SyncOutboxProcessor internal constructor(
         remote: RemoteSharedTransactionDto,
         localWalletId: Long,
     ): ConflictResolutionOutcome = syncMutex.withLock {
+        runInTransaction {
+            requireMatchingRemoteWallet(localWalletId, remote.walletId)
+            applyRemoteTransactionInTx(remote, localWalletId)
+        }
+    }
+
+    internal suspend fun applyRemotePage(rows: List<RemoteSharedTransactionDto>, wallet: Wallet) = syncMutex.withLock {
+        runInTransaction {
+            val remoteId = requireNotNull(wallet.remoteId)
+            requireMatchingRemoteWallet(wallet.id, remoteId, wallet.currencyCode)
+            for (row in rows) {
+                if (row.walletId != remoteId) throw SharedWalletLedgerConflictException()
+                applyRemoteTransactionInTx(row, wallet.id)
+            }
+        }
+    }
+
+    internal suspend fun applyRemoteDelete(remoteTransactionId: String, remoteWalletId: String, localWalletId: Long) =
+        syncMutex.withLock {
+            runInTransaction {
+                requireMatchingRemoteWallet(localWalletId, remoteWalletId)
+                val existing = transactionDao.getByRemoteId(remoteTransactionId) ?: return@runInTransaction
+                if (existing.walletId != localWalletId) throw SharedWalletLedgerConflictException()
+                val queuedStatus = existing.operationId?.let { outboxDao.getByOperationId(it)?.status }
+                val hasUnfinishedOperation = queuedStatus == SyncOutboxEntity.STATUS_PENDING ||
+                    queuedStatus == SyncOutboxEntity.STATUS_FAILED
+                if (existing.syncStatus == SyncStatus.PENDING.name ||
+                    existing.syncStatus == SyncStatus.FAILED.name ||
+                    hasUnfinishedOperation
+                ) {
+                    throw SharedWalletLedgerConflictException()
+                }
+                requireNoFinancialLinks(existing.id)
+                val now = nowEpochMs()
+                transactionDao.markSoftDeleted(existing.id, now, now, SyncStatus.SYNCED.name)
+            }
+        }
+
+    private suspend fun requireMatchingRemoteWallet(localId: Long, remoteId: String, expectedCurrency: String? = null) {
+        val db = database ?: return
+        val wallet = db.walletDao().getById(localId) ?: throw SharedWalletLedgerConflictException()
+        val bindingMatches = wallet.isShared && wallet.remoteId == remoteId
+        val currencyMatches = expectedCurrency == null || wallet.currencyCode.equals(expectedCurrency, ignoreCase = true)
+        if (!bindingMatches || !currencyMatches || wallet.syncStatus == SyncStatus.FAILED.name) {
+            throw SharedWalletLedgerConflictException()
+        }
+    }
+
+    private suspend fun requireNoFinancialLinks(transactionId: Long) {
+        val db = database ?: return
+        if (db.debtDao().hasPaymentForTransaction(transactionId) ||
+            db.billSplitDao().hasReconciliationForTransaction(transactionId)
+        ) {
+            throw SharedWalletLedgerConflictException()
+        }
+    }
+
+    private suspend fun applyRemoteTransactionInTx(
+        remote: RemoteSharedTransactionDto,
+        localWalletId: Long,
+    ): ConflictResolutionOutcome {
         val remoteUpdatedMs = parseEpochMsOrZero(remote.updatedAt)
         val remoteOccurredMs = parseEpochMsOrZero(remote.occurredAt).takeIf { it > 0L } ?: nowEpochMs()
         val remoteDeletedMs = remote.deletedAt?.let(::parseEpochMsOrZero)?.takeIf { it > 0L }
 
-        runInTransaction {
-            val existing = remote.id?.let { transactionDao.getByRemoteId(it) }
-                ?: transactionDao.getByOperationId(remote.operationId)
+        val existing = findMatchingTransaction(remote, localWalletId)
 
-            if (shouldKeepLocalVersion(existing, remote.operationId, remoteUpdatedMs)) {
-                return@runInTransaction ConflictResolutionOutcome.KEPT_LOCAL_NEWER
-            }
-
-            val normalizedType = if (remote.type.equals(TransactionType.INCOME.name, ignoreCase = true)) {
-                TransactionType.INCOME.name
-            } else {
-                TransactionType.EXPENSE.name
-            }
-            val normalizedCategory = Category.safeValueOf(remote.categoryId).id
-
-            val merged = TransactionEntity(
-                id = existing?.id ?: 0L,
-                amountCents = remote.amountMinor.coerceAtLeast(1L),
-                type = normalizedType,
-                category = normalizedCategory,
-                note = remote.note.take(MAX_NOTE_LENGTH),
-                occurredAt = remoteOccurredMs,
-                walletId = localWalletId,
-                createdAt = existing?.createdAt ?: remoteOccurredMs,
-                isAutoCapture = existing?.isAutoCapture ?: false,
-                isInternalTransfer = existing?.isInternalTransfer ?: false,
-                transferGroupId = existing?.transferGroupId,
-                remoteId = remote.id ?: existing?.remoteId,
-                operationId = remote.operationId,
-                syncStatus = SyncStatus.SYNCED.name,
-                createdByUserId = remote.createdBy ?: existing?.createdByUserId,
-                createdByName = remote.createdByName.ifBlank { existing?.createdByName.orEmpty() }
-                    .ifBlank { null },
-                updatedAtEpochMs = maxOf(remoteUpdatedMs, existing?.updatedAtEpochMs ?: 0L),
-                deletedAtEpochMs = remoteDeletedMs,
-            )
-            transactionDao.upsert(merged)
-
-            when {
-                remoteDeletedMs != null -> ConflictResolutionOutcome.SOFT_DELETED
-                existing == null -> ConflictResolutionOutcome.INSERTED
-                else -> ConflictResolutionOutcome.UPDATED_FROM_REMOTE
-            }
+        if (shouldKeepLocalVersion(existing, remote.operationId, remoteUpdatedMs)) {
+            return ConflictResolutionOutcome.KEPT_LOCAL_NEWER
         }
+
+        val normalizedType = if (remote.type.equals(TransactionType.INCOME.name, ignoreCase = true)) {
+            TransactionType.INCOME.name
+        } else {
+            TransactionType.EXPENSE.name
+        }
+        val normalizedCategory = Category.safeValueOf(remote.categoryId).id
+
+        val merged = TransactionEntity(
+            id = existing?.id ?: 0L,
+            amountCents = remote.amountMinor.coerceAtLeast(1L),
+            type = normalizedType,
+            category = normalizedCategory,
+            note = remote.note.take(MAX_NOTE_LENGTH),
+            occurredAt = remoteOccurredMs,
+            walletId = localWalletId,
+            createdAt = existing?.createdAt ?: remoteOccurredMs,
+            isAutoCapture = existing?.isAutoCapture ?: false,
+            isInternalTransfer = existing?.isInternalTransfer ?: false,
+            transferGroupId = existing?.transferGroupId,
+            remoteId = remote.id ?: existing?.remoteId,
+            operationId = remote.operationId,
+            syncStatus = SyncStatus.SYNCED.name,
+            createdByUserId = remote.createdBy ?: existing?.createdByUserId,
+            createdByName = remote.createdByName.ifBlank { existing?.createdByName.orEmpty() }
+                .ifBlank { null },
+            updatedAtEpochMs = maxOf(remoteUpdatedMs, existing?.updatedAtEpochMs ?: 0L),
+            deletedAtEpochMs = remoteDeletedMs,
+        )
+        if (existing != null) {
+            val changesAmountOrType = existing.amountCents != remote.amountMinor ||
+                !existing.type.equals(remote.type, ignoreCase = true)
+            val changesDeletion = existing.deletedAtEpochMs != merged.deletedAtEpochMs ||
+                (remote.deletedAt != null && remoteDeletedMs == null)
+            val changesDateOrDeletion = existing.occurredAt != merged.occurredAt || changesDeletion
+            if (changesAmountOrType || changesDateOrDeletion) requireNoFinancialLinks(existing.id)
+        }
+        transactionDao.upsert(merged)
+
+        return when {
+            remoteDeletedMs != null -> ConflictResolutionOutcome.SOFT_DELETED
+            existing == null -> ConflictResolutionOutcome.INSERTED
+            else -> ConflictResolutionOutcome.UPDATED_FROM_REMOTE
+        }
+    }
+
+    private suspend fun findMatchingTransaction(
+        remote: RemoteSharedTransactionDto,
+        localWalletId: Long,
+    ): TransactionEntity? {
+        val byRemoteId = remote.id?.let { transactionDao.getByRemoteId(it) }
+        val byOperationId = transactionDao.getByOperationId(remote.operationId)
+        val matchesDifferentRows = byRemoteId != null && byOperationId != null && byRemoteId.id != byOperationId.id
+        val operationRemoteId = byOperationId?.remoteId
+        val operationAlreadyBound = operationRemoteId != null && remote.id != null && operationRemoteId != remote.id
+        val existing = byRemoteId ?: byOperationId
+        if (matchesDifferentRows || operationAlreadyBound || (existing != null && existing.walletId != localWalletId)) {
+            throw SharedWalletLedgerConflictException()
+        }
+        return existing
     }
 
     private fun shouldKeepLocalVersion(

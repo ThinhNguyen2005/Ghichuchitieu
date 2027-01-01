@@ -6,6 +6,7 @@ import androidx.room.Room
 import com.google.common.truth.Truth.assertThat
 import com.notepay.data.local.NotePayDatabase
 import com.notepay.data.local.entity.DebtEntity
+import com.notepay.data.local.entity.DebtPaymentEntity
 import com.notepay.data.local.entity.SyncOutboxEntity
 import com.notepay.data.local.entity.TransactionEntity
 import com.notepay.data.local.entity.WalletEntity
@@ -22,6 +23,7 @@ import com.notepay.domain.model.SharedWalletRole
 import com.notepay.domain.model.SyncStatus
 import com.notepay.domain.repository.AuthRepository
 import com.notepay.domain.repository.SharedWalletCurrencyConflictException
+import com.notepay.domain.repository.SharedWalletLedgerConflictException
 import com.notepay.domain.shared.SharedWalletPermissionGuard
 import io.github.jan.supabase.SupabaseClient
 import io.mockk.coVerify
@@ -179,6 +181,56 @@ class SharedWalletSyncCursorTest {
         assertThat(demoted.syncStatus).isEqualTo(SyncStatus.LOCAL_ONLY.name)
         coVerify(exactly = 1) { realtimeManager.stopForWallet("remote-last") }
         assertThat(cursorStore.getCursorEpochMs("remote-last")).isNull()
+    }
+
+    @Test
+    fun repaymentConflictRollsBackThePageWithoutAdvancingCursorOrSkippingOtherWallets() = runTest {
+        val walletA = insertSharedWallet("remote-a", SharedWalletRole.OWNER)
+        val walletB = insertSharedWallet("remote-b", SharedWalletRole.OWNER)
+        val existingTime = Instant.parse("2026-09-15T10:00:00Z").toEpochMilliseconds()
+        val linked = TransactionEntity(
+            amountCents = 500L, type = "INCOME", category = "INCOME_OTHER", note = "Synthetic repayment",
+            occurredAt = existingTime, walletId = walletA, createdAt = existingTime, remoteId = "tx-payment",
+            operationId = "op-tx-payment", syncStatus = SyncStatus.SYNCED.name, updatedAtEpochMs = existingTime,
+        )
+        val linkedId = database.transactionDao().upsert(linked)
+        val debtId = database.debtDao().insertDebt(
+            DebtEntity(personName = "Synthetic", type = "LEND", originalAmountCents = 5_000L, walletId = walletA, createdAt = existingTime),
+        )
+        database.debtDao().insertPayment(
+            DebtPaymentEntity(debtId = debtId, amountCents = 500L, walletId = walletA, paidAt = existingTime, transactionId = linkedId),
+        )
+        val conflicting = remoteTx("tx-payment", "remote-a", "2026-09-15T10:00:02Z").copy(
+            type = "INCOME", amountMinor = 600L, occurredAt = "2026-09-15T10:00:00Z",
+        )
+        val gateway = FakePaginatedGateway(listOf(
+            remoteTx("ordinary-a", "remote-a", "2026-09-15T10:00:01Z"), conflicting,
+            remoteTx("ordinary-b", "remote-b", "2026-09-15T10:00:03Z"),
+        ))
+        val walletIds = listOf("remote-a", "remote-b")
+        val memberships = walletIds.map { RemoteSharedWalletMemberDto(it, "uid-1", role = "OWNER") }
+        val metadata = walletIds.map { RemoteSharedWalletDto(it, "Synthetic $it") }
+        cursorStore.setCursorEpochMs("remote-a", existingTime)
+
+        val repository = newRepository(gateway)
+        assertFailsWith<SharedWalletLedgerConflictException> { repository.syncVerifiedWallets(memberships, metadata) }
+        assertThat(database.transactionDao().getById(linkedId)).isEqualTo(linked.copy(id = linkedId))
+        assertThat(database.transactionDao().getByRemoteId("ordinary-a")).isNull()
+        assertThat(cursorStore.getCursorEpochMs("remote-a")).isEqualTo(existingTime)
+        assertThat(database.transactionDao().getByRemoteId("ordinary-b")?.walletId).isEqualTo(walletB)
+        assertThat(cursorStore.getCursorEpochMs("remote-b")).isNotNull()
+
+        // A subsequent sync cannot read a hard-deleted row back through the gateway.
+        cursorStore.rememberHardDeleteConflict("remote-a", "tx-payment")
+        gateway.allRows.remove(conflicting)
+        gateway.requests.clear()
+        assertFailsWith<SharedWalletLedgerConflictException> {
+            newRepository(gateway).syncVerifiedWallets(memberships, metadata)
+        }
+        assertThat(gateway.requests.map { it.walletRemoteId }).containsExactly("remote-b")
+        assertThat(SharedPrefsSyncCursorStore(context).hardDeleteConflicts("remote-a")).containsExactly("tx-payment")
+        assertThat(database.transactionDao().getById(linkedId)).isEqualTo(linked.copy(id = linkedId))
+        assertThat(cursorStore.getCursorEpochMs("remote-a")).isEqualTo(existingTime)
     }
 
     @Test
