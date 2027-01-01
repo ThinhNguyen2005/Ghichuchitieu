@@ -9,6 +9,10 @@ import com.notepay.BuildConfig
 import com.notepay.R
 import com.notepay.data.datastore.AiSettingsDataStore
 import com.notepay.data.security.JvmAesGcmSecretCipher
+import com.notepay.domain.ingestion.ParsedTransactionResult
+import com.notepay.domain.ingestion.RawTransactionPayload
+import com.notepay.domain.ingestion.TransactionAnalyzer
+import com.notepay.domain.ingestion.TransactionInputSource
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
@@ -69,9 +73,13 @@ class ReceiptScanConsentTest {
         coEvery { advisor.captureReceiptConsentRevision() } returns 1L
         val scanner = LocalTransactionImageScanner(RuntimeEnvironment.getApplication(), advisor, Dispatchers.Default)
         val uri = receiptImageUri()
-        val source = listOf("Số tài khoản 123456789", "Biên lai mẫu")
+        val source = listOf("TRACE QZXCVBNM", "Synthetic receipt")
         val rawText = source.joinToString("\n")
-        val redactedEcho = ReceiptOcrPiiRedactor.redact(rawText).replace("\n", "   ")
+        val payload = RawTransactionPayload(rawText = rawText, source = TransactionInputSource.OCR_SCREENSHOT)
+        assertThat(TransactionAnalyzer.analyze(payload)).isInstanceOf(ParsedTransactionResult.Unrecognized::class.java)
+        val redactedText = ReceiptOcrPiiRedactor.redact(rawText)
+        assertThat(redactedText).doesNotContain("QZXCVBNM")
+        val redactedEcho = redactedText.replace("\n", "   ")
 
         val expectedNote = "Cửa hàng mẫu"
         for ((merchant, note) in listOf(expectedNote to rawText, redactedEcho to expectedNote)) {
@@ -85,6 +93,7 @@ class ReceiptScanConsentTest {
             assertThat(result.amountInput).isEqualTo("500")
             assertThat(result.note).isEqualTo(expectedNote)
         }
+        coVerify(exactly = 2) { advisor.extractReceiptInfo(rawText, 1L) }
     }
 
     @Test

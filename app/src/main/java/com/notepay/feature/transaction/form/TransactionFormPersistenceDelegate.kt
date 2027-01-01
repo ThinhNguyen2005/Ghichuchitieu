@@ -4,6 +4,7 @@ import com.notepay.domain.model.ReconciledTransactionException
 import android.content.Context
 import android.net.Uri
 import com.notepay.R
+import com.notepay.ai.LocalImageScanResult
 import com.notepay.ai.LocalTransactionImageScanner
 import com.notepay.core.designsystem.feedback.FeedbackDuration
 import com.notepay.core.designsystem.feedback.FeedbackType
@@ -90,23 +91,11 @@ internal class TransactionFormPersistenceDelegate(
                     return@launch
                 }
 
-                val parsed = result.amountInput?.let(AmountParser::parse)
-                val acceptedAmount = parsed?.takeIf { it.amount != null && !amountEditedDuringScan }
-                val feedback = when {
-                    acceptedAmount != null -> UiFeedback(message = result.message, type = FeedbackType.Success)
-                    result.isAiKeyOrQuotaError -> UiFeedback(
-                        message = result.message,
-                        type = FeedbackType.Error,
-                        actionLabel = context.getString(R.string.action_open_ai_settings),
-                        duration = FeedbackDuration.Long,
-                    )
-                    parsed == null -> UiFeedback(message = result.message, type = FeedbackType.Warning)
-                    amountEditedDuringScan -> null
-                    else -> UiFeedback(
-                        message = context.getString(R.string.image_scan_amount_not_found),
-                        type = FeedbackType.Warning,
-                    )
-                }
+                val acceptedAmount = result.amountInput
+                    ?.takeUnless { amountEditedDuringScan }
+                    ?.let(AmountParser::parse)
+                    ?.takeIf { it.amount != null }
+                val feedback = feedbackForScan(result, amountAccepted = acceptedAmount != null)
                 val scanNote = result.note?.takeIf { it.isNotBlank() }?.take(Transaction.MAX_NOTE_LENGTH)
                 val draft = state.updateAndGet { current ->
                     val note = if (current.note.isBlank() && !noteEditedDuringScan) scanNote ?: current.note else current.note
@@ -140,6 +129,22 @@ internal class TransactionFormPersistenceDelegate(
             }
             scanFeedback?.let { emitFeedback(it) }
         }
+    }
+
+    private fun feedbackForScan(result: LocalImageScanResult, amountAccepted: Boolean): UiFeedback? = when {
+        amountAccepted -> UiFeedback(message = result.message, type = FeedbackType.Success)
+        result.isAiKeyOrQuotaError -> UiFeedback(
+            message = result.message,
+            type = FeedbackType.Error,
+            actionLabel = context.getString(R.string.action_open_ai_settings),
+            duration = FeedbackDuration.Long,
+        )
+        result.amountInput == null -> UiFeedback(message = result.message, type = FeedbackType.Warning)
+        amountEditedDuringScan -> null
+        else -> UiFeedback(
+            message = context.getString(R.string.image_scan_amount_not_found),
+            type = FeedbackType.Warning,
+        )
     }
 
     fun saveNew(
