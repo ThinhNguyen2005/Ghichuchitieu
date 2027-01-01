@@ -1,6 +1,7 @@
 package com.notepay.domain.shared
 
 import com.notepay.domain.model.SharedWalletRole
+import com.notepay.domain.model.SyncStatus
 import com.notepay.domain.model.Transaction
 import com.notepay.domain.model.Wallet
 
@@ -16,6 +17,7 @@ object SharedWalletPermissionGuard {
 
     fun canAddTransaction(wallet: Wallet): Boolean {
         if (!wallet.isShared) return true
+        if (wallet.syncStatus == SyncStatus.FAILED) return false
         return wallet.sharedRole == SharedWalletRole.OWNER ||
             wallet.sharedRole == SharedWalletRole.EDITOR
     }
@@ -26,6 +28,7 @@ object SharedWalletPermissionGuard {
         currentUserId: String?,
     ): Boolean {
         if (!wallet.isShared) return true
+        if (wallet.syncStatus == SyncStatus.FAILED) return false
         return when (wallet.sharedRole) {
             SharedWalletRole.OWNER -> true
             SharedWalletRole.EDITOR -> {
