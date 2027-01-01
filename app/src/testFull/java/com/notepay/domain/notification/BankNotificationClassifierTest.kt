@@ -70,6 +70,49 @@ class BankNotificationClassifierTest {
     }
 
     @Test
+    fun `explicit non posted status is rejected even with learned approval`() {
+        val packageName = KnownBankApps.MBBANK_PACKAGE
+        val postedFields = "TK: xxxx1234\nGD: -50,000 VND\nSD: 1,000,000 VND"
+        listOf(
+            "Giao dịch bị từ chối" to postedFields,
+            "MB Bank: Giao dịch không thành công" to postedFields,
+            "Giao dịch ko thành công" to postedFields,
+            "Giao dịch đã bị hủy" to postedFields,
+            "Bank" to "$postedFields\nTrạng thái: Đang xử lý",
+            "Bank" to "$postedFields | Trang thai: chua thanh cong",
+            "Bank" to "$postedFields\nTrạng thái: Đã huỷ",
+            "Bank" to "$postedFields\nTrạng thái: Chờ duyệt",
+            "Bank" to "Transaction failed\n$postedFields",
+            "Bank" to "$postedFields\nStatus: Pending",
+            "Bank" to "$postedFields\nStatus: Cancelled",
+        ).forEach { (title, body) ->
+            assertThat(BankNotificationClassifier.classify(packageName, title, body).decision)
+                .isEqualTo(NotificationDecision.REJECTED)
+            val approved = BankNotificationClassifier.classify(
+                packageName,
+                title,
+                body,
+                learnedDecision = LearnedNotificationDecision.APPROVED,
+                learnedFingerprint = NotificationFingerprint.create(packageName, body),
+            )
+            assertThat(approved.decision).isEqualTo(NotificationDecision.REJECTED)
+        }
+    }
+
+    @Test
+    fun `confirmed refund can mention earlier failures in its memo`() {
+        val result = BankNotificationClassifier.classify(
+            KnownBankApps.MBBANK_PACKAGE,
+            "Hoàn tiền giao dịch",
+            "TK: xxxx1234\nGD: +50,000 VND\nND: Hoàn tiền giao dịch bị từ chối",
+        )
+
+        assertThat(result.decision).isEqualTo(NotificationDecision.CONFIRMED)
+        assertThat(result.parsed?.type).isEqualTo(TransactionType.INCOME)
+        assertThat(result.parsed?.amount).isEqualTo(Money.fromMajorUnit(50_000L))
+    }
+
+    @Test
     fun `pending unverified banks and missing direction require approval matched by fingerprint`() {
         val genericBody = "TK: xxxx1234\nGD: +50,000 VND\nSD: 2,000,000 VND\nND: Chuyen khoan"
         listOf("com.bidv.smartbanking", "com.acb.dcb").forEach { packageName ->
@@ -87,7 +130,7 @@ class BankNotificationClassifierTest {
             assertThat(learned.decision).isEqualTo(NotificationDecision.CONFIRMED)
         }
 
-        val noDirBody = "TK: xxxx1234\nSố tiền GD: 50,000 VND\nSố dư: 2,000,000 VND\nNội dung: Chuyển khoản"
+        val noDirBody = "TK: xxxx1234\nSố tiền GD: 50,000 VND\nSố dư: 2,000,000 VND\nLoại giao dịch: Chuyển khoản"
         val noDirResult = BankNotificationClassifier.classify(KnownBankApps.TPBANK_PACKAGE, "TPBank", noDirBody)
         assertThat(noDirResult.decision).isEqualTo(NotificationDecision.PENDING)
         assertThat(noDirResult.parsed?.amount).isEqualTo(Money(50_000_00))
@@ -111,6 +154,18 @@ class BankNotificationClassifierTest {
                 learnedFingerprint = fingerprint,
             ).decision,
         ).isEqualTo(NotificationDecision.PENDING)
+    }
+
+    @Test
+    fun `known unverified sender prefix remains eligible for pending review`() {
+        val result = BankNotificationClassifier.classify(
+            "com.bidv.smartbanking",
+            "BIDV",
+            "TK: xxxx1234\nBIDV: GD: -50,000 VND",
+        )
+
+        assertThat(result.decision).isEqualTo(NotificationDecision.PENDING)
+        assertThat(result.parsed?.amount).isEqualTo(Money.fromMajorUnit(50_000L))
     }
 
     @Test

@@ -1,5 +1,6 @@
 package com.notepay.domain.notification
 
+import com.notepay.core.common.util.StringUtils
 import com.notepay.data.datastore.KnownBankApps
 import java.security.MessageDigest
 import java.util.Locale
@@ -127,6 +128,23 @@ object NotificationFingerprint {
 }
 
 object BankNotificationClassifier {
+    private const val NON_POSTED_STATUS = "(?:" +
+        """(?:bi$NOTIFICATION_HORIZONTAL_SPACE+)?tu$NOTIFICATION_HORIZONTAL_SPACE+choi|that$NOTIFICATION_HORIZONTAL_SPACE+bai|""" +
+        """(?:chua|khong|ko)$NOTIFICATION_HORIZONTAL_SPACE+thanh$NOTIFICATION_HORIZONTAL_SPACE+cong|""" +
+        """(?:dang|cho)$NOTIFICATION_HORIZONTAL_SPACE+xu$NOTIFICATION_HORIZONTAL_SPACE+ly|cho$NOTIFICATION_HORIZONTAL_SPACE+duyet|""" +
+        """(?:da$NOTIFICATION_HORIZONTAL_SPACE+)?(?:bi$NOTIFICATION_HORIZONTAL_SPACE+)?huy|""" +
+        """declined|failed|pending|processing|unsuccessful|cancelled|canceled)\b"""
+    private const val STATUS_LABEL =
+        """(?:trang$NOTIFICATION_HORIZONTAL_SPACE+thai|status|giao$NOTIFICATION_HORIZONTAL_SPACE+dich|transaction|gd)(?:$NOTIFICATION_HORIZONTAL_SPACE*:$NOTIFICATION_HORIZONTAL_SPACE*|$NOTIFICATION_HORIZONTAL_SPACE+)"""
+    private val nonPostedTitle = Regex(
+        """^$NOTIFICATION_HORIZONTAL_SPACE*$optionalBankSenderPrefix(?:$STATUS_LABEL)?$NON_POSTED_STATUS""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val nonPostedBodyStatus = Regex(
+        """(?:^|[\r\n|])$NOTIFICATION_HORIZONTAL_SPACE*$optionalBankSenderPrefix$STATUS_LABEL$NON_POSTED_STATUS""",
+        RegexOption.IGNORE_CASE,
+    )
+
     private val hardRejectPatterns = listOf(
         Regex("\\b(otp|one[- ]time password)\\b", RegexOption.IGNORE_CASE),
         Regex("mã\\s+(xác\\s+thực|otp)|ma\\s+(xac\\s+thuc|otp)", RegexOption.IGNORE_CASE),
@@ -156,6 +174,11 @@ object BankNotificationClassifier {
         }
         if (hardRejectPatterns.any { it.containsMatchIn(text) || it.containsMatchIn(title.orEmpty()) }) {
             return rejected(primaryPackageName, fingerprint, dedupeKey, "hard_reject_content")
+        }
+        if (nonPostedTitle.containsMatchIn(StringUtils.removeVietnameseAccents(title)) ||
+            nonPostedBodyStatus.containsMatchIn(StringUtils.removeVietnameseAccents(text))
+        ) {
+            return rejected(primaryPackageName, fingerprint, dedupeKey, "non_posted_transaction_status")
         }
 
         val parsed = NotificationParser.parse(title, text)

@@ -88,6 +88,72 @@ class NotificationParserTest {
     }
 
     @Test
+    fun `bank parser rejects malformed amounts and unsupported currency boundaries`() {
+        listOf(
+            "GD: -12.50 VND",
+            "GD: -500\n100 VND",
+            "GD: -500\nVND",
+            "GD: -1,234.567 VND",
+            "GD: -1 234 56 VND",
+            "GD: -50,000 VNDX",
+            "GD: -50,000 USD",
+            "GD: -50,000 đồng địa phương",
+        ).forEach { fields ->
+            assertThat(NotificationParser.parse("Bank", "TK: xxxx1234\n$fields")).isNull()
+        }
+    }
+
+    @Test
+    fun `bank parser rejects competing posted fields and memo only amounts`() {
+        listOf(
+            "GD: -500 VND\nGD: +100 VND",
+            "GD: -500 USD\nGD: -100 VND",
+            "ND: GD: -50,000 VND",
+            "Nội dung GD: PS: -50,000 VND",
+        ).forEach { fields ->
+            assertThat(NotificationParser.parse("Bank", "TK: xxxx1234\n$fields")).isNull()
+        }
+    }
+
+    @Test
+    fun `bank parser accepts consistent grouping and ignores a memo amount`() {
+        for (input in listOf("1234567", "1.234.567", "1,234,567", "1 234 567", "1\u00A0234\u202F567")) {
+            val result = checkNotNull(
+                NotificationParser.parse("Bank", "TK: xxxx1234 | ND: GD: -500 VND | GD: + $input đ"),
+            )
+            assertThat(result.amount).isEqualTo(Money.fromMajorUnit(1_234_567L))
+            assertThat(result.type).isEqualTo(TransactionType.INCOME)
+        }
+    }
+
+    @Test
+    fun `unsigned bank amount takes its direction from a transaction field only`() {
+        val fields = "TK: xxxx1234\nGD: 50,000 VND"
+        assertThat(NotificationParser.parse("Bank", "$fields\nND: Nhận tiền")).isNull()
+        assertThat(NotificationParser.parse("Bank", "$fields\nND: Ghi nợ")).isNull()
+        val result = checkNotNull(
+            NotificationParser.parse("Bank", "$fields\nLoại giao dịch: Ghi có\nND: Ghi nợ"),
+        )
+        assertThat(result.type).isEqualTo(TransactionType.INCOME)
+        assertThat(result.hasExplicitDirection).isFalse()
+        assertThat(
+            NotificationParser.parse("Bank", "$fields\nLoại giao dịch: Ghi có | Direction: Debit"),
+        ).isNull()
+    }
+
+    @Test
+    fun `bank parser rejects a signed amount that contradicts its direction field`() {
+        for ((sign, field) in listOf("+" to "Loại giao dịch: Ghi nợ", "-" to "Direction: Credit")) {
+            assertThat(NotificationParser.parse("Bank", "TK: xxxx1234\nGD: ${sign}50,000 VND\n$field")).isNull()
+        }
+        val result = checkNotNull(
+            NotificationParser.parse("Bank", "TK: xxxx1234\nGD: +50,000 VND\nLoại giao dịch: Ghi có"),
+        )
+        assertThat(result.type).isEqualTo(TransactionType.INCOME)
+        assertThat(result.hasExplicitDirection).isTrue()
+    }
+
+    @Test
     fun `parseMomoMerchantNoteUsesTransactionNotePolicy`() {
         val merchant = "A".repeat(Transaction.MAX_NOTE_LENGTH + 20)
         val result = NotificationParser.parse(
