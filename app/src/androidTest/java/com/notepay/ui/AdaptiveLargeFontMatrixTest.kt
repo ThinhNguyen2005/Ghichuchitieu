@@ -69,8 +69,14 @@ import com.notepay.core.navigation.NotePayBottomBar
 import com.notepay.core.navigation.NotePayNavigationRail
 import com.notepay.core.navigation.Route
 import com.notepay.core.platform.LocaleHelper
+import com.notepay.domain.model.Debt
+import com.notepay.domain.model.DebtPayment
+import com.notepay.domain.model.DebtType
+import com.notepay.domain.model.DebtWithHistory
 import com.notepay.domain.money.Money
+import com.notepay.feature.debt.management.component.DebtItemCard
 import kotlin.math.abs
+import kotlin.time.Instant
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -152,6 +158,49 @@ class AdaptiveLargeFontMatrixTest {
         composeRule.onNodeWithText(localizedString(config.language, R.string.billsplit_save_invoice_split))
             .performClick()
         composeRule.runOnIdle { assertEquals(1, clicks) }
+    }
+
+    @Test
+    fun debtCardAmounts_remainReadableAtLargeFontScales() {
+        val date = Instant.fromEpochMilliseconds(0L)
+        val item = DebtWithHistory(
+            debt = Debt(
+                id = 1L,
+                personName = "Demo",
+                type = DebtType.LEND,
+                originalAmount = Money.fromMajorUnit(999_999_999_999L),
+                createdAt = date,
+            ),
+            payments = listOf(
+                DebtPayment(debtId = 1L, amount = Money.fromMajorUnit(400_000_000_000L), paidAt = date),
+            ),
+        )
+        val amounts = mapOf(
+            R.string.debt_card_remaining to item.remainingAmount,
+            R.string.debt_card_paid to item.totalPaid,
+            R.string.debt_card_total to item.debt.originalAmount,
+        )
+        val matrix = buildMatrix(widths = listOf(COMPACT_WIDTH, STANDARD_WIDTH)).filter { it.fontScale >= 1.3f }
+        var config by mutableStateOf(matrix.first())
+        composeRule.setContent {
+            AdaptiveMatrixHost(config = config) {
+                DebtItemCard(item = item, onClick = {}, modifier = Modifier.padding(horizontal = 16.dp))
+            }
+        }
+
+        matrix.forEach { current ->
+            config = current
+            composeRule.waitForIdle()
+            val label = current.label("debt_card")
+            val container = measuredContainer(current, label)
+            val localized = LocaleHelper.localizedContext(context, current.language)
+            amounts.forEach { (resId, amount) ->
+                val text = localized.getString(resId, MoneyFormatter.format(amount))
+                val node = composeRule.onNodeWithText(text, useUnmergedTree = true).assertIsDisplayed()
+                assertContainedIn(container, node.fetchSemanticsNode(), "$label[$resId]")
+                assertNoTextOverflow(node, "$label[$resId]")
+            }
+        }
     }
 
     @Test

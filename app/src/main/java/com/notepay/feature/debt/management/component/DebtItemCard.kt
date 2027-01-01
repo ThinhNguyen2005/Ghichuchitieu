@@ -7,6 +7,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -60,6 +62,7 @@ import kotlin.time.Instant
  * - Thanh tiến độ 6dp bo capsule.
  * - Huy hiệu trạng thái kết hợp đủ icon + chữ + màu.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DebtItemCard(
     item: DebtWithHistory,
@@ -211,27 +214,22 @@ fun DebtItemCard(
                 trackColor = MaterialTheme.colorScheme.surfaceVariant,
             )
 
-            // Bottom numbers: Remaining / Paid / Total với font Inter tnum
-            // Cụm "Đã trả" và "Gốc" được xếp dọc ở mép phải để không bị tràn màn hình khi fontScale 1.3x - 2.0x
-            Row(
+            // Giữ hai cụm cùng hàng khi đủ chỗ, xuống hàng trước khi phải cắt số tiền.
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.Bottom
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                itemVerticalAlignment = Alignment.Bottom,
             ) {
-                Column(modifier = Modifier.weight(1f, fill = false)) {
-                    Text(
-                        text = stringResource(
-                            R.string.debt_card_remaining,
-                            MoneyFormatter.format(item.remainingAmount)
-                        ),
-                        style = AppTheme.typography.amountRow,
-                        color = if (item.isFullyPaid) MaterialTheme.colorScheme.onSurfaceVariant else typeColor,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = stringResource(
+                        R.string.debt_card_remaining,
+                        MoneyFormatter.format(item.remainingAmount)
+                    ),
+                    modifier = Modifier.padding(end = 8.dp),
+                    style = AppTheme.typography.amountRow,
+                    color = if (item.isFullyPaid) MaterialTheme.colorScheme.onSurfaceVariant else typeColor,
+                )
 
                 Column(horizontalAlignment = Alignment.End) {
                     if (item.totalPaid.amountInCents > 0L) {
@@ -244,8 +242,6 @@ fun DebtItemCard(
                                 fontFeatureSettings = "tnum"
                             ),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
                         )
                     }
                     Text(
@@ -257,8 +253,6 @@ fun DebtItemCard(
                             fontFeatureSettings = "tnum"
                         ),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
