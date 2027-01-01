@@ -16,7 +16,6 @@ import com.notepay.data.local.entity.WalletEntity
 import com.notepay.data.repository.CategoryRepositoryImpl
 import com.notepay.domain.model.AccountNature
 import com.notepay.domain.model.Category
-import com.notepay.domain.model.DebtType
 import com.notepay.domain.model.TransactionType
 import com.notepay.domain.model.WalletType
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -59,6 +58,7 @@ class DataImporter @Inject constructor(
         require(version in 1..BACKUP_VERSION) { context.getString(R.string.backup_version_incompatible, version) }
 
         val data = root.getJSONObject("data")
+        requireUniquePositiveIds(data)
         validateBackupData(data)
         val customCategories = parseCustomCategories(data)
 
@@ -253,10 +253,7 @@ class DataImporter @Inject constructor(
             validateReconciliationLinks(data)
         }
         if (data.has("subscriptions")) data.getJSONArray("subscriptions")
-        val debtIds = if (data.has("debts")) validateDebts(data.getJSONArray("debts"), walletIds) else emptySet()
-        if (data.has("debtPayments")) {
-            validateDebtPayments(data.getJSONArray("debtPayments"), debtIds, transactionIds, walletIds)
-        }
+        validateBackupDebts(data, walletIds, context)
         if (data.has("customCategories")) data.getJSONArray("customCategories")
         if (data.has("preferences")) data.getJSONObject("preferences")
     }
@@ -346,42 +343,6 @@ class DataImporter @Inject constructor(
                 total = Math.addExact(total, split.getLong("amountCents"))
             }
             require(total == income.getLong("amountCents")) { context.getString(R.string.backup_invalid_amount) }
-        }
-    }
-
-    private fun isNonTransferType(transaction: JSONObject, type: TransactionType): Boolean {
-        val hasGroup = !transaction.isNull("transferGroupId") &&
-            transaction.optString("transferGroupId").isNotBlank()
-        return transaction.getString("type") == type.name && !transaction.optBoolean("isInternalTransfer", false) && !hasGroup
-    }
-
-    private fun validateDebts(debts: JSONArray, walletIds: Set<Long>): Set<Long> = buildSet {
-        for (index in 0 until debts.length()) {
-            val debt = debts.getJSONObject(index)
-            val id = debt.getLong("id")
-            DebtType.valueOf(debt.getString("type"))
-            require(debt.getString("personName").isNotBlank()) { context.getString(R.string.backup_invalid_transaction) }
-            require(debt.getLong("originalAmountCents") > 0L) { context.getString(R.string.backup_invalid_amount) }
-            val walletId = if (debt.isNull("walletId")) null else debt.getLong("walletId")
-            require(walletId == null || walletId in walletIds) { context.getString(R.string.backup_invalid_wallet) }
-            add(id)
-        }
-    }
-
-    private fun validateDebtPayments(
-        payments: JSONArray,
-        debtIds: Set<Long>,
-        transactionIds: Set<Long>,
-        walletIds: Set<Long>,
-    ) {
-        for (index in 0 until payments.length()) {
-            val payment = payments.getJSONObject(index)
-            require(payment.getLong("debtId") in debtIds) { context.getString(R.string.backup_invalid_transaction) }
-            require(payment.getLong("amountCents") > 0L) { context.getString(R.string.backup_invalid_amount) }
-            val txId = if (payment.isNull("transactionId")) null else payment.getLong("transactionId")
-            require(txId == null || txId in transactionIds) { context.getString(R.string.backup_invalid_transaction) }
-            val walletId = if (payment.isNull("walletId")) null else payment.getLong("walletId")
-            require(walletId == null || walletId in walletIds) { context.getString(R.string.backup_invalid_wallet) }
         }
     }
 

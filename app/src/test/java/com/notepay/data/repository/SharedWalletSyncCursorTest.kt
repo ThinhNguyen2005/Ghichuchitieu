@@ -5,17 +5,24 @@ import androidx.core.content.edit
 import androidx.room.Room
 import com.google.common.truth.Truth.assertThat
 import com.notepay.data.local.NotePayDatabase
+import com.notepay.data.local.entity.DebtEntity
+import com.notepay.data.local.entity.SyncOutboxEntity
+import com.notepay.data.local.entity.TransactionEntity
 import com.notepay.data.local.entity.WalletEntity
 import com.notepay.data.mapper.WalletMapper
 import com.notepay.data.remote.supabase.SharedTransactionRemoteGateway
 import com.notepay.data.remote.supabase.SupabaseClientProvider
 import com.notepay.data.remote.supabase.dto.RemoteSharedTransactionDto
+import com.notepay.data.remote.supabase.dto.RemoteSharedWalletDto
+import com.notepay.data.remote.supabase.dto.RemoteSharedWalletMemberDto
 import com.notepay.data.sync.SharedWalletRealtimeManager
 import com.notepay.data.sync.SyncOutboxProcessor
 import com.notepay.domain.model.AuthUser
 import com.notepay.domain.model.SharedWalletRole
 import com.notepay.domain.model.SyncStatus
 import com.notepay.domain.repository.AuthRepository
+import com.notepay.domain.repository.SharedWalletCurrencyConflictException
+import com.notepay.domain.shared.SharedWalletPermissionGuard
 import io.github.jan.supabase.SupabaseClient
 import io.mockk.coVerify
 import io.mockk.mockk
@@ -174,6 +181,80 @@ class SharedWalletSyncCursorTest {
         assertThat(cursorStore.getCursorEpochMs("remote-last")).isNull()
     }
 
+    @Test
+    fun `currency conflict pauses only that wallet and preserves its unmodified outbox`() = runTest {
+        val first = insertSharedWallet("remote-a", SharedWalletRole.OWNER)
+        val second = insertSharedWallet("remote-b", SharedWalletRole.OWNER)
+        database.debtDao().insertDebt(
+            DebtEntity(personName = "Synthetic", type = "LEND", originalAmountCents = 5000L, walletId = first, createdAt = 1L),
+        )
+        val gateway = FakePaginatedGateway(
+            allRows = listOf(
+                remoteTx("tx-a", "remote-a", "2026-09-15T10:00:01Z"),
+                remoteTx("tx-b", "remote-b", "2026-09-15T10:00:02Z"),
+            ),
+        )
+        val processor = newOutboxProcessor(gateway)
+        for ((walletId, remoteId) in listOf(first to "remote-a", second to "remote-b")) {
+            val row = TransactionEntity(
+                amountCents = 100L, type = "EXPENSE", category = "FOOD", note = "Synthetic",
+                occurredAt = 5L, walletId = walletId, createdAt = 5L, operationId = "queued-$remoteId",
+                updatedAtEpochMs = 5L, syncStatus = SyncStatus.PENDING.name,
+            )
+            val transactionId = database.transactionDao().upsert(row)
+            processor.enqueueTransactionUpsert(remoteId, row.copy(id = transactionId))
+        }
+        val initialQueue = requireNotNull(database.syncOutboxDao().getByOperationId("queued-remote-a")).copy(
+            status = SyncOutboxEntity.STATUS_FAILED,
+            retryCount = 2,
+            lastError = SyncOutboxEntity.ERROR_PUSH_FAILED,
+        )
+        database.syncOutboxDao().upsert(initialQueue)
+        val mismatchedQueue = initialQueue.copy(operationId = "mismatched-wallets", walletRemoteId = "remote-b")
+        database.syncOutboxDao().upsert(mismatchedQueue)
+        val repository = newRepository(gateway)
+        val memberships = listOf(
+            RemoteSharedWalletMemberDto("remote-a", "uid-1", role = "VIEWER"),
+            RemoteSharedWalletMemberDto("remote-b", "uid-1", role = "EDITOR"),
+        )
+        val metadata = listOf(
+            RemoteSharedWalletDto("remote-a", "A", currency = "USD"),
+            RemoteSharedWalletDto("remote-b", "B", currency = "VND"),
+        )
+
+        assertFailsWith<SharedWalletCurrencyConflictException> { repository.syncVerifiedWallets(memberships, metadata) }
+
+        assertThat(gateway.pushed.map { it.operationId }).containsExactly("queued-remote-b")
+        assertThat(gateway.requests.map { it.walletRemoteId }).containsExactly("remote-b")
+        assertThat(database.syncOutboxDao().getAll()).containsExactly(initialQueue, mismatchedQueue)
+        assertThat(database.transactionDao().getByRemoteId("tx-a")).isNull()
+        assertThat(database.transactionDao().getByRemoteId("tx-b")?.walletId).isEqualTo(second)
+        assertThat(cursorStore.getCursorEpochMs("remote-a")).isNull()
+        val paused = walletMapper.toDomain(requireNotNull(database.walletDao().getById(first)))
+        assertThat(paused.isShared).isTrue()
+        assertThat(paused.sharedRole).isEqualTo(SharedWalletRole.VIEWER)
+        assertThat(paused.syncStatus).isEqualTo(SyncStatus.FAILED)
+        assertThat(paused.currencyCode).isEqualTo("VND")
+        assertThat(SharedWalletPermissionGuard.canAddTransaction(paused.copy(sharedRole = SharedWalletRole.OWNER)))
+            .isFalse()
+        coVerify(exactly = 1) { realtimeManager.stopForWallet("remote-a") }
+        coVerify(exactly = 0) { realtimeManager.stopForWallet("remote-b") }
+
+        val matchingMetadata = listOf(metadata.first().copy(currency = "VND"), metadata.last())
+        val readOnlySummary = repository.syncVerifiedWallets(memberships, matchingMetadata)
+        assertThat(readOnlySummary.pushedCount).isEqualTo(0)
+        assertThat(database.syncOutboxDao().getAll()).containsExactly(initialQueue, mismatchedQueue)
+        assertThat(database.transactionDao().getByRemoteId("tx-a")?.walletId).isEqualTo(first)
+        assertThat(database.walletDao().getById(first)?.syncStatus).isEqualTo(SyncStatus.SYNCED.name)
+
+        val recovered = repository.syncVerifiedWallets(
+            listOf(memberships.first().copy(role = "EDITOR"), memberships.last()), matchingMetadata,
+        )
+        assertThat(recovered.pushedCount).isEqualTo(1)
+        assertThat(gateway.pushed.map { it.operationId }).containsExactly("queued-remote-b", "queued-remote-a").inOrder()
+        assertThat(database.syncOutboxDao().getAll()).containsExactly(mismatchedQueue)
+    }
+
     private suspend fun insertSharedWallet(remoteId: String, role: SharedWalletRole): Long =
         database.walletDao().upsert(
             WalletEntity(
@@ -195,14 +276,6 @@ class SharedWalletSyncCursorTest {
         gateway: SharedTransactionRemoteGateway,
         pageSize: Long = SharedTransactionRemoteGateway.DEFAULT_PAGE_SIZE,
     ): SharedWalletRepositoryImpl {
-        val outboxProcessor = SyncOutboxProcessor(
-            outboxDao = database.syncOutboxDao(),
-            transactionDao = database.transactionDao(),
-            remoteGateway = gateway,
-            json = json,
-            nowEpochMs = { 1_760_000_000_000L },
-            database = database,
-        )
         val clientProvider = object : SupabaseClientProvider(json) {
             override val isConfigured: Boolean = false
             override val client: SupabaseClient? = null
@@ -217,7 +290,7 @@ class SharedWalletSyncCursorTest {
         return SharedWalletRepositoryImpl(
             clientProvider = clientProvider,
             remoteGateway = gateway,
-            outboxProcessor = outboxProcessor,
+            outboxProcessor = newOutboxProcessor(gateway),
             realtimeManager = realtimeManager,
             walletDao = database.walletDao(),
             syncOutboxDao = database.syncOutboxDao(),
@@ -229,6 +302,15 @@ class SharedWalletSyncCursorTest {
             pageSize = pageSize,
         )
     }
+
+    private fun newOutboxProcessor(gateway: SharedTransactionRemoteGateway) = SyncOutboxProcessor(
+        outboxDao = database.syncOutboxDao(),
+        transactionDao = database.transactionDao(),
+        remoteGateway = gateway,
+        json = json,
+        nowEpochMs = { 1_760_000_000_000L },
+        database = database,
+    )
 
     private fun remoteTx(
         id: String,
@@ -262,11 +344,12 @@ class SharedWalletSyncCursorTest {
     ) : SharedTransactionRemoteGateway {
         val allRows = allRows.toMutableList()
         val requests = mutableListOf<FetchRequest>()
+        val pushed = mutableListOf<RemoteSharedTransactionDto>()
 
         override val isAvailable: Boolean = true
 
         override suspend fun upsertTransaction(payload: RemoteSharedTransactionDto): RemoteSharedTransactionDto =
-            payload
+            payload.also { pushed += it }.copy(id = "remote-${payload.operationId}")
 
         override suspend fun fetchTransactions(walletRemoteId: String): List<RemoteSharedTransactionDto> =
             fetchTransactions(

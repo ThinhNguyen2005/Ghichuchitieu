@@ -11,6 +11,7 @@ import com.notepay.domain.model.Transaction
 import com.notepay.domain.model.ReconciledTransactionException
 import com.notepay.domain.model.Wallet
 import com.notepay.domain.repository.AuthRepository
+import com.notepay.domain.repository.SharedWalletCurrencyConflictException
 import com.notepay.domain.shared.SharedWalletPermissionDeniedException
 import com.notepay.domain.shared.SharedWalletPermissionGuard
 import com.notepay.domain.shared.SharedTransactionSyncPort
@@ -46,6 +47,7 @@ class SharedWalletSyncCoordinator @Inject constructor(
         nowEpochMs: Long,
     ): Transaction {
         if (!wallet.isShared) return incoming
+        if (wallet.syncStatus == SyncStatus.FAILED) throw SharedWalletCurrencyConflictException()
 
         val userId = currentEffectiveUserId()
         val allowed = if (incoming.id == 0L) {
@@ -83,11 +85,10 @@ class SharedWalletSyncCoordinator @Inject constructor(
     }
 
     override suspend fun saveSharedTransaction(wallet: Wallet, write: suspend () -> Long): Long {
-        val remoteWalletId = requireNotNull(wallet.remoteId?.takeIf { it.isNotBlank() })
+        requireNotNull(wallet.remoteId?.takeIf { it.isNotBlank() })
         val id = database.withTransaction {
             val savedId = write()
-            val entity = checkNotNull(transactionDao.getById(savedId))
-            outboxProcessor.enqueueTransactionUpsert(remoteWalletId, entity)
+            enqueueSharedTransactionInTransaction(wallet, savedId)
             savedId
         }
         scheduleSync()
@@ -131,6 +132,7 @@ class SharedWalletSyncCoordinator @Inject constructor(
         transactionId: Long,
     ) {
         if (!wallet.isShared) return
+        requireNoCurrencyConflict(wallet.id)
         val remoteWalletId = requireNotNull(wallet.remoteId?.takeIf { it.isNotBlank() }) {
             "Shared wallet ${wallet.id} requires a non-blank remoteId"
         }
@@ -140,6 +142,12 @@ class SharedWalletSyncCoordinator @Inject constructor(
         outboxProcessor.enqueueTransactionUpsert(remoteWalletId, entity)
     }
 
+    private suspend fun requireNoCurrencyConflict(walletId: Long) {
+        if (database.walletDao().getById(walletId)?.syncStatus == SyncStatus.FAILED.name) {
+            throw SharedWalletCurrencyConflictException()
+        }
+    }
+
     override fun scheduleSync() {
         SharedWalletSyncWorker.enqueueOneTime(context)
     }
@@ -147,6 +155,9 @@ class SharedWalletSyncCoordinator @Inject constructor(
     override suspend fun retryTransactionSync(wallet: Wallet, transactionId: Long): Boolean {
         val remoteWalletId = requireNotNull(wallet.remoteId?.takeIf { wallet.isShared && it.isNotBlank() })
         val scheduled = database.withTransaction {
+            if (database.walletDao().getById(wallet.id)?.syncStatus == SyncStatus.FAILED.name) {
+                return@withTransaction false
+            }
             val entity = transactionDao.getById(transactionId) ?: return@withTransaction false
             if (
                 entity.walletId != wallet.id || entity.deletedAtEpochMs != null ||
@@ -175,6 +186,7 @@ class SharedWalletSyncCoordinator @Inject constructor(
         nowEpochMs: Long,
     ): Boolean {
         if (!wallet.isShared) return false
+        requireNoCurrencyConflict(wallet.id)
         val entity = transactionDao.getById(txId) ?: return true
         val domainTx = transactionMapper.toDomain(entity)
         val userId = currentEffectiveUserId()

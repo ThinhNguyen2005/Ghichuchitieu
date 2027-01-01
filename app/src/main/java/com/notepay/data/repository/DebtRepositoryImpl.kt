@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.room.withTransaction
 import com.notepay.core.platform.widget.WidgetUpdateHelper
 import com.notepay.data.local.NotePayDatabase
+import com.notepay.data.local.entity.DebtEntity
+import com.notepay.data.local.entity.WalletEntity
 import com.notepay.data.mapper.DebtMapper
 import com.notepay.data.mapper.WalletMapper
 import com.notepay.di.IoDispatcher
@@ -11,6 +13,7 @@ import com.notepay.domain.model.Debt
 import com.notepay.domain.model.DebtPayment
 import com.notepay.domain.model.DebtType
 import com.notepay.domain.model.DebtWithHistory
+import com.notepay.domain.model.TransactionType
 import com.notepay.domain.repository.DebtRepository
 import com.notepay.domain.shared.SharedTransactionSyncPort
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -63,6 +66,7 @@ class DebtRepositoryImpl @Inject constructor(
         beforeCommit: suspend () -> Unit,
     ): Long = withContext(ioDispatcher) {
         database.withTransaction {
+            requireNonArchivedWallet(requireNotNull(debt.walletId))
             beforeCommit()
             upsertDebtInTx(debt)
         }
@@ -88,6 +92,7 @@ class DebtRepositoryImpl @Inject constructor(
 
     override suspend fun recordPayment(payment: DebtPayment): Long = withContext(ioDispatcher) {
         database.withTransaction {
+            validatePayment(payment)
             recordPaymentInTx(payment)
         }
     }
@@ -97,7 +102,16 @@ class DebtRepositoryImpl @Inject constructor(
         createLinkedTransaction: suspend () -> Long,
     ): Long = withContext(ioDispatcher) {
         database.withTransaction {
+            requireNotNull(payment.walletId)
+            val debt = validatePayment(payment)
+            val expectedType = when (DebtType.valueOf(debt.type)) {
+                DebtType.LEND -> TransactionType.INCOME
+                DebtType.BORROW -> TransactionType.EXPENSE
+            }
             val txId = createLinkedTransaction()
+            require(transactionDao.getById(txId)?.type == expectedType.name) {
+                "Linked payment transaction does not match the stored debt direction"
+            }
             recordPaymentInTx(payment.copy(transactionId = txId))
         }
     }
@@ -143,6 +157,31 @@ class DebtRepositoryImpl @Inject constructor(
             dao.updateDebt(entity)
             entity.id
         }
+    }
+
+    // Called inside the same Room transaction as the wallet write and payment insert.
+    private suspend fun validatePayment(payment: DebtPayment): DebtEntity {
+        val debt = requireNotNull(dao.getById(payment.debtId))
+        require(!debt.isSettled && payment.id == 0L)
+        var remaining = debt.originalAmountCents
+        for (row in dao.getPaymentsByDebtId(debt.id)) {
+            require(row.amountCents in 1L..remaining)
+            remaining -= row.amountCents
+        }
+        require(payment.amount.amountInCents in 1L..remaining)
+        payment.walletId?.let { id ->
+            val currency = debt.walletId?.let { requireNotNull(walletDao.getById(it)).currencyCode } ?: "VND"
+            val target = requireNonArchivedWallet(id)
+            require(target.currencyCode.equals(currency, ignoreCase = true))
+        }
+        return debt
+    }
+
+    private suspend fun requireNonArchivedWallet(id: Long): WalletEntity {
+        require(id > 0L)
+        val wallet = requireNotNull(walletDao.getById(id))
+        require(!wallet.isArchived)
+        return wallet
     }
 
     private suspend fun recordPaymentInTx(payment: DebtPayment): Long {

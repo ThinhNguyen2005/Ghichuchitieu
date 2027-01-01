@@ -810,6 +810,7 @@ Bạn có muốn thêm vào danh sách hóa đơn định kỳ để NotePay t�
     <string name="notif_subscription_renew_format">Gia hạn %1$s vào ngày %2$s</string>
     <string name="wallet_updated">Đã cập nhật ví</string>
     <string name="wallet_created">Đã tạo ví</string>
+    <string name="wallet_referenced_by_debt">Không thể xóa ví hoặc đổi đơn vị tiền tệ vì ví này có liên kết với khoản nợ hoặc lần trả nợ.</string>
     <string name="wallet_update_failed">Không thể cập nhật ví</string>
     <string name="wallet_create_failed">Không thể tạo ví</string>
     <string name="home_month_label_format">Tháng %1$d/%2$d</string>
@@ -1537,6 +1538,7 @@ Bạn có muốn thêm vào danh sách hóa đơn định kỳ để NotePay t�
     <string name="shared_wallet_join_success">Đã tham gia ví chung \"%1$s\"</string>
     <string name="shared_wallet_action_failed">Không thể đồng bộ ví chung: %1$s</string>
     <string name="shared_wallet_sync_incomplete">Một số thay đổi chưa được đồng bộ. Dữ liệu vẫn được lưu trên thiết bị.</string>
+    <string name="shared_wallet_sync_currency_conflict">Tạm dừng đồng bộ ví chung có đơn vị tiền tệ không khớp. Các thay đổi của ví vẫn được lưu trên thiết bị.</string>
     <string name="shared_wallet_sync_sign_in_required">Phiên đăng nhập ví chung đã hết. Hãy đăng nhập lại để đồng bộ.</string>
     <string name="shared_wallet_sync_permission_denied">Bạn không còn quyền đồng bộ ví chung này. Dữ liệu vẫn được lưu trên thiết bị.</string>
     <string name="shared_wallet_sync_try_again">Chưa đồng bộ được ví chung. Hãy kiểm tra kết nối rồi thử lại.</string>
