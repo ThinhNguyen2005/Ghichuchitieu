@@ -109,7 +109,20 @@ assert not any(case.find(tag) is not None for case in cases for tag in ("failure
 if sys.argv[2] == "standard":
     assert len(cases) >= 51, f"Expected prior 50 baseline tests plus #139 save/retry regression, got {len(cases)}"
     matrix = {name for cls, name in names if cls.endswith(".AdaptiveLargeFontMatrixTest")}
-    assert len(matrix) == 7, f"Missing adaptive matrix methods: {matrix}"
+    expected_matrix = {
+        "primaryActionAndLongMoney_surviveWidthFontThemeLocaleMatrix",
+        "debtCardAmounts_remainReadableAtLargeFontScales",
+        "actionCardAndHeroMoney_stayContainedAcrossMatrix",
+        "statusBannersErrorAndOffline_meetTouchTargetsAcrossMatrix",
+        "emptyAndLoadingStates_stayContainedWithValidTouchTargets",
+        "bottomBarAndActionBar_doNotClipOrOverlapAmountAtCompactAndStandardWidths",
+        "wideTabletLayoutAndNavigationRail_measureAt840DpWithoutClipping",
+        "confirmDeleteDialog_staysInteractiveAtMaxFontScaleAndDarkTheme",
+    }
+    assert matrix == expected_matrix, (
+        f"Adaptive matrix methods differ. Missing: {sorted(expected_matrix - matrix)}. "
+        f"Unexpected: {sorted(matrix - expected_matrix)}."
+    )
     assert any(cls.endswith(".BillSplitFlowUiTest") and name == expected for cls, name in names), names
     assert any(cls.endswith(".BillSplitFlowUiTest") and name == "intentionallyEllipsizedText_isRejectedByLayoutAssertion" for cls, name in names), names
     assert any(cls.endswith(".BillSplitFlowUiTest") and name == "saveFailureKeepsEnteredAmountsAndAllowsRetry" for cls, name in names), names
