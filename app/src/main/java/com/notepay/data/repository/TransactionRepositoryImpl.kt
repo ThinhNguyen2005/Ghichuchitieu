@@ -105,17 +105,21 @@ class TransactionRepositoryImpl @Inject constructor(
     override suspend fun getByOperationId(operationId: String): Transaction? =
         dao.getByOperationId(operationId)?.let(mapper::toDomain)
 
-    override suspend fun upsert(transaction: Transaction): Long = upsert(transaction, deduplicatePendingCapture = false)
+    override suspend fun upsert(transaction: Transaction): Long =
+        upsert(transaction, deduplicatePendingCapture = false).also { notifyWidgetsSafely() }
+
+    override suspend fun upsertInTransaction(transaction: Transaction): Long =
+        upsert(transaction, deduplicatePendingCapture = false)
 
     override suspend fun upsertPendingAutoCapture(transaction: Transaction): Long {
         require(transaction.id == 0L && transaction.isAutoCapture && !transaction.operationId.isNullOrBlank()) {
             "Pending auto-captures require a new transaction and operation ID"
         }
-        return upsert(transaction, deduplicatePendingCapture = true)
+        return upsert(transaction, deduplicatePendingCapture = true).also { notifyWidgetsSafely() }
     }
 
-    private suspend fun upsert(transaction: Transaction, deduplicatePendingCapture: Boolean): Long {
-        val id = database.withTransaction {
+    private suspend fun upsert(transaction: Transaction, deduplicatePendingCapture: Boolean): Long =
+        database.withTransaction {
             require(!transaction.isInternalTransfer && transaction.transferGroupId == null) {
                 "Transfers can only be created as a pair"
             }
@@ -137,9 +141,6 @@ class TransactionRepositoryImpl @Inject constructor(
             }
             dao.upsert(mapper.toEntity(transaction))
         }
-        notifyWidgetsSafely()
-        return id
-    }
 
     override suspend fun upsertTransferPair(
         outgoing: Transaction,

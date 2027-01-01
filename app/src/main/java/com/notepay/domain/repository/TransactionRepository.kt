@@ -42,6 +42,9 @@ interface TransactionRepository {
     /** Insert hoặc update. Trả về row id. */
     suspend fun upsert(transaction: Transaction): Long
 
+    /** Writes a transaction whose enclosing operation will refresh widgets after commit. */
+    suspend fun upsertInTransaction(transaction: Transaction): Long
+
     /** Insert an approved notification capture once for its stable operation ID. */
     suspend fun upsertPendingAutoCapture(transaction: Transaction): Long
 

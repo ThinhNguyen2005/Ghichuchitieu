@@ -13,6 +13,7 @@ import com.notepay.data.local.entity.WalletEntity
 import com.notepay.data.local.entity.BillSplitCreateReceiptEntity
 import com.notepay.data.local.entity.BillSplitEntity
 import com.notepay.data.local.entity.SubscriptionEntity
+import com.notepay.data.local.entity.DebtCreateReceiptEntity
 import com.notepay.data.local.entity.DebtEntity
 import com.notepay.data.local.entity.DebtPaymentEntity
 import com.notepay.data.local.entity.SyncOutboxEntity
@@ -25,10 +26,11 @@ import com.notepay.data.local.entity.SyncOutboxEntity
         BillSplitCreateReceiptEntity::class,
         SubscriptionEntity::class,
         DebtEntity::class,
+        DebtCreateReceiptEntity::class,
         DebtPaymentEntity::class,
         SyncOutboxEntity::class,
     ],
-    version = 14,
+    version = 15,
     exportSchema = true,
 )
 abstract class NotePayDatabase : RoomDatabase() {
@@ -279,6 +281,25 @@ abstract class NotePayDatabase : RoomDatabase() {
                 db.execSQL(
                     "CREATE INDEX IF NOT EXISTS `index_bill_split_create_receipts_transaction_id` " +
                         "ON `bill_split_create_receipts` (`transaction_id`)",
+                )
+            }
+        }
+        val MIGRATION_14_15 = object : androidx.room.migration.Migration(14, 15) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `debt_create_receipts` (
+                        `draft_id` TEXT NOT NULL,
+                        `debt_id` INTEGER,
+                        `payload_hash` TEXT NOT NULL,
+                        PRIMARY KEY(`draft_id`),
+                        FOREIGN KEY(`debt_id`) REFERENCES `debts`(`id`) ON UPDATE NO ACTION ON DELETE SET NULL
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_debt_create_receipts_debt_id` " +
+                        "ON `debt_create_receipts` (`debt_id`)",
                 )
             }
         }

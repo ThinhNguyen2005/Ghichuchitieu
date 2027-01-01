@@ -1672,6 +1672,7 @@ Bạn có muốn thêm vào danh sách hóa đơn định kỳ để NotePay t�
     <string name="cd_clear_due_date">Xóa ngày hẹn trả</string>
     <string name="action_retry">Thử lại</string>
     <string name="action_view_debt">Xem</string>
+    <string name="debt_draft_already_saved">Bản nháp này đã được lưu trước đó. Hãy kiểm tra sổ nợ trước khi tạo khoản mới.</string>
     <string name="debt_create_failed">Không thể tạo khoản nợ. Vui lòng thử lại.</string>
     <string name="debt_payment_failed">Không thể ghi nhận trả nợ. Vui lòng thử lại.</string>
     <string name="debt_delete_failed">Không thể xóa khoản nợ. Vui lòng thử lại.</string>

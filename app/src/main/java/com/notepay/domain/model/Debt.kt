@@ -29,6 +29,10 @@ data class Debt(
     }
 }
 
+data class DebtCreationResult(val debtId: Long, val created: Boolean)
+
+class DebtDraftConflictException : IllegalStateException()
+
 data class DebtPayment(
     val id: Long = 0L,
     val debtId: Long,

@@ -1,8 +1,10 @@
 package com.notepay.data.repository
 
 import android.database.sqlite.SQLiteConstraintException
+import androidx.lifecycle.viewModelScope
 import androidx.room.Room
 import com.google.common.truth.Truth.assertThat
+import com.notepay.core.platform.widget.WidgetUpdateHelper
 import com.notepay.data.local.NotePayDatabase
 import com.notepay.data.local.entity.BillSplitEntity
 import com.notepay.data.local.entity.SyncOutboxEntity
@@ -15,6 +17,7 @@ import com.notepay.data.mapper.WalletMapper
 import com.notepay.domain.model.ReconciledTransactionException
 import com.notepay.domain.model.Category
 import com.notepay.domain.model.Debt
+import com.notepay.domain.model.DebtDraftConflictException
 import com.notepay.domain.model.DebtPayment
 import com.notepay.domain.model.DebtType
 import com.notepay.domain.model.SharedWalletRole
@@ -31,9 +34,23 @@ import com.notepay.domain.usecase.DeleteTransactionUseCase
 import com.notepay.domain.usecase.AddTransactionUseCase
 import com.notepay.domain.usecase.billsplit.SettleBillSplitsUseCase
 import com.notepay.domain.usecase.debt.CreateDebtUseCase
+import com.notepay.domain.usecase.debt.DeleteDebtUseCase
+import com.notepay.domain.usecase.debt.GetDebtSummaryUseCase
+import com.notepay.domain.usecase.debt.GetDebtsUseCase
 import com.notepay.domain.usecase.debt.RecordDebtPaymentUseCase
+import com.notepay.feature.debt.management.DebtUiEvent
+import com.notepay.feature.debt.management.DebtViewModel
+import io.mockk.every
+import io.mockk.mockkObject
+import io.mockk.unmockkObject
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Before
@@ -43,6 +60,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import java.util.UUID
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.assertFailsWith
@@ -64,11 +82,16 @@ class DebtAndBillSplitAtomicityTest {
     private lateinit var settleBillSplitsUseCase: SettleBillSplitsUseCase
 
     @Before
-    fun setUp() {
+    fun setUp() = openDatabase()
+
+    private fun openDatabase(file: String? = null) {
         val context = RuntimeEnvironment.getApplication()
-        database = Room.inMemoryDatabaseBuilder(context, NotePayDatabase::class.java)
-            .allowMainThreadQueries()
-            .build()
+        val builder = if (file == null) {
+            Room.inMemoryDatabaseBuilder(context, NotePayDatabase::class.java)
+        } else {
+            Room.databaseBuilder(context, NotePayDatabase::class.java, file)
+        }
+        database = builder.allowMainThreadQueries().build()
         syncPort = FakeInTransactionSyncPort(database, TransactionMapper())
         val transactionRepository = TransactionRepositoryImpl(
             dao = database.transactionDao(),
@@ -120,6 +143,7 @@ class DebtAndBillSplitAtomicityTest {
 
         val result = createDebtUseCase(
             debt = sampleDebt(walletId = 2L),
+            draftId = "draft",
             syncWithWallet = true,
             transactionNote = "Cho vay Lan",
         )
@@ -134,12 +158,162 @@ class DebtAndBillSplitAtomicityTest {
         assertThat(syncPort.scheduledInsideTransaction.get()).isFalse()
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun restoredDraftAfterDatabaseReopenReturnsOriginalDebtWithoutRepeatingWalletWrites() = runTest {
+        val file = "debt-replay-${UUID.randomUUID()}.db"
+        Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
+        try {
+            database.close()
+            openDatabase(file)
+            seedWallet(1L, false)
+            seedWallet(2L, true, remoteId = "remote-w-2", role = SharedWalletRole.OWNER)
+            val independent = submitIndependentDraft()
+            val local = createDebtUseCase(sampleDebt(walletId = 1L), "local", true).getOrThrow()
+            val shared = createDebtUseCase(sampleDebt(walletId = 2L), "shared", true).getOrThrow()
+            assertThat(syncPort.scheduleSyncCalls.get()).isEqualTo(1)
+            val outbox = database.syncOutboxDao().getAll().single()
+
+            database.close()
+            openDatabase(file)
+            assertThat(submitIndependentDraft()).isEqualTo(independent)
+            for ((walletId, draftId, savedId) in listOf(Triple(1L, "local", local), Triple(2L, "shared", shared))) {
+                val restored = sampleDebt(walletId = walletId).copy(createdAt = Instant.fromEpochMilliseconds(20_000L))
+                assertThat(createDebtUseCase(restored, draftId, true, "New locale").getOrThrow()).isEqualTo(savedId)
+            }
+            assertThat(database.debtDao().getAllDebts()).hasSize(3)
+            assertThat(database.transactionDao().getAll()).hasSize(2)
+            assertThat(database.syncOutboxDao().getAll()).containsExactly(outbox)
+            assertThat(syncPort.scheduleSyncCalls.get()).isEqualTo(0)
+        } finally {
+            Dispatchers.resetMain()
+            database.close()
+            RuntimeEnvironment.getApplication().deleteDatabase(file)
+        }
+    }
+
+    private suspend fun submitIndependentDraft(): DebtUiEvent.DebtCreated {
+        val model = DebtViewModel(
+            GetDebtsUseCase(debtRepository),
+            GetDebtSummaryUseCase(debtRepository),
+            createDebtUseCase,
+            recordDebtPaymentUseCase,
+            DeleteDebtUseCase(debtRepository, Dispatchers.IO),
+            debtRepository,
+            walletRepository,
+            RuntimeEnvironment.getApplication(),
+        )
+        try {
+            model.createDebt("Synthetic", null, DebtType.LEND, Money(100L), null, null, "", false, "independent")
+            return model.events.first()
+        } finally {
+            // No UI acknowledgement before this ViewModel disappears.
+            model.viewModelScope.cancel()
+        }
+    }
+
+    @Test
+    fun concurrentCreationUsesDraftIdentityAndRejectsEditsOrDeletedDebt() = runTest {
+        seedWallet(2L, true, remoteId = "remote-w-2", role = SharedWalletRole.OWNER)
+        val debt = sampleDebt(walletId = 2L)
+        val attempts = List(2) {
+            async(Dispatchers.IO) { createDebtUseCase(debt, "same", true).getOrThrow() }
+        }
+        val id = attempts.first().await()
+        assertThat(attempts.last().await()).isEqualTo(id)
+        assertThat(syncPort.scheduleSyncCalls.get()).isEqualTo(1)
+        assertThat(database.transactionDao().getAll()).hasSize(1)
+        assertThat(database.syncOutboxDao().getAll()).hasSize(1)
+        for (edited in listOf(
+            debt.copy(personName = "Other"),
+            debt.copy(phoneNumber = "001"),
+            debt.copy(type = DebtType.BORROW),
+            debt.copy(originalAmount = Money(99L)),
+            debt.copy(walletId = 1L),
+            debt.copy(dueDate = Instant.fromEpochMilliseconds(42L)),
+            debt.copy(note = "Edited"),
+        )) {
+            assertFailsWith<DebtDraftConflictException> { createDebtUseCase(edited, "same", true).getOrThrow() }
+        }
+        assertFailsWith<DebtDraftConflictException> { createDebtUseCase(debt, "same", false).getOrThrow() }
+        debtRepository.deleteDebt(id)
+        assertFailsWith<DebtDraftConflictException> { createDebtUseCase(debt, "same", true).getOrThrow() }
+        assertThat(database.debtDao().getAllDebts()).isEmpty()
+        assertThat(database.transactionDao().getAll()).hasSize(1)
+        assertThat(database.syncOutboxDao().getAll()).hasSize(1)
+        assertThat(createDebtUseCase(debt, "new", true).getOrThrow()).isNotEqualTo(id)
+        assertThat(syncPort.scheduleSyncCalls.get()).isEqualTo(2)
+    }
+
+    @Test
+    fun failedReceiptInsertRollsBackDebtWalletAndOutboxThenAllowsSameDraftRetry() = runTest {
+        seedWallet(2L, true, remoteId = "remote-w-2", role = SharedWalletRole.OWNER)
+        val debt = sampleDebt(walletId = 2L)
+        database.openHelper.writableDatabase.execSQL(
+            "CREATE TRIGGER fail_receipt BEFORE INSERT ON debt_create_receipts " +
+                "BEGIN SELECT RAISE(ABORT, 'synthetic receipt failure'); END",
+        )
+        assertFailsWith<SQLiteConstraintException> { createDebtUseCase(debt, "retry", true).getOrThrow() }
+        assertThat(database.debtDao().getCreateReceipt("retry")).isNull()
+        assertThat(database.debtDao().getAllDebts()).isEmpty()
+        assertThat(database.transactionDao().getAll()).isEmpty()
+        assertThat(database.syncOutboxDao().getAll()).isEmpty()
+        assertThat(syncPort.scheduleSyncCalls.get()).isEqualTo(0)
+
+        database.openHelper.writableDatabase.execSQL("DROP TRIGGER fail_receipt")
+        val id = createDebtUseCase(debt, "retry", true).getOrThrow()
+        assertThat(database.debtDao().getCreateReceipt("retry")?.debtId).isEqualTo(id)
+        assertThat(syncPort.scheduleSyncCalls.get()).isEqualTo(1)
+    }
+
+    @Test
+    fun linkedDebtWritesRefreshWidgetsOnlyAfterCommitAndNeverOnReplayOrRollback() = runTest {
+        seedWallet(2L, true, remoteId = "remote-w-2", role = SharedWalletRole.OWNER)
+        val debt = sampleDebt(walletId = 2L)
+        val refreshedInsideTransaction = CopyOnWriteArrayList<Boolean>()
+        mockkObject(WidgetUpdateHelper)
+        try {
+            every { WidgetUpdateHelper.notifyWidgetsDataChanged(any()) } answers {
+                refreshedInsideTransaction += database.inTransaction()
+            }
+            database.openHelper.writableDatabase.execSQL(
+                "CREATE TRIGGER fail_receipt BEFORE INSERT ON debt_create_receipts " +
+                    "BEGIN SELECT RAISE(ABORT, 'synthetic receipt failure'); END",
+            )
+            assertFailsWith<SQLiteConstraintException> { createDebtUseCase(debt, "widget", true).getOrThrow() }
+            assertThat(refreshedInsideTransaction).isEmpty()
+
+            database.openHelper.writableDatabase.execSQL("DROP TRIGGER fail_receipt")
+            val id = createDebtUseCase(debt, "widget", true).getOrThrow()
+            assertThat(refreshedInsideTransaction).containsExactly(false)
+            assertThat(createDebtUseCase(debt, "widget", true).getOrThrow()).isEqualTo(id)
+            assertThat(refreshedInsideTransaction).containsExactly(false)
+
+            val payment = samplePayment(id, 2L, 100L)
+            database.openHelper.writableDatabase.execSQL(
+                "CREATE TRIGGER fail_payment BEFORE INSERT ON debt_payments " +
+                    "BEGIN SELECT RAISE(ABORT, 'synthetic payment failure'); END",
+            )
+            assertFailsWith<SQLiteConstraintException> {
+                recordDebtPaymentUseCase(debt.copy(id = id), payment, true).getOrThrow()
+            }
+            assertThat(refreshedInsideTransaction).containsExactly(false)
+
+            database.openHelper.writableDatabase.execSQL("DROP TRIGGER fail_payment")
+            recordDebtPaymentUseCase(debt.copy(id = id), payment, true).getOrThrow()
+            assertThat(refreshedInsideTransaction).containsExactly(false, false)
+        } finally {
+            unmockkObject(WidgetUpdateHelper)
+        }
+    }
+
     @Test
     fun createDebtAtomically_rollsBackWhenSharedPermissionDenied() = runTest {
         seedWallet(id = 2L, isShared = true, remoteId = "remote-w-2", role = SharedWalletRole.VIEWER)
 
         val result = createDebtUseCase(
             debt = sampleDebt(walletId = 2L),
+            draftId = "draft",
             syncWithWallet = true,
             transactionNote = "Cho vay Lan",
         )
@@ -157,12 +331,12 @@ class DebtAndBillSplitAtomicityTest {
         seedWallet(id = 2L, isShared = true, remoteId = "remote-w-2", role = SharedWalletRole.OWNER)
         database.walletDao().setArchived(2L, true)
 
-        val creation = createDebtUseCase(sampleDebt(walletId = 2L), syncWithWallet = true)
+        val creation = createDebtUseCase(sampleDebt(walletId = 2L), "draft", syncWithWallet = true)
 
         assertThat(creation.exceptionOrNull()).isInstanceOf(IllegalArgumentException::class.java)
         assertThat(database.debtDao().getAllDebts()).isEmpty()
         val independentDebt = sampleDebt(walletId = null)
-        val debt = independentDebt.copy(id = createDebtUseCase(independentDebt).getOrThrow())
+        val debt = independentDebt.copy(id = createDebtUseCase(independentDebt, "independent").getOrThrow())
         val payment = recordDebtPaymentUseCase(debt, samplePayment(debt.id, 2L, 10L), syncWithWallet = true)
 
         assertThat(payment.exceptionOrNull()).isInstanceOf(IllegalArgumentException::class.java)
@@ -181,7 +355,7 @@ class DebtAndBillSplitAtomicityTest {
         )
 
         val failure = assertFailsWith<SQLiteConstraintException> {
-            createDebtUseCase(sampleDebt(walletId = 2L), syncWithWallet = true).getOrThrow()
+            createDebtUseCase(sampleDebt(walletId = 2L), "draft", syncWithWallet = true).getOrThrow()
         }
 
         assertThat(failure).hasMessageThat().contains("synthetic debt insert failure")
@@ -288,7 +462,7 @@ class DebtAndBillSplitAtomicityTest {
         val paymentId = debtRepository.recordPaymentAtomically(
             samplePayment(debtId = debtId, walletId = 2L, amountCents = 500_000_00L),
         ) {
-            addTransactionUseCase.invokeInTransaction(sampleTransaction(walletId = 2L, type = TransactionType.INCOME))
+            addTransactionUseCase.invokeInTransaction(sampleTransaction(walletId = 2L, type = TransactionType.INCOME), deferWidgetRefresh = true)
         }
         val txId = requireNotNull(database.debtDao().getPaymentById(paymentId)?.transactionId)
         assertThat(database.debtDao().getById(debtId)?.isSettled).isTrue()
@@ -314,7 +488,7 @@ class DebtAndBillSplitAtomicityTest {
         val paymentId = debtRepository.recordPaymentAtomically(
             samplePayment(debtId = debtId, walletId = 1L, amountCents = 300_000_00L),
         ) {
-            addTransactionUseCase.invokeInTransaction(sampleTransaction(walletId = 1L, type = TransactionType.INCOME))
+            addTransactionUseCase.invokeInTransaction(sampleTransaction(walletId = 1L, type = TransactionType.INCOME), deferWidgetRefresh = true)
         }
         val txId = requireNotNull(database.debtDao().getPaymentById(paymentId)?.transactionId)
 
@@ -335,12 +509,12 @@ class DebtAndBillSplitAtomicityTest {
         val personalPaymentId = debtRepository.recordPaymentAtomically(
             samplePayment(debtId = debtId, walletId = 1L, amountCents = 200_000_00L),
         ) {
-            addTransactionUseCase.invokeInTransaction(sampleTransaction(walletId = 1L, type = TransactionType.INCOME))
+            addTransactionUseCase.invokeInTransaction(sampleTransaction(walletId = 1L, type = TransactionType.INCOME), deferWidgetRefresh = true)
         }
         val sharedPaymentId = debtRepository.recordPaymentAtomically(
             samplePayment(debtId = debtId, walletId = 2L, amountCents = 400_000_00L),
         ) {
-            addTransactionUseCase.invokeInTransaction(sampleTransaction(walletId = 2L, type = TransactionType.INCOME))
+            addTransactionUseCase.invokeInTransaction(sampleTransaction(walletId = 2L, type = TransactionType.INCOME), deferWidgetRefresh = true)
         }
         val personalTxId = requireNotNull(database.debtDao().getPaymentById(personalPaymentId)?.transactionId)
         val sharedTxId = requireNotNull(database.debtDao().getPaymentById(sharedPaymentId)?.transactionId)
@@ -366,12 +540,12 @@ class DebtAndBillSplitAtomicityTest {
         val personalPaymentId = debtRepository.recordPaymentAtomically(
             samplePayment(debtId = debtId, walletId = 1L, amountCents = 200_000_00L),
         ) {
-            addTransactionUseCase.invokeInTransaction(sampleTransaction(walletId = 1L, type = TransactionType.INCOME))
+            addTransactionUseCase.invokeInTransaction(sampleTransaction(walletId = 1L, type = TransactionType.INCOME), deferWidgetRefresh = true)
         }
         val sharedPaymentId = debtRepository.recordPaymentAtomically(
             samplePayment(debtId = debtId, walletId = 2L, amountCents = 400_000_00L),
         ) {
-            addTransactionUseCase.invokeInTransaction(sampleTransaction(walletId = 2L, type = TransactionType.INCOME))
+            addTransactionUseCase.invokeInTransaction(sampleTransaction(walletId = 2L, type = TransactionType.INCOME), deferWidgetRefresh = true)
         }
         val personalTxId = requireNotNull(database.debtDao().getPaymentById(personalPaymentId)?.transactionId)
         val sharedTxId = requireNotNull(database.debtDao().getPaymentById(sharedPaymentId)?.transactionId)
@@ -688,10 +862,10 @@ class DebtAndBillSplitAtomicityTest {
 
     @Test
     fun requestedSyncNeverSilentlyFallsBackToUnlinkedWrite() = runTest {
-        val id = createDebtUseCase(sampleDebt(walletId = null), false).getOrThrow()
+        val id = createDebtUseCase(sampleDebt(walletId = null), "independent", false).getOrThrow()
         val debt = sampleDebt(id, null)
         for (invalid in listOf(null, 0L, -1L, 999L)) {
-            assertThat(createDebtUseCase(sampleDebt(walletId = invalid), true).isFailure).isTrue()
+            assertThat(createDebtUseCase(sampleDebt(walletId = invalid), "invalid", true).isFailure).isTrue()
             assertThat(recordDebtPaymentUseCase(debt, samplePayment(id, invalid, 10L), true).isFailure).isTrue()
         }
         assertThat(database.debtDao().getAllDebts()).hasSize(1)

@@ -14,6 +14,7 @@ import com.notepay.data.datastore.BudgetSettingsStore
 import com.notepay.data.datastore.CategoryLearningStoreImpl
 import com.notepay.data.local.NotePayDatabase
 import com.notepay.data.local.entity.BillSplitEntity
+import com.notepay.data.local.entity.DebtCreateReceiptEntity
 import com.notepay.data.local.entity.DebtEntity
 import com.notepay.data.local.entity.DebtPaymentEntity
 import com.notepay.data.local.entity.SubscriptionEntity
@@ -246,7 +247,11 @@ class BackupResilienceTest {
     @Test
     fun fullRoundTripWithTransfersDebtsSplitsAndOutbox_persistsConsistentBalancesAcrossReopen() = runTest {
         val seeded = seedLiveSnapshot()
+        val receipt = DebtCreateReceiptEntity("local-draft", seeded.debts.single().id, "local-hash")
+        database.debtDao().insertCreateReceipt(receipt)
         val exportedJson = exporter.exportToJson()
+        assertThat(exportedJson).doesNotContain(receipt.draftId)
+        assertThat(exportedJson).doesNotContain(receipt.payloadHash)
         val backup = JSONObject(exportedJson)
         assertThat(backup.getInt("version")).isEqualTo(BACKUP_VERSION)
         val portableData = backup.getJSONObject("data")
@@ -290,6 +295,8 @@ class BackupResilienceTest {
 
         reopenDatabase()
         assertRoundTripState(seeded, preExportStats)
+        // Reusing the same debt ID during restore must not revive a pre-restore draft.
+        assertThat(database.debtDao().getCreateReceipt(receipt.draftId)).isEqualTo(receipt.copy(debtId = null))
     }
 
     @Test

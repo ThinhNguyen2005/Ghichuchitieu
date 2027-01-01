@@ -49,7 +49,7 @@ class RecordDebtPaymentUseCase @Inject constructor(
                     createdAt = Clock.System.now(),
                 )
                 val paymentId = debtRepository.recordPaymentAtomically(payment) {
-                    addTransactionUseCase.invokeInTransaction(transaction)
+                    addTransactionUseCase.invokeInTransaction(transaction, deferWidgetRefresh = true)
                 }
                 addTransactionUseCase.afterTransactionCommitted(transaction)
                 Result.success(paymentId)
