@@ -5,6 +5,8 @@ import androidx.core.content.edit
 import androidx.room.Room
 import com.google.common.truth.Truth.assertThat
 import com.notepay.data.local.NotePayDatabase
+import com.notepay.data.local.entity.DebtEntity
+import com.notepay.data.local.entity.DebtPaymentEntity
 import com.notepay.data.local.entity.SyncOutboxEntity
 import com.notepay.data.local.entity.TransactionEntity
 import com.notepay.data.local.entity.WalletEntity
@@ -23,6 +25,8 @@ import com.notepay.domain.model.SyncStatus
 import com.notepay.domain.model.Transaction
 import com.notepay.domain.model.TransactionType
 import com.notepay.domain.repository.AuthRepository
+import com.notepay.domain.repository.SharedWalletCurrencyConflictException
+import com.notepay.domain.repository.SharedWalletLedgerConflictException
 import com.notepay.domain.shared.SharedWalletPermissionDeniedException
 import io.github.jan.supabase.SupabaseClient
 import io.mockk.coVerify
@@ -289,6 +293,125 @@ class SharedWalletSyncEdgeCasesTest {
             .first().single()
         assertThat(stats.allTimeExpenseCents).isEqualTo(60_000_00L)
         assertThat(stats.txCount).isEqualTo(1)
+    }
+
+    @Test
+    fun ordinarySharedDeleteCannotRemoveLinkedRepaymentOrQueueTombstone() = runTest {
+        val walletId = insertSharedWallet(database, "remote-debt-pay", SharedWalletRole.OWNER)
+        val wallet = walletMapper.toDomain(requireNotNull(database.walletDao().getById(walletId)))
+        val transaction = sampleEntity(walletId, 600L, "Synthetic payment", "op-shared-pay", SyncStatus.SYNCED.name)
+            .copy(type = TransactionType.INCOME.name)
+        val transactionId = database.transactionDao().upsert(transaction)
+        val debtId = database.debtDao().insertDebt(
+            DebtEntity(personName = "Synthetic", type = "LEND", originalAmountCents = 1_000L, walletId = walletId, createdAt = fixedTimeMs),
+        )
+        val payment = DebtPaymentEntity(debtId = debtId, amountCents = 600L, walletId = walletId,
+            paidAt = fixedTimeMs, transactionId = transactionId)
+        val paymentId = database.debtDao().insertPayment(payment)
+        val processor = newProcessor(database, ScriptedRemoteGateway(isAvailable = false))
+        val coordinator = newCoordinator(processor)
+
+        assertFailsWith<SharedWalletLedgerConflictException> {
+            coordinator.deleteSharedTransaction(wallet, transactionId, fixedTimeMs + 1)
+        }
+        assertThat(database.transactionDao().getById(transactionId)).isEqualTo(transaction.copy(id = transactionId))
+        assertThat(database.debtDao().getPaymentById(paymentId)).isEqualTo(payment.copy(id = paymentId))
+        assertThat(database.syncOutboxDao().getAll()).isEmpty()
+    }
+
+    @Test
+    fun retryRechecksStoredWalletIdentityCurrencyAndActorBeforeRequeuing() = runTest {
+        val walletId = insertSharedWallet(database, remoteId = "remote-retry", role = SharedWalletRole.OWNER)
+        val originalWallet = requireNotNull(database.walletDao().getById(walletId))
+        val screenWallet = walletMapper.toDomain(originalWallet)
+        val queuedTransaction = sampleEntity(
+            walletId = walletId,
+            amountCents = 7_500L,
+            note = "Synthetic repayment",
+            operationId = "retry-operation",
+            syncStatus = SyncStatus.PENDING.name,
+            createdByUserId = "uid-alice",
+        )
+        val transactionId = database.transactionDao().upsert(queuedTransaction)
+        val gateway = ScriptedRemoteGateway(isAvailable = true) { _, _ ->
+            throw SharedWalletPermissionDeniedException()
+        }
+        val processor = newProcessor(database, gateway)
+        processor.enqueueTransactionUpsert("remote-retry", queuedTransaction.copy(id = transactionId))
+        assertThat(processor.processPending().failedCount).isEqualTo(1)
+        val before = requireNotNull(database.transactionDao().getById(transactionId))
+        val failed = database.syncOutboxDao().getAll().single()
+        assertThat(failed.retryCount).isEqualTo(1)
+        val coordinator = newCoordinator(processor)
+
+        val editorWallet = originalWallet.copy(sharedRole = SharedWalletRole.EDITOR.name)
+        database.walletDao().upsert(originalWallet.copy(sharedRole = SharedWalletRole.VIEWER.name))
+        assertThat(coordinator.retryTransactionSync(screenWallet, transactionId)).isFalse()
+
+        database.walletDao().upsert(editorWallet)
+        currentUser = AuthUser(uid = "uid-bob", displayName = "Bob")
+        assertThat(coordinator.retryTransactionSync(screenWallet, transactionId)).isFalse()
+
+        currentUser = AuthUser(uid = "uid-alice", displayName = "Alice")
+        for (changedWallet in listOf(
+            editorWallet.copy(isShared = false),
+            editorWallet.copy(remoteId = "remote-replacement"),
+            editorWallet.copy(currencyCode = "USD"),
+            editorWallet.copy(syncStatus = SyncStatus.FAILED.name),
+        )) {
+            database.walletDao().upsert(editorWallet)
+            database.walletDao().upsert(changedWallet)
+            assertThat(coordinator.retryTransactionSync(screenWallet, transactionId)).isFalse()
+        }
+        assertThat(database.transactionDao().getById(transactionId)).isEqualTo(before)
+        assertThat(database.syncOutboxDao().getAll()).containsExactly(failed)
+
+        database.walletDao().upsert(editorWallet)
+        val wrongBinding = failed.copy(walletRemoteId = "remote-other")
+        database.syncOutboxDao().upsert(wrongBinding)
+        assertThat(coordinator.retryTransactionSync(screenWallet, transactionId)).isFalse()
+        assertThat(database.transactionDao().getById(transactionId)).isEqualTo(before)
+        assertThat(database.syncOutboxDao().getAll()).containsExactly(wrongBinding)
+
+        database.syncOutboxDao().upsert(failed)
+        assertThat(coordinator.retryTransactionSync(screenWallet, transactionId)).isTrue()
+        val pending = database.syncOutboxDao().getAll().single()
+        assertThat(pending.operationId).isEqualTo(failed.operationId)
+        assertThat(pending.payloadJson).isEqualTo(failed.payloadJson)
+        assertThat(pending.retryCount).isEqualTo(0)
+        assertThat(pending.status).isEqualTo(SyncOutboxEntity.STATUS_PENDING)
+        assertThat(database.transactionDao().getById(transactionId))
+            .isEqualTo(before.copy(syncStatus = SyncStatus.PENDING.name))
+    }
+
+    @Test
+    fun commitRechecksWalletBindingCurrencyAndRoleAfterPreparation() = runTest {
+        val walletId = insertSharedWallet(database, "remote-commit", SharedWalletRole.OWNER)
+        val walletRow = requireNotNull(database.walletDao().getById(walletId))
+        val wallet = walletMapper.toDomain(walletRow)
+        val processor = newProcessor(database, ScriptedRemoteGateway(isAvailable = false))
+        val coordinator = newCoordinator(processor)
+        val draft = sampleEntity(
+            walletId, 1_500L, "Synthetic draft", operationId = null, syncStatus = SyncStatus.LOCAL_ONLY.name,
+        )
+        val prepared = coordinator.prepareTransactionForUpsert(
+            wallet, transactionMapper.toDomain(draft), existing = null, nowEpochMs = fixedTimeMs,
+        )
+        val persist = suspend { database.transactionDao().upsert(transactionMapper.toEntity(prepared)) }
+
+        database.walletDao().upsert(walletRow.copy(sharedRole = SharedWalletRole.VIEWER.name))
+        assertFailsWith<SharedWalletPermissionDeniedException> { coordinator.saveSharedTransaction(wallet, persist) }
+        database.walletDao().upsert(walletRow.copy(remoteId = "remote-replacement"))
+        assertFailsWith<SharedWalletPermissionDeniedException> { coordinator.saveSharedTransaction(wallet, persist) }
+        database.walletDao().upsert(walletRow.copy(currencyCode = "USD"))
+        assertFailsWith<SharedWalletCurrencyConflictException> { coordinator.saveSharedTransaction(wallet, persist) }
+        assertThat(database.transactionDao().getAll()).isEmpty()
+        assertThat(database.syncOutboxDao().getAll()).isEmpty()
+
+        database.walletDao().upsert(walletRow)
+        val transactionId = coordinator.saveSharedTransaction(wallet, persist)
+        assertThat(database.transactionDao().getById(transactionId)?.operationId).isEqualTo(prepared.operationId)
+        assertThat(database.syncOutboxDao().getAll().single().walletRemoteId).isEqualTo("remote-commit")
     }
 
     @Test

@@ -3,12 +3,16 @@ package com.notepay.data.sync
 import androidx.room.Room
 import com.google.common.truth.Truth.assertThat
 import com.notepay.data.local.NotePayDatabase
+import com.notepay.data.local.entity.BillSplitEntity
+import com.notepay.data.local.entity.DebtEntity
+import com.notepay.data.local.entity.DebtPaymentEntity
 import com.notepay.data.local.entity.SyncOutboxEntity
 import com.notepay.data.local.entity.TransactionEntity
 import com.notepay.data.local.entity.WalletEntity
 import com.notepay.data.remote.supabase.SharedTransactionRemoteGateway
 import com.notepay.data.remote.supabase.dto.RemoteSharedTransactionDto
 import com.notepay.domain.model.SyncStatus
+import com.notepay.domain.repository.SharedWalletLedgerConflictException
 import com.notepay.domain.shared.SharedWalletPermissionDeniedException
 import com.notepay.domain.shared.SharedWalletSessionRequiredException
 import kotlinx.coroutines.CompletableDeferred
@@ -27,6 +31,7 @@ import org.robolectric.annotation.Config
 import java.io.IOException
 import java.util.UUID
 import kotlin.test.assertFailsWith
+import kotlin.time.Instant
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], manifest = Config.NONE)
@@ -79,6 +84,149 @@ class SyncOutboxProcessorTest {
             nowEpochMs = { fixedTimeMs },
             database = database,
         )
+
+    @Test
+    fun incomingMutationKeepsLinkedRepaymentAndReconciliationFinancialIdentity() = runTest {
+        val walletId = insertSharedWallet()
+        val linked = TransactionEntity(
+            amountCents = 500L, type = "INCOME", category = "INCOME_OTHER", note = "Synthetic payment",
+            occurredAt = fixedTimeMs, walletId = walletId, createdAt = fixedTimeMs, remoteId = "remote-repayment",
+            operationId = "op-repayment", syncStatus = SyncStatus.SYNCED.name, updatedAtEpochMs = fixedTimeMs,
+        )
+        val repaymentId = database.transactionDao().upsert(linked)
+        val debtId = database.debtDao().insertDebt(
+            DebtEntity(personName = "Synthetic", type = "LEND", originalAmountCents = 1_000L, walletId = walletId, createdAt = fixedTimeMs),
+        )
+        val payment = DebtPaymentEntity(debtId = debtId, amountCents = 500L, walletId = walletId,
+            paidAt = fixedTimeMs, transactionId = repaymentId)
+        val paymentId = database.debtDao().insertPayment(payment)
+        val processor = newProcessor(FakeRemoteGateway(isAvailable = true))
+        val update = RemoteSharedTransactionDto(
+            id = "remote-repayment", operationId = "op-repayment", walletId = "wallet-uuid-1",
+            type = "INCOME", amountMinor = 500L, categoryId = "INCOME_OTHER", note = "Updated memo",
+            occurredAt = Instant.fromEpochMilliseconds(fixedTimeMs).toString(),
+            updatedAt = Instant.fromEpochMilliseconds(fixedTimeMs + 1L).toString(),
+        )
+        val blockedUpdates = listOf(
+            update.copy(amountMinor = 499L),
+            update.copy(type = "EXPENSE"),
+            update.copy(deletedAt = update.updatedAt),
+            update.copy(walletId = "other-wallet"),
+        )
+        for (blocked in blockedUpdates) {
+            assertFailsWith<SharedWalletLedgerConflictException> { processor.applyRemoteTransaction(blocked, walletId) }
+        }
+        assertFailsWith<SharedWalletLedgerConflictException> {
+            processor.applyRemoteDelete("remote-repayment", "wallet-uuid-1", walletId)
+        }
+        assertThat(database.transactionDao().getById(repaymentId)).isEqualTo(linked.copy(id = repaymentId))
+        assertThat(database.debtDao().getPaymentById(paymentId)).isEqualTo(payment.copy(id = paymentId))
+        assertThat(processor.applyRemoteTransaction(update, walletId)).isEqualTo(ConflictResolutionOutcome.UPDATED_FROM_REMOTE)
+        assertThat(database.transactionDao().getById(repaymentId)?.note).isEqualTo("Updated memo")
+
+        val parentId = database.transactionDao().upsert(
+            linked.copy(remoteId = "expense", operationId = "expense-op", type = "EXPENSE", amountCents = 700L),
+        )
+        val billIncome = linked.copy(remoteId = "reimbursement", operationId = "reimbursement-op")
+        val billIncomeId = database.transactionDao().upsert(billIncome)
+        database.billSplitDao().upsert(
+            BillSplitEntity(transactionId = parentId, debtorName = "Synthetic", amountCents = 500L,
+                isPaid = true, paidAt = fixedTimeMs, memoCode = "synthetic", createdAt = fixedTimeMs,
+                reconciliationTxId = billIncomeId),
+        )
+        assertFailsWith<SharedWalletLedgerConflictException> {
+            processor.applyRemoteTransaction(update.copy(id = "reimbursement", operationId = "reimbursement-op", amountMinor = 600L), walletId)
+        }
+        assertFailsWith<SharedWalletLedgerConflictException> {
+            processor.applyRemoteDelete("reimbursement", "wallet-uuid-1", walletId)
+        }
+        assertThat(database.transactionDao().getById(billIncomeId)).isEqualTo(billIncome.copy(id = billIncomeId))
+    }
+
+    @Test
+    fun remoteEventCannotMoveTransferLegToAnotherWallet() = runTest {
+        val walletA = insertSharedWallet()
+        val walletB = insertSharedWallet("wallet-uuid-2")
+        val leg = TransactionEntity(
+            amountCents = 500L, type = "EXPENSE", category = "OTHER", note = "Synthetic transfer leg",
+            occurredAt = fixedTimeMs, walletId = walletA, createdAt = fixedTimeMs, remoteId = "remote-leg",
+            operationId = "op-leg", isInternalTransfer = true, transferGroupId = "synthetic-pair",
+            syncStatus = SyncStatus.SYNCED.name, updatedAtEpochMs = fixedTimeMs,
+        )
+        val legId = database.transactionDao().upsert(leg)
+        val processor = newProcessor(FakeRemoteGateway(isAvailable = true))
+        val update = RemoteSharedTransactionDto(
+            id = "remote-leg", operationId = "op-leg", walletId = "wallet-uuid-2",
+            type = "EXPENSE", amountMinor = 500L, categoryId = "OTHER", note = "Wrong wallet",
+            occurredAt = Instant.fromEpochMilliseconds(fixedTimeMs).toString(),
+            updatedAt = Instant.fromEpochMilliseconds(fixedTimeMs + 1L).toString(),
+        )
+
+        assertFailsWith<SharedWalletLedgerConflictException> { processor.applyRemoteTransaction(update, walletB) }
+        assertFailsWith<SharedWalletLedgerConflictException> { processor.applyRemoteDelete("remote-leg", "wallet-uuid-2", walletB) }
+        assertThat(database.transactionDao().getById(legId)).isEqualTo(leg.copy(id = legId))
+        assertThat(database.transactionDao().observeByWallet(walletB).first()).isEmpty()
+    }
+
+    @Test
+    fun incomingRemoteAndOperationIdsMustIdentifyTheSameRow() = runTest {
+        val walletId = insertSharedWallet()
+        val first = TransactionEntity(
+            amountCents = 500L, type = "EXPENSE", category = "OTHER", note = "One",
+            occurredAt = fixedTimeMs, walletId = walletId, createdAt = fixedTimeMs,
+            remoteId = "remote-one", operationId = "op-one", syncStatus = SyncStatus.SYNCED.name,
+        )
+        val second = first.copy(remoteId = "remote-two", operationId = "op-two", note = "Two")
+        val firstId = database.transactionDao().upsert(first)
+        val secondId = database.transactionDao().upsert(second)
+        val processor = newProcessor(FakeRemoteGateway(isAvailable = true))
+        val incoming = RemoteSharedTransactionDto(
+            id = "remote-new", operationId = "op-one", walletId = "wallet-uuid-1",
+            type = "EXPENSE", amountMinor = 800L, categoryId = "OTHER", note = "Wrong identity",
+            occurredAt = Instant.fromEpochMilliseconds(fixedTimeMs).toString(),
+            updatedAt = Instant.fromEpochMilliseconds(fixedTimeMs + 1L).toString(),
+        )
+
+        assertFailsWith<SharedWalletLedgerConflictException> { processor.applyRemoteTransaction(incoming, walletId) }
+        assertFailsWith<SharedWalletLedgerConflictException> {
+            processor.applyRemoteTransaction(incoming.copy(id = "remote-two"), walletId)
+        }
+        assertThat(database.transactionDao().getAll()).containsExactly(first.copy(id = firstId), second.copy(id = secondId))
+    }
+
+    @Test
+    fun hardDeletePreservesPendingAndFailedTransactionsAndUnfinishedOutbox() = runTest {
+        val walletId = insertSharedWallet()
+        val processor = newProcessor(FakeRemoteGateway(isAvailable = false))
+        val synced = TransactionEntity(
+            amountCents = 500L, type = "EXPENSE", category = "OTHER", note = "Synthetic local change",
+            occurredAt = fixedTimeMs, walletId = walletId, createdAt = fixedTimeMs,
+            remoteId = "remote-synced", operationId = "op-synced", syncStatus = SyncStatus.SYNCED.name,
+            updatedAtEpochMs = fixedTimeMs - 1L,
+        )
+        val queued = synced.copy(remoteId = "remote-queued", operationId = "op-queued")
+        val queuedId = database.transactionDao().upsert(queued)
+        processor.enqueueTransactionUpsert("wallet-uuid-1", queued.copy(id = queuedId))
+        val pendingOutbox = database.syncOutboxDao().getAll()
+        val expected = listOf(
+            requireNotNull(database.transactionDao().getById(queuedId)),
+            synced.copy(remoteId = "remote-pending", operationId = "op-pending", syncStatus = SyncStatus.PENDING.name),
+            synced.copy(remoteId = "remote-failed", operationId = "op-failed", syncStatus = SyncStatus.FAILED.name),
+        )
+        for (transaction in expected) {
+            val id = transaction.id.takeIf { it > 0L } ?: database.transactionDao().upsert(transaction)
+            assertFailsWith<SharedWalletLedgerConflictException> {
+                processor.applyRemoteDelete(requireNotNull(transaction.remoteId), "wallet-uuid-1", walletId)
+            }
+            assertThat(database.transactionDao().getById(id)).isEqualTo(transaction.copy(id = id))
+        }
+        assertThat(pendingOutbox).hasSize(1)
+        assertThat(database.syncOutboxDao().getAll()).isEqualTo(pendingOutbox)
+
+        val syncedId = database.transactionDao().upsert(synced)
+        processor.applyRemoteDelete("remote-synced", "wallet-uuid-1", walletId)
+        assertThat(database.transactionDao().getById(syncedId)?.deletedAtEpochMs).isEqualTo(fixedTimeMs)
+    }
 
     @Test
     fun `offline enqueue creates pending outbox item and skips sync while offline`() = runTest {

@@ -6,6 +6,7 @@ import com.notepay.core.designsystem.feedback.FeedbackType
 import com.notepay.core.designsystem.feedback.UiFeedback
 import com.notepay.domain.model.SyncSummary
 import com.notepay.domain.repository.SharedWalletCurrencyConflictException
+import com.notepay.domain.repository.SharedWalletLedgerConflictException
 import com.notepay.domain.shared.SharedWalletPermissionDeniedException
 import com.notepay.domain.shared.SharedWalletSessionRequiredException
 import kotlinx.coroutines.CancellationException
@@ -36,6 +37,7 @@ internal fun Result<SyncSummary>.toSharedWalletSyncFeedback(context: Context): U
         if (error is CancellationException) throw error
         val message = when (error) {
             is SharedWalletCurrencyConflictException -> R.string.shared_wallet_sync_currency_conflict
+            is SharedWalletLedgerConflictException -> R.string.shared_wallet_sync_incomplete
             is SharedWalletSessionRequiredException -> R.string.shared_wallet_sync_sign_in_required
             is SharedWalletPermissionDeniedException -> R.string.shared_wallet_sync_permission_denied
             else -> R.string.shared_wallet_sync_try_again

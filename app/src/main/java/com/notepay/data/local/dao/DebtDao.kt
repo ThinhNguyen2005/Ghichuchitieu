@@ -61,6 +61,9 @@ interface DebtDao {
     @Query("SELECT * FROM debt_payments WHERE id = :id LIMIT 1")
     suspend fun getPaymentById(id: Long): DebtPaymentEntity?
 
+    @Query("SELECT EXISTS(SELECT 1 FROM debt_payments WHERE transaction_id = :txId)")
+    suspend fun hasPaymentForTransaction(txId: Long): Boolean
+
     @Query("SELECT * FROM debts ORDER BY id ASC")
     suspend fun getAllDebts(): List<DebtEntity>
 

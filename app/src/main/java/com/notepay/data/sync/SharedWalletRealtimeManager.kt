@@ -1,12 +1,15 @@
 package com.notepay.data.sync
 
+import android.content.Context
 import com.notepay.core.common.suspendRunCatching
-import com.notepay.data.local.dao.TransactionDao
 import com.notepay.data.local.dao.WalletDao
 import com.notepay.data.remote.supabase.SupabaseClientProvider
 import com.notepay.data.remote.supabase.dto.RemoteSharedTransactionDto
+import com.notepay.data.repository.SharedPrefsSyncCursorStore
 import com.notepay.di.IoDispatcher
 import com.notepay.domain.model.SyncStatus
+import com.notepay.domain.repository.SharedWalletLedgerConflictException
+import dagger.hilt.android.qualifiers.ApplicationContext
 import io.github.jan.supabase.realtime.PostgresAction
 import io.github.jan.supabase.realtime.RealtimeChannel
 import io.github.jan.supabase.realtime.channel
@@ -38,10 +41,11 @@ class SharedWalletRealtimeManager @Inject constructor(
     private val clientProvider: SupabaseClientProvider,
     private val outboxProcessor: SyncOutboxProcessor,
     private val walletDao: WalletDao,
-    private val transactionDao: TransactionDao,
+    @ApplicationContext context: Context,
     private val json: Json,
     @param:IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) {
+    private val cursorStore = SharedPrefsSyncCursorStore(context)
     private val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
     private val mutex = Mutex()
     private val channels = mutableMapOf<String, RealtimeChannel>()
@@ -101,7 +105,11 @@ class SharedWalletRealtimeManager @Inject constructor(
                     if (error is CancellationException) throw error
                 }
                 .collect { action ->
-                    handlePostgresAction(action, localWalletId)
+                    try {
+                        handlePostgresAction(action, walletRemoteId, localWalletId)
+                    } catch (_: SharedWalletLedgerConflictException) {
+                        // The unchanged pull cursor lets the next sync report or resolve this conflict.
+                    }
                 }
         }
 
@@ -114,31 +122,32 @@ class SharedWalletRealtimeManager @Inject constructor(
         }
     }
 
-    private suspend fun handlePostgresAction(action: PostgresAction, localWalletId: Long) {
+    private suspend fun handlePostgresAction(action: PostgresAction, remoteWalletId: String, localWalletId: Long) {
         val wallet = walletDao.getById(localWalletId) ?: return
-        if (!wallet.isShared || wallet.syncStatus == SyncStatus.FAILED.name) return
+        if (!wallet.isShared || wallet.remoteId != remoteWalletId) return
         when (action) {
             is PostgresAction.Insert -> {
                 val dto = runCatching {
                     json.decodeFromJsonElement(RemoteSharedTransactionDto.serializer(), action.record)
                 }.getOrNull() ?: return
+                if (dto.walletId != remoteWalletId) return
                 outboxProcessor.applyRemoteTransaction(dto, localWalletId)
             }
             is PostgresAction.Update -> {
                 val dto = runCatching {
                     json.decodeFromJsonElement(RemoteSharedTransactionDto.serializer(), action.record)
                 }.getOrNull() ?: return
+                if (dto.walletId != remoteWalletId) return
                 outboxProcessor.applyRemoteTransaction(dto, localWalletId)
             }
             is PostgresAction.Delete -> {
                 val deletedRemoteId = action.oldRecord["id"]?.jsonPrimitive?.content ?: return
-                val existing = transactionDao.getByRemoteId(deletedRemoteId) ?: return
-                transactionDao.markSoftDeleted(
-                    id = existing.id,
-                    deletedAtEpochMs = System.currentTimeMillis(),
-                    updatedAtEpochMs = System.currentTimeMillis(),
-                    syncStatus = "SYNCED",
-                )
+                try {
+                    outboxProcessor.applyRemoteDelete(deletedRemoteId, remoteWalletId, localWalletId)
+                } catch (_: SharedWalletLedgerConflictException) {
+                    // A hard-deleted row cannot be fetched on the next pull. Keep only its identity.
+                    cursorStore.rememberHardDeleteConflict(remoteWalletId, deletedRemoteId)
+                }
             }
             else -> Unit
         }
